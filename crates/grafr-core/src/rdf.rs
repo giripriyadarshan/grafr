@@ -313,7 +313,7 @@ fn cmp_predicate(a: &str, b: &str) -> Ordering {
     }
 }
 
-fn cmp_term(a: &Term, b: &Term) -> Ordering {
+pub fn cmp_term(a: &Term, b: &Term) -> Ordering {
     match (a, b) {
         (Term::NamedNode(na), Term::NamedNode(nb)) => na.as_str().cmp(nb.as_str()),
         (Term::NamedNode(_), _) => Ordering::Less,

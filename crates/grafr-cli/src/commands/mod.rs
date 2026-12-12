@@ -1,5 +1,6 @@
 pub mod daemon;
 pub mod init;
+pub mod merge_driver;
 pub mod query;
 pub mod sparql;
 
@@ -29,6 +30,9 @@ pub enum Commands {
 
     /// Inspect or stop the isolated per-worktree background daemon
     Daemon(daemon::DaemonArgs),
+
+    /// Built-in 3-way W3C RDF 1.1 semantic Git merge driver (`%O %A %B [%P]`)
+    MergeDriver(merge_driver::MergeDriverArgs),
 }
 
 pub fn dispatch(cli: Cli) -> anyhow::Result<()> {
@@ -37,5 +41,6 @@ pub fn dispatch(cli: Cli) -> anyhow::Result<()> {
         Commands::Query(args) => query::run(args),
         Commands::Sparql(args) => sparql::run(args),
         Commands::Daemon(args) => daemon::run(args),
+        Commands::MergeDriver(args) => merge_driver::run(args),
     }
 }
