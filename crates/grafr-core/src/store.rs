@@ -1,0 +1,573 @@
+//! Five-Graph Oxigraph quadstore wrapper with write-through canonical RDF serialization.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use oxigraph::model::{
+    GraphName, GraphNameRef, Literal, NamedNodeRef, NamedOrBlankNode, Quad, Term, Triple,
+};
+use oxigraph::sparql::{QueryResults, SparqlEvaluator};
+use oxigraph::store::{StorageError, Store};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::iri::{
+    GR_NAMESPACE, GraphKind, XSD_NAMESPACE, canonical_prefixes, semantic_shard_for_entity_iri,
+};
+use crate::rdf::{
+    RdfError, atomic_write_str, cmp_quads, parse_canonical_trig, parse_canonical_turtle,
+    serialize_canonical_trig, serialize_canonical_turtle, triples_to_named_graph_quads,
+    validate_quad_no_blank_nodes,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SparqlOutputFormat {
+    Json,
+    Table,
+    Turtle,
+}
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("Oxigraph storage error: {0}")]
+    Storage(#[from] StorageError),
+
+    #[error("I/O error accessing .grafr/: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error(transparent)]
+    Rdf(#[from] RdfError),
+
+    #[error("SPARQL syntax error: {0}")]
+    SparqlParse(String),
+
+    #[error("SPARQL evaluation error: {0}")]
+    SparqlEval(String),
+
+    #[error("SPARQL output serialization error: {0}")]
+    OutputFormat(String),
+
+    #[error("mutations to graph '{0}' are forbidden; only vocabulary, semantic, and desired graphs accept write-through updates")]
+    ProtectedGraphMutation(String),
+}
+
+/// Quad counts across the five Named Graphs in the worktree's Oxigraph cache.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GraphQuadCounts {
+    pub ontology: usize,
+    pub vocabulary: usize,
+    pub actual: usize,
+    pub semantic: usize,
+    pub desired: usize,
+}
+
+/// Exclusive daemon-owned Oxigraph quadstore paired with write-through `.grafr/` persistence.
+pub struct GrafrStore {
+    grafr_dir: PathBuf,
+    store: Store,
+}
+
+impl GrafrStore {
+    /// Opens the RocksDB-backed Oxigraph cache in `<worktree_root>/.grafr/db/` and loads
+    /// all canonical Git-tracked RDF files into their respective Named Graphs.
+    pub fn open_worktree(worktree_root: &Path) -> Result<Self, StoreError> {
+        let grafr_dir = worktree_root.join(".grafr");
+        let db_dir = grafr_dir.join("db");
+        fs::create_dir_all(&db_dir)?;
+
+        let store = Store::open(&db_dir)?;
+        let this = Self { grafr_dir, store };
+        this.reload_canonical_graphs()?;
+        Ok(this)
+    }
+
+    /// Underlying Oxigraph store reference (for downstream indexers & validators).
+    pub fn raw_store(&self) -> &Store {
+        &self.store
+    }
+
+    /// Reloads `.grafr/ontology.ttl`, `.grafr/vocabulary.ttl`, `.grafr/desired.trig`, and
+    /// `.grafr/semantic/*.trig` into their respective Named Graphs inside Oxigraph.
+    pub fn reload_canonical_graphs(&self) -> Result<GraphQuadCounts, StoreError> {
+        // 1. Ontology (`urn:grafr:graph:ontology`)
+        let ontology_path = self.grafr_dir.join("ontology.ttl");
+        let ontology_quads = if ontology_path.is_file() {
+            let raw = fs::read_to_string(&ontology_path)?;
+            let triples = parse_canonical_turtle(&raw, "ontology.ttl")?;
+            triples_to_named_graph_quads(
+                &triples,
+                NamedNodeRef::new_unchecked(GraphKind::Ontology.iri()),
+            )
+        } else {
+            Vec::new()
+        };
+        self.replace_named_graph(GraphKind::Ontology, &ontology_quads)?;
+
+        // 2. Vocabulary (`urn:grafr:graph:vocabulary`)
+        let vocab_path = self.grafr_dir.join("vocabulary.ttl");
+        let vocab_quads = if vocab_path.is_file() {
+            let raw = fs::read_to_string(&vocab_path)?;
+            let triples = parse_canonical_turtle(&raw, "vocabulary.ttl")?;
+            triples_to_named_graph_quads(
+                &triples,
+                NamedNodeRef::new_unchecked(GraphKind::Vocabulary.iri()),
+            )
+        } else {
+            Vec::new()
+        };
+        self.replace_named_graph(GraphKind::Vocabulary, &vocab_quads)?;
+
+        // 3. Desired Change Plan (`urn:grafr:graph:desired`)
+        let desired_path = self.grafr_dir.join("desired.trig");
+        let desired_quads = if desired_path.is_file() {
+            let raw = fs::read_to_string(&desired_path)?;
+            let parsed = parse_canonical_trig(&raw, "desired.trig")?;
+            normalize_quads_into_graph(&parsed, GraphKind::Desired)
+        } else {
+            Vec::new()
+        };
+        self.replace_named_graph(GraphKind::Desired, &desired_quads)?;
+
+        // 4. Sharded Semantic Bindings (`urn:grafr:graph:semantic` <- `.grafr/semantic/*.trig`)
+        let semantic_dir = self.grafr_dir.join("semantic");
+        let mut semantic_quads = Vec::new();
+        if semantic_dir.is_dir() {
+            let mut entries: Vec<PathBuf> = fs::read_dir(&semantic_dir)?
+                .filter_map(|e| e.ok().map(|entry| entry.path()))
+                .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("trig"))
+                .collect();
+            entries.sort();
+            for shard_path in entries {
+                let raw = fs::read_to_string(&shard_path)?;
+                let label = shard_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("semantic/*.trig");
+                let parsed = parse_canonical_trig(&raw, label)?;
+                semantic_quads.extend(normalize_quads_into_graph(&parsed, GraphKind::Semantic));
+            }
+        }
+        semantic_quads.sort_by(cmp_quads);
+        semantic_quads.dedup();
+        self.replace_named_graph(GraphKind::Semantic, &semantic_quads)?;
+
+        self.quad_counts()
+    }
+
+    /// Counts quads currently loaded in each of the five Named Graphs.
+    pub fn quad_counts(&self) -> Result<GraphQuadCounts, StoreError> {
+        Ok(GraphQuadCounts {
+            ontology: self.collect_graph_quads(GraphKind::Ontology)?.len(),
+            vocabulary: self.collect_graph_quads(GraphKind::Vocabulary)?.len(),
+            actual: self.collect_graph_quads(GraphKind::Actual)?.len(),
+            semantic: self.collect_graph_quads(GraphKind::Semantic)?.len(),
+            desired: self.collect_graph_quads(GraphKind::Desired)?.len(),
+        })
+    }
+
+    /// Executes a strictly read-only SPARQL 1.1 query (`SELECT`, `ASK`, `CONSTRUCT`, `DESCRIBE`)
+    /// across the five Named Graphs.
+    pub fn execute_query(
+        &self,
+        sparql: &str,
+        format: SparqlOutputFormat,
+    ) -> Result<String, StoreError> {
+        let prepared = SparqlEvaluator::new()
+            .parse_query(sparql)
+            .map_err(|err| StoreError::SparqlParse(err.to_string()))?;
+        let results = prepared
+            .on_store(&self.store)
+            .execute()
+            .map_err(|err| StoreError::SparqlEval(err.to_string()))?;
+
+        match format {
+            SparqlOutputFormat::Json => format_results_json(results),
+            SparqlOutputFormat::Table => format_results_table(results),
+            SparqlOutputFormat::Turtle => format_results_turtle(results),
+        }
+    }
+
+    /// Executes an explicitly confirmed SPARQL 1.1 Update against mutable canonical graphs
+    /// (`vocabulary`, `semantic`, `desired`) with transactional rollback on blank nodes or
+    /// unauthorized mutations to `ontology`, `actual`, or unnamed graphs, followed by atomic
+    /// canonical write-through to `.grafr/`.
+    pub fn execute_confirmed_update(
+        &self,
+        sparql_update: &str,
+    ) -> Result<GraphQuadCounts, StoreError> {
+        let snap_ontology = self.collect_graph_quads(GraphKind::Ontology)?;
+        let snap_vocabulary = self.collect_graph_quads(GraphKind::Vocabulary)?;
+        let snap_actual = self.collect_graph_quads(GraphKind::Actual)?;
+        let snap_semantic = self.collect_graph_quads(GraphKind::Semantic)?;
+        let snap_desired = self.collect_graph_quads(GraphKind::Desired)?;
+
+        let restore_all = || -> Result<(), StoreError> {
+            self.store.clear()?;
+            for (kind, quads) in [
+                (GraphKind::Ontology, &snap_ontology),
+                (GraphKind::Vocabulary, &snap_vocabulary),
+                (GraphKind::Actual, &snap_actual),
+                (GraphKind::Semantic, &snap_semantic),
+                (GraphKind::Desired, &snap_desired),
+            ] {
+                self.replace_named_graph(kind, quads)?;
+            }
+            Ok(())
+        };
+
+        let parsed = SparqlEvaluator::new()
+            .parse_update(sparql_update)
+            .map_err(|err| StoreError::SparqlParse(err.to_string()))?;
+
+        if let Err(err) = parsed.on_store(&self.store).execute() {
+            let _ = restore_all();
+            return Err(StoreError::SparqlEval(err.to_string()));
+        }
+
+        // Verify zero quads entered the default graph or unknown named graphs, and zero blank nodes exist anywhere.
+        let mut all_post_quads = Vec::new();
+        for item in self.store.iter() {
+            let quad = match item {
+                Ok(q) => q,
+                Err(e) => {
+                    let _ = restore_all();
+                    return Err(StoreError::Storage(e));
+                }
+            };
+            if let Err(rdf_err) = validate_quad_no_blank_nodes(&quad, "SPARQL update") {
+                let _ = restore_all();
+                return Err(StoreError::Rdf(rdf_err));
+            }
+            match &quad.graph_name {
+                GraphName::DefaultGraph => {
+                    let _ = restore_all();
+                    return Err(StoreError::ProtectedGraphMutation(
+                        "default (unnamed) graph".to_string(),
+                    ));
+                }
+                GraphName::NamedNode(n) => {
+                    if GraphKind::from_iri(n.as_str()).is_none() {
+                        let bad = n.as_str().to_string();
+                        let _ = restore_all();
+                        return Err(StoreError::ProtectedGraphMutation(bad));
+                    }
+                }
+                GraphName::BlankNode(_) => {
+                    let _ = restore_all();
+                    return Err(StoreError::Rdf(RdfError::BlankNodeForbidden {
+                        context: "blank graph name in SPARQL update".to_string(),
+                    }));
+                }
+            }
+            all_post_quads.push(quad);
+        }
+
+        let post_ontology = self.collect_graph_quads(GraphKind::Ontology)?;
+        if post_ontology != snap_ontology {
+            let _ = restore_all();
+            return Err(StoreError::ProtectedGraphMutation(
+                GraphKind::Ontology.iri().to_string(),
+            ));
+        }
+
+        let post_actual = self.collect_graph_quads(GraphKind::Actual)?;
+        if post_actual != snap_actual {
+            let _ = restore_all();
+            return Err(StoreError::ProtectedGraphMutation(
+                GraphKind::Actual.iri().to_string(),
+            ));
+        }
+
+        let post_vocabulary = self.collect_graph_quads(GraphKind::Vocabulary)?;
+        let post_semantic = self.collect_graph_quads(GraphKind::Semantic)?;
+        let post_desired = self.collect_graph_quads(GraphKind::Desired)?;
+
+        if post_vocabulary != snap_vocabulary {
+            self.write_through_vocabulary(&post_vocabulary)?;
+        }
+        if post_semantic != snap_semantic {
+            self.write_through_semantic(&post_semantic)?;
+        }
+        if post_desired != snap_desired {
+            self.write_through_desired(&post_desired)?;
+        }
+
+        Ok(GraphQuadCounts {
+            ontology: post_ontology.len(),
+            vocabulary: post_vocabulary.len(),
+            actual: post_actual.len(),
+            semantic: post_semantic.len(),
+            desired: post_desired.len(),
+        })
+    }
+
+    pub fn replace_named_graph(&self, kind: GraphKind, quads: &[Quad]) -> Result<(), StoreError> {
+        for q in quads {
+            validate_quad_no_blank_nodes(q, kind.iri())?;
+        }
+        let graph_ref = GraphNameRef::NamedNode(NamedNodeRef::new_unchecked(kind.iri()));
+        self.store.clear_graph(graph_ref)?;
+        let target_graph = kind.named_node();
+        for q in quads {
+            let normalized = Quad::new(
+                q.subject.clone(),
+                q.predicate.clone(),
+                q.object.clone(),
+                target_graph.clone(),
+            );
+            self.store.insert(&normalized)?;
+        }
+        Ok(())
+    }
+
+    pub fn collect_graph_quads(&self, kind: GraphKind) -> Result<Vec<Quad>, StoreError> {
+        let graph_ref = GraphNameRef::NamedNode(NamedNodeRef::new_unchecked(kind.iri()));
+        let mut quads = Vec::new();
+        for item in self.store.quads_for_pattern(None, None, None, Some(graph_ref)) {
+            quads.push(item?);
+        }
+        quads.sort_by(cmp_quads);
+        quads.dedup();
+        Ok(quads)
+    }
+
+    pub fn write_through_vocabulary(&self, quads: &[Quad]) -> Result<(), StoreError> {
+        let triples: Vec<Triple> = quads
+            .iter()
+            .map(|q| Triple::new(q.subject.clone(), q.predicate.clone(), q.object.clone()))
+            .collect();
+        let serialized = serialize_canonical_turtle(&triples, &canonical_prefixes())?;
+        atomic_write_str(&self.grafr_dir.join("vocabulary.ttl"), &serialized)?;
+        Ok(())
+    }
+
+    pub fn write_through_desired(&self, quads: &[Quad]) -> Result<(), StoreError> {
+        let normalized = normalize_quads_into_graph(quads, GraphKind::Desired);
+        let serialized = serialize_canonical_trig(&normalized, &canonical_prefixes())?;
+        atomic_write_str(&self.grafr_dir.join("desired.trig"), &serialized)?;
+        Ok(())
+    }
+
+    /// Writes `urn:grafr:graph:semantic` quads atomically across top-level directory shards
+    /// `.grafr/semantic/<dir>.trig` and deletes any stale shard files whose bindings were removed.
+    pub fn write_through_semantic(&self, quads: &[Quad]) -> Result<(), StoreError> {
+        let normalized = normalize_quads_into_graph(quads, GraphKind::Semantic);
+        let subject_entity_pred = format!("{GR_NAMESPACE}subjectEntity");
+
+        // Map each SemanticBinding IRI to its `gr:subjectEntity` target CodeEntity IRI.
+        let mut binding_to_entity: BTreeMap<String, String> = BTreeMap::new();
+        for q in &normalized {
+            if q.predicate.as_str() == subject_entity_pred
+                && let (NamedOrBlankNode::NamedNode(subj), Term::NamedNode(obj)) =
+                    (&q.subject, &q.object)
+            {
+                binding_to_entity.insert(subj.as_str().to_string(), obj.as_str().to_string());
+            }
+        }
+
+        let mut shards: BTreeMap<String, Vec<Quad>> = BTreeMap::new();
+        for q in normalized {
+            let shard_name = match &q.subject {
+                NamedOrBlankNode::NamedNode(subj) => {
+                    if subj.as_str().starts_with("urn:grafr:entity:") {
+                        semantic_shard_for_entity_iri(subj.as_str())
+                    } else if let Some(entity_iri) = binding_to_entity.get(subj.as_str()) {
+                        semantic_shard_for_entity_iri(entity_iri)
+                    } else {
+                        "root".to_string()
+                    }
+                }
+                NamedOrBlankNode::BlankNode(_) => {
+                    return Err(StoreError::Rdf(RdfError::BlankNodeForbidden {
+                        context: "semantic shard assignment".to_string(),
+                    }));
+                }
+            };
+            shards.entry(shard_name).or_default().push(q);
+        }
+
+        let semantic_dir = self.grafr_dir.join("semantic");
+        fs::create_dir_all(&semantic_dir)?;
+        let prefixes = canonical_prefixes();
+
+        for (shard_name, shard_quads) in &shards {
+            let trig = serialize_canonical_trig(shard_quads, &prefixes)?;
+            let shard_path = semantic_dir.join(format!("{shard_name}.trig"));
+            atomic_write_str(&shard_path, &trig)?;
+        }
+
+        // Remove stale `.trig` shards that no longer have any quads.
+        for entry in fs::read_dir(&semantic_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("trig")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && !shards.contains_key(stem)
+            {
+                fs::remove_file(&path)?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn normalize_quads_into_graph(quads: &[Quad], kind: GraphKind) -> Vec<Quad> {
+    let graph = kind.named_node();
+    let mut out: Vec<Quad> = quads
+        .iter()
+        .map(|q| {
+            Quad::new(
+                q.subject.clone(),
+                q.predicate.clone(),
+                q.object.clone(),
+                graph.clone(),
+            )
+        })
+        .collect();
+    out.sort_by(cmp_quads);
+    out.dedup();
+    out
+}
+
+fn format_results_json(results: QueryResults<'_>) -> Result<String, StoreError> {
+    let json_val = match results {
+        QueryResults::Boolean(boolean) => serde_json::json!({
+            "head": {},
+            "boolean": boolean,
+        }),
+        QueryResults::Solutions(solutions) => {
+            let vars: Vec<String> = solutions
+                .variables()
+                .iter()
+                .map(|v| v.as_str().to_string())
+                .collect();
+            let mut bindings = Vec::new();
+            for row in solutions {
+                let sol = row.map_err(|err| StoreError::SparqlEval(err.to_string()))?;
+                let mut row_map = serde_json::Map::new();
+                for var in &vars {
+                    if let Some(term) = sol.get(var.as_str()) {
+                        row_map.insert(var.clone(), term_to_sparql_json(term));
+                    }
+                }
+                bindings.push(serde_json::Value::Object(row_map));
+            }
+            serde_json::json!({
+                "head": { "vars": vars },
+                "results": { "bindings": bindings },
+            })
+        }
+        QueryResults::Graph(graph_iter) => {
+            let mut items = Vec::new();
+            for item in graph_iter {
+                let triple = item.map_err(|err| StoreError::SparqlEval(err.to_string()))?;
+                items.push(serde_json::json!({
+                    "subject": triple.subject.to_string(),
+                    "predicate": triple.predicate.to_string(),
+                    "object": triple.object.to_string(),
+                }));
+            }
+            serde_json::json!({ "triples": items })
+        }
+    };
+
+    let mut out = serde_json::to_string_pretty(&json_val)
+        .map_err(|err| StoreError::OutputFormat(err.to_string()))?;
+    out.push('\n');
+    Ok(out)
+}
+
+fn term_to_sparql_json(term: &Term) -> serde_json::Value {
+    match term {
+        Term::NamedNode(node) => serde_json::json!({
+            "type": "uri",
+            "value": node.as_str(),
+        }),
+        Term::BlankNode(bnode) => serde_json::json!({
+            "type": "bnode",
+            "value": bnode.as_str(),
+        }),
+        Term::Literal(lit) => literal_to_sparql_json(lit),
+    }
+}
+
+fn literal_to_sparql_json(lit: &Literal) -> serde_json::Value {
+    let xsd_string = format!("{XSD_NAMESPACE}string");
+    if let Some(lang) = lit.language() {
+        serde_json::json!({
+            "type": "literal",
+            "value": lit.value(),
+            "xml:lang": lang,
+        })
+    } else if lit.datatype().as_str() == xsd_string {
+        serde_json::json!({
+            "type": "literal",
+            "value": lit.value(),
+        })
+    } else {
+        serde_json::json!({
+            "type": "literal",
+            "value": lit.value(),
+            "datatype": lit.datatype().as_str(),
+        })
+    }
+}
+
+fn format_results_table(results: QueryResults<'_>) -> Result<String, StoreError> {
+    match results {
+        QueryResults::Boolean(val) => Ok(format!("{val}\n")),
+        QueryResults::Solutions(solutions) => {
+            let vars: Vec<String> = solutions
+                .variables()
+                .iter()
+                .map(|v| v.as_str().to_string())
+                .collect();
+            let mut out = String::new();
+            if !vars.is_empty() {
+                out.push_str(&vars.join("\t"));
+                out.push('\n');
+            }
+            for row in solutions {
+                let sol = row.map_err(|err| StoreError::SparqlEval(err.to_string()))?;
+                let cols: Vec<String> = vars
+                    .iter()
+                    .map(|var| {
+                        sol.get(var.as_str())
+                            .map(ToString::to_string)
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                out.push_str(&cols.join("\t"));
+                out.push('\n');
+            }
+            Ok(out)
+        }
+        QueryResults::Graph(graph_iter) => {
+            let mut triples = Vec::new();
+            for item in graph_iter {
+                let triple = item.map_err(|err| StoreError::SparqlEval(err.to_string()))?;
+                triples.push(triple);
+            }
+            Ok(serialize_canonical_turtle(&triples, &canonical_prefixes())?)
+        }
+    }
+}
+
+fn format_results_turtle(results: QueryResults<'_>) -> Result<String, StoreError> {
+    match results {
+        QueryResults::Graph(graph_iter) => {
+            let mut triples = Vec::new();
+            for item in graph_iter {
+                let triple = item.map_err(|err| StoreError::SparqlEval(err.to_string()))?;
+                triples.push(triple);
+            }
+            Ok(serialize_canonical_turtle(&triples, &canonical_prefixes())?)
+        }
+        _ => Err(StoreError::OutputFormat(
+            "Turtle output format is only valid for CONSTRUCT or DESCRIBE queries".to_string(),
+        )),
+    }
+}
