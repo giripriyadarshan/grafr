@@ -2,11 +2,13 @@
 //! and 7 Reconciliation, semantic context, SPARQL, and verification tools over both
 //! `.grafr/daemon.sock` (`grafr mcp` `stdio`) and `/mcp` Streamable HTTP.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::sync::Arc;
 
 use axum::Router;
 use grafr_core::adapters::{DomainConceptProposal, SemanticBindingProposal};
+use grafr_core::daemon::protocol::CachedVerificationSummary;
 use grafr_core::daemon::server::{BoxedAsyncRead, BoxedAsyncWrite, DaemonHandle, McpStdioHandler};
 use grafr_core::iri::{GraphKind, canonical_prefixes};
 use grafr_core::rdf::{
@@ -192,13 +194,18 @@ impl GrafrMcpServer {
                     store,
                     indexer: indexer.as_ref(),
                 };
-                bind_plan_operation(
+                let out = bind_plan_operation(
                     &root,
                     &backend,
                     &args.operation_iri,
                     &args.realized_entity_iri,
                 )
-                .map_err(|err| err.to_string())
+                .map_err(|err| err.to_string())?;
+                handle.broadcast_event(
+                    "plan_updated",
+                    serde_json::to_value(&out).unwrap_or_else(|_| serde_json::json!({})),
+                );
+                Ok(out)
             })
         })
         .await
@@ -299,8 +306,14 @@ impl GrafrMcpServer {
             let root = handle.worktree_root().to_path_buf();
             handle.with_store(false, |store| {
                 let backend = SemanticBackend::Store(store);
-                propose_inferred_annotations(&root, &backend, &concepts, &bindings, &agent_node)
-                    .map_err(|err| err.to_string())
+                let out =
+                    propose_inferred_annotations(&root, &backend, &concepts, &bindings, &agent_node)
+                        .map_err(|err| err.to_string())?;
+                handle.broadcast_event(
+                    "semantic_updated",
+                    serde_json::to_value(&out).unwrap_or_else(|_| serde_json::json!({})),
+                );
+                Ok(out)
             })
         })
         .await
@@ -478,11 +491,9 @@ fn run_in_process_verification(
     let governance =
         evaluate_governance_integrity(&root, &options.baseline, false).map_err(|e| e.to_string())?;
     if !governance.passed {
-        return Ok(skipped_report_on_governance_failure(
-            root,
-            &options,
-            governance,
-        ));
+        let report = skipped_report_on_governance_failure(root, &options, governance);
+        cache_and_broadcast_verification(handle, &report);
+        return Ok(report);
     }
 
     // Acquire store lock only to reload/index and extract Stage 2 snapshot, releasing it before
@@ -501,7 +512,7 @@ fn run_in_process_verification(
     let behavioral_gate = evaluate_behavioral_gate(&root).map_err(|e| e.to_string())?;
     let passed = governance.passed && semantic_gate.passed && behavioral_gate.passed;
 
-    Ok(VerificationReport {
+    let report = VerificationReport {
         passed,
         worktree: root,
         baseline: options.baseline,
@@ -509,7 +520,56 @@ fn run_in_process_verification(
         governance,
         semantic_gate,
         behavioral_gate,
-    })
+    };
+    cache_and_broadcast_verification(handle, &report);
+    Ok(report)
+}
+
+fn cache_and_broadcast_verification(handle: &DaemonHandle, report: &VerificationReport) {
+    let mut failed_focus_nodes = BTreeSet::new();
+    for v in &report.semantic_gate.violations {
+        failed_focus_nodes.insert(v.focus_node.clone());
+    }
+    for op in &report.semantic_gate.unsatisfied_plan_operations {
+        failed_focus_nodes.insert(op.operation_iri.clone());
+        for ep in [
+            op.target_entity.as_deref(),
+            op.realized_by.as_deref(),
+            op.resolved_entity_iri.as_deref(),
+            op.relation_source.as_deref(),
+            op.resolved_source_iri.as_deref(),
+            op.relation_target.as_deref(),
+            op.resolved_target_iri.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            failed_focus_nodes.insert(ep.to_string());
+        }
+        for vr in &op.violating_relations {
+            failed_focus_nodes.insert(vr.source_iri.clone());
+            failed_focus_nodes.insert(vr.target_iri.clone());
+        }
+    }
+    handle.set_cached_verification(CachedVerificationSummary {
+        ran: true,
+        passed: report.passed,
+        governance_passed: report.governance.passed,
+        semantic_passed: report.semantic_gate.passed,
+        behavioral_passed: report.behavioral_gate.passed,
+        failed_focus_nodes,
+    });
+    handle.broadcast_event(
+        "verification_completed",
+        serde_json::json!({
+            "passed": report.passed,
+            "governance_passed": report.governance.passed,
+            "semantic_passed": report.semantic_gate.passed,
+            "behavioral_passed": report.behavioral_gate.passed,
+            "shacl_violation_count": report.semantic_gate.violations.len(),
+            "unsatisfied_plan_count": report.semantic_gate.unsatisfied_plan_operations.len(),
+        }),
+    );
 }
 
 fn resolve_mcp_agent_iri(raw: Option<&str>) -> Result<NamedNode, String> {

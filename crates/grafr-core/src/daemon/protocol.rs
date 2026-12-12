@@ -1,5 +1,6 @@
 //! Per-worktree `.grafr/daemon.json` metadata and local IPC wire protocol.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,36 @@ pub struct IndexSummary {
     pub relations_heuristic: usize,
     pub parse_error_modules: usize,
     pub graphs: GraphQuadCounts,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub relocated_entities: BTreeMap<String, String>,
+    #[serde(default)]
+    pub rewritten_bindings: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drifted_bindings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub newly_drifted_bindings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restored_bindings: Vec<String>,
+}
+
+/// Real-time control-plane event broadcast to `WS /api/v1/events` subscribers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ControlPlaneEvent {
+    pub event: String,
+    pub sequence: u64,
+    pub payload: serde_json::Value,
+}
+
+/// Cached summary of the most recent Three-Stage Verification run on this worktree daemon,
+/// powering live `"gate_failed"` badges across `/api/v1/graph/*`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedVerificationSummary {
+    pub ran: bool,
+    pub passed: bool,
+    pub governance_passed: bool,
+    pub semantic_passed: bool,
+    pub behavioral_passed: bool,
+    pub failed_focus_nodes: BTreeSet<String>,
 }
 
 /// Live status payload returned by `IpcRequest::Status` and `grafr daemon status`.

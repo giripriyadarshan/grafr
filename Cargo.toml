@@ -16,11 +16,15 @@ grafr-core = { path = "crates/grafr-core" }
 grafr-extract = { path = "crates/grafr-extract" }
 grafr-mcp = { path = "crates/grafr-mcp" }
 grafr-semantic = { path = "crates/grafr-semantic" }
+grafr-server = { path = "crates/grafr-server" }
 grafr-test-support = { path = "crates/grafr-test-support" }
 grafr-verify = { path = "crates/grafr-verify" }
 
-# MCP Control Plane & Authenticated Loopback HTTP
-axum = "0.8.9"
+# MCP Control Plane, Authenticated Loopback HTTP, WebSockets & Cookies
+axum = { version = "0.8.9", features = ["ws", "macros"] }
+axum-extra = { version = "0.12.6", features = ["cookie"] }
+futures-util = "0.3.34"
+tokio-tungstenite = "0.30.0"
 rmcp = { version = "3.13.0", features = [
     "server",
     "macros",

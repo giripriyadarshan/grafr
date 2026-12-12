@@ -1,0 +1,109 @@
+//! Authenticated loopback REST (`/api/v1`), WebSocket (`/api/v1/events`),
+//! Streamable HTTP MCP (`/mcp`), and embedded Visual Graph Studio SPA router.
+
+pub mod auth;
+pub mod events;
+pub mod graph;
+pub mod mutations;
+pub mod neighborhood;
+pub mod spa;
+pub mod sparql;
+
+use std::sync::Arc;
+
+use axum::{
+    Router,
+    routing::{get, post},
+};
+use grafr_core::adapters::{LlmProvider, SecretStore};
+use grafr_core::daemon::server::{DaemonHandle, HttpRouterFactory};
+use grafr_mcp::build_mcp_http_router;
+use grafr_semantic::secrets::EnvAndKeyringSecretStore;
+
+use crate::spa::{BootstrapSpaAssets, SpaAssets};
+
+/// External-world adapter seams (`LlmProvider`, `SecretStore`, and `SpaAssets`) injected into
+/// `grafr-server` handlers. Production daemons use OS env/keyring credentials and embedded SPA
+/// assets; Control-Plane integration tests can inject offline `FakeLlmProvider` and `InMemorySecretStore`.
+#[derive(Clone)]
+pub struct ServerAdapters {
+    pub llm_provider: Option<Arc<dyn LlmProvider>>,
+    pub secret_store: Arc<dyn SecretStore>,
+    pub spa_assets: Arc<dyn SpaAssets>,
+}
+
+impl Default for ServerAdapters {
+    fn default() -> Self {
+        Self {
+            llm_provider: None,
+            secret_store: Arc::new(EnvAndKeyringSecretStore::default_os()),
+            spa_assets: Arc::new(BootstrapSpaAssets),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ServerState {
+    pub handle: DaemonHandle,
+    pub adapters: ServerAdapters,
+}
+
+/// Builds the full `/api/v1`, `WS /api/v1/events`, `/mcp`, and Visual Graph Studio SPA router
+/// with default production external-world adapters.
+pub fn build_server_router(handle: DaemonHandle) -> Router {
+    build_server_router_with_adapters(handle, ServerAdapters::default())
+}
+
+/// Builds the full `/api/v1`, `WS /api/v1/events`, `/mcp`, and Visual Graph Studio SPA router
+/// with custom external-world adapters.
+pub fn build_server_router_with_adapters(
+    handle: DaemonHandle,
+    adapters: ServerAdapters,
+) -> Router {
+    let mcp_router = build_mcp_http_router(handle.clone());
+    let state = ServerState { handle, adapters };
+
+    Router::new()
+        .route("/", get(spa::serve_root))
+        .route("/index.html", get(spa::serve_root))
+        .route("/assets/{*path}", get(spa::serve_asset))
+        .route(
+            "/api/v1/auth/session",
+            post(auth::create_session)
+                .get(auth::get_session)
+                .delete(auth::delete_session),
+        )
+        .route("/api/v1/graph/hierarchy", get(graph::get_hierarchy))
+        .route(
+            "/api/v1/graph/neighborhood",
+            get(neighborhood::get_neighborhood),
+        )
+        .route("/api/v1/plan", get(mutations::get_plan))
+        .route("/api/v1/plan/mutate", post(mutations::mutate_plan))
+        .route(
+            "/api/v1/semantic/enrich",
+            post(mutations::enrich_semantics),
+        )
+        .route(
+            "/api/v1/semantic/curate",
+            post(mutations::curate_semantics),
+        )
+        .route("/api/v1/shapes", get(mutations::get_shapes))
+        .route("/api/v1/shapes/template", post(mutations::install_shape))
+        .route("/api/v1/verify/run", post(mutations::run_verify))
+        .route("/api/v1/sparql", post(sparql::execute_sparql_workbench))
+        .route("/api/v1/events", get(events::ws_events_handler))
+        .fallback(spa::serve_spa_fallback)
+        .with_state(state)
+        .merge(mcp_router)
+}
+
+/// Constructs an `HttpRouterFactory` mounting `grafr-server` onto a `grafr-core` worktree daemon.
+pub fn make_http_router_factory() -> HttpRouterFactory {
+    Arc::new(build_server_router)
+}
+
+/// Constructs an `HttpRouterFactory` with custom injected `ServerAdapters` (for integration tests).
+pub fn make_http_router_factory_with_adapters(adapters: ServerAdapters) -> HttpRouterFactory {
+    Arc::new(move |handle| build_server_router_with_adapters(handle, adapters.clone()))
+}

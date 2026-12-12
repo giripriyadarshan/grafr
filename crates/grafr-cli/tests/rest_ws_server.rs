@@ -1,0 +1,1796 @@
+use std::io::{Read, Write};
+use std::net::TcpStream;
+
+use grafr_test_support::TestWorkspace;
+
+fn send_raw_http_request(port: u16, raw_request: &str) -> String {
+    let mut stream =
+        TcpStream::connect(("127.0.0.1", port)).expect("connect loopback daemon TCP port");
+    stream
+        .write_all(raw_request.as_bytes())
+        .expect("write raw HTTP request");
+    stream.flush().expect("flush raw HTTP request");
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .expect("read raw HTTP response");
+    response
+}
+
+fn parse_raw_http_status(raw_response: &str) -> u16 {
+    let first_line = raw_response.lines().next().unwrap_or("");
+    first_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_else(|| panic!("malformed HTTP status line: {first_line}"))
+        .parse::<u16>()
+        .unwrap_or_else(|e| panic!("invalid HTTP status code in '{first_line}': {e}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serve_cli_bootstraps_studio_url_enforces_host_origin_403_dual_auth_401_and_httponly_cookie_session()
+{
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"auth-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file("src/lib.rs", "pub fn ping() -> &'static str { \"pong\" }\n");
+
+    // 1. `grafr serve --no-open --json` scaffolds if needed, ensures daemon is running, and emits `#token=...` URL.
+    let serve_json = repo
+        .run_grafr(&["serve", "--no-open", "--json"])
+        .assert_success()
+        .stdout_json();
+
+    let port = serve_json["port"].as_u64().expect("serve port") as u16;
+    let pid = serve_json["pid"].as_u64().expect("serve pid") as u32;
+    let launch_url = serve_json["url"].as_str().expect("serve launch url");
+    assert!(grafr_test_support::is_grafr_process_alive(pid));
+
+    let daemon_meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("parse daemon.json");
+    let daemon_token = daemon_meta["token"].as_str().expect("daemon token");
+    assert_eq!(
+        launch_url,
+        format!("http://127.0.0.1:{port}/#token={daemon_token}")
+    );
+
+    // 2. Host & Origin DNS-rebinding / CSRF hardening -> strictly 403 Forbidden!
+    let missing_host = send_raw_http_request(
+        port,
+        "GET /health HTTP/1.1\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(
+        parse_raw_http_status(&missing_host),
+        403,
+        "missing Host header must return 403 Forbidden:\n{missing_host}"
+    );
+
+    let evil_host = send_raw_http_request(
+        port,
+        &format!(
+            "GET /api/v1/auth/session HTTP/1.1\r\nHost: attacker.dns-rebind.test:{port}\r\nAuthorization: Bearer {daemon_token}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(
+        parse_raw_http_status(&evil_host),
+        403,
+        "non-loopback Host header must return 403 Forbidden even with valid Bearer token:\n{evil_host}"
+    );
+
+    let client = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{port}");
+
+    for bad_origin in ["https://evil.example", "http://attacker.local:7878", "null"] {
+        let res = client
+            .post(format!("{base}/api/v1/auth/session"))
+            .header("Origin", bad_origin)
+            .json(&serde_json::json!({ "token": daemon_token }))
+            .send()
+            .await
+            .expect("POST session with bad Origin");
+        assert_eq!(
+            res.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "Origin '{bad_origin}' must immediately return 403 Forbidden"
+        );
+
+        let mcp_res = client
+            .post(format!("{base}/mcp"))
+            .header("Origin", bad_origin)
+            .bearer_auth(daemon_token)
+            .send()
+            .await
+            .expect("POST /mcp with bad Origin");
+        assert_eq!(
+            mcp_res.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "/mcp with Origin '{bad_origin}' must return 403 Forbidden"
+        );
+    }
+
+    // Valid loopback Host variants (`localhost`, `[::1]`, `127.0.0.1`) pass Host validation.
+    let localhost_probe = send_raw_http_request(
+        port,
+        &format!(
+            "GET /health HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\nAuthorization: Bearer {daemon_token}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(parse_raw_http_status(&localhost_probe), 200);
+
+    let ipv6_loopback_probe = send_raw_http_request(
+        port,
+        &format!(
+            "GET /health HTTP/1.1\r\nHost: [::1]:{port}\r\nOrigin: http://[::1]:{port}\r\nAuthorization: Bearer {daemon_token}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(parse_raw_http_status(&ipv6_loopback_probe), 200);
+
+    // 3. Unauthenticated browser navigation to `GET /` serves the HTML bootstrap shell (200 OK),
+    // while `/health`, `/api/v1/*`, `/mcp`, and `/api/v1/events` strictly return 401 Unauthorized.
+    let html_res = client
+        .get(format!("{base}/"))
+        .header("Accept", "text/html,application/xhtml+xml")
+        .send()
+        .await
+        .expect("GET / HTML shell");
+    assert_eq!(html_res.status(), reqwest::StatusCode::OK);
+    let content_type = html_res
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        content_type.contains("text/html"),
+        "expected text/html content-type on GET /, got '{content_type}'"
+    );
+    let html_body = html_res.text().await.expect("read HTML body");
+    assert!(html_body.to_ascii_lowercase().contains("<!doctype html>"));
+
+    for protected_path in [
+        "/health",
+        "/api/v1/auth/session",
+        "/api/v1/graph/hierarchy",
+        "/api/v1/events",
+    ] {
+        let unauth = client
+            .get(format!("{base}{protected_path}"))
+            .send()
+            .await
+            .expect("GET protected endpoint without auth");
+        assert_eq!(
+            unauth.status(),
+            reqwest::StatusCode::UNAUTHORIZED,
+            "unauthenticated GET {protected_path} must return 401 Unauthorized"
+        );
+    }
+
+    let unauth_mcp = client
+        .post(format!("{base}/mcp"))
+        .send()
+        .await
+        .expect("POST /mcp without auth");
+    assert_eq!(unauth_mcp.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Invalid token on POST /api/v1/auth/session returns 401 Unauthorized.
+    let bad_exchange = client
+        .post(format!("{base}/api/v1/auth/session"))
+        .header("Origin", &base)
+        .json(&serde_json::json!({ "token": "invalid-token" }))
+        .send()
+        .await
+        .expect("POST /api/v1/auth/session with wrong token");
+    assert_eq!(bad_exchange.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // 4. Valid token exchange via POST /api/v1/auth/session sets `HttpOnly; SameSite=Strict` cookie
+    // and authenticates subsequent REST & /health requests without `Authorization: Bearer`!
+    let exchange_res = client
+        .post(format!("{base}/api/v1/auth/session"))
+        .header("Origin", &base)
+        .json(&serde_json::json!({ "token": daemon_token }))
+        .send()
+        .await
+        .expect("POST /api/v1/auth/session with valid token");
+    assert_eq!(exchange_res.status(), reqwest::StatusCode::OK);
+
+    let set_cookie = exchange_res
+        .headers()
+        .get(reqwest::header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .expect("Set-Cookie header on session bootstrap")
+        .to_string();
+    let set_cookie_lower = set_cookie.to_ascii_lowercase();
+    assert!(
+        set_cookie.starts_with(&format!("grafr_session={daemon_token};")),
+        "expected grafr_session cookie, got: {set_cookie}"
+    );
+    assert!(
+        set_cookie_lower.contains("httponly"),
+        "session cookie must carry HttpOnly attribute: {set_cookie}"
+    );
+    assert!(
+        set_cookie_lower.contains("samesite=strict"),
+        "session cookie must carry SameSite=Strict attribute: {set_cookie}"
+    );
+    assert!(
+        set_cookie_lower.contains("path=/"),
+        "session cookie must carry Path=/ attribute: {set_cookie}"
+    );
+
+    let session_body: serde_json::Value = exchange_res.json().await.expect("session JSON");
+    assert_eq!(session_body["authenticated"], true);
+    assert_eq!(session_body["port"], port);
+
+    let cookie_pair = format!("grafr_session={daemon_token}");
+    let cookie_session_check = client
+        .get(format!("{base}/api/v1/auth/session"))
+        .header(reqwest::header::COOKIE, &cookie_pair)
+        .send()
+        .await
+        .expect("GET /api/v1/auth/session via cookie");
+    assert_eq!(cookie_session_check.status(), reqwest::StatusCode::OK);
+    let check_json: serde_json::Value = cookie_session_check.json().await.unwrap();
+    assert_eq!(check_json["authenticated"], true);
+
+    let cookie_health = client
+        .get(format!("{base}/health"))
+        .header(reqwest::header::COOKIE, &cookie_pair)
+        .send()
+        .await
+        .expect("GET /health via cookie");
+    assert_eq!(cookie_health.status(), reqwest::StatusCode::OK);
+
+    // Cookie authentication also authorizes `/mcp` Streamable HTTP requests, while missing `/assets/*` returns 404.
+    let cookie_mcp = client
+        .post(format!("{base}/mcp"))
+        .header(reqwest::header::COOKIE, &cookie_pair)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"cookie-probe","version":"0.1.0"}}}"#)
+        .send()
+        .await
+        .expect("POST /mcp via cookie");
+    assert_eq!(cookie_mcp.status(), reqwest::StatusCode::OK);
+
+    let missing_asset = client
+        .get(format!("{base}/assets/nonexistent.js"))
+        .send()
+        .await
+        .expect("GET missing /assets/*");
+    assert_eq!(missing_asset.status(), reqwest::StatusCode::NOT_FOUND);
+
+    // DELETE /api/v1/auth/session clears the session cookie.
+    let logout_res = client
+        .delete(format!("{base}/api/v1/auth/session"))
+        .header("Origin", &base)
+        .header(reqwest::header::COOKIE, &cookie_pair)
+        .send()
+        .await
+        .expect("DELETE /api/v1/auth/session");
+    assert_eq!(logout_res.status(), reqwest::StatusCode::OK);
+    let clear_cookie = logout_res
+        .headers()
+        .get(reqwest::header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .expect("Set-Cookie header clearing grafr_session");
+    assert!(
+        clear_cookie.starts_with("grafr_session=;"),
+        "expected cleared grafr_session cookie, got: {clear_cookie}"
+    );
+    assert!(clear_cookie.to_ascii_lowercase().contains("max-age=0"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hierarchy_endpoint_serves_three_c4_levels_lenses_filters_live_badges_and_strict_under_150_cap()
+{
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"c4-polyglot\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naxum = \"0.8\"\nsqlx = \"0.8\"\n",
+    );
+    repo.write_file(
+        "src/lib.rs",
+        "pub mod api;\npub mod audit;\npub mod billing;\npub mod telemetry;\n",
+    );
+    repo.write_file(
+        "src/telemetry/mod.rs",
+        "pub fn log_event(event: &str) {\n    let _ = event;\n}\n",
+    );
+    repo.write_file(
+        "src/audit/mod.rs",
+        "pub struct AuditNotifier;\n\nimpl AuditNotifier {\n    pub fn audit_notify(&self, order_id: &str) {\n        let _ = order_id;\n    }\n}\n",
+    );
+    repo.write_file(
+        "src/billing/mod.rs",
+        "use crate::telemetry::log_event;\n\npub async fn charge_order(order_id: &str, cents: u64) -> bool {\n    log_event(\"charging\");\n    let _q = sqlx::query(\"INSERT INTO orders (id, cents) VALUES ($1, $2)\");\n    !order_id.is_empty() && cents > 0\n}\n",
+    );
+    repo.write_file(
+        "src/api/mod.rs",
+        "use axum::{Router, routing::post};\nuse crate::billing::charge_order;\nuse crate::telemetry::log_event;\n\npub async fn create_order<N>(order_id: &str, notifier: &N) -> bool {\n    log_event(\"create_order\");\n    notifier.audit_notify(order_id);\n    charge_order(order_id, 1500).await\n}\n\npub fn router() -> Router {\n    Router::new().route(\"/api/orders\", post(create_order))\n}\n",
+    );
+    repo.write_file(
+        "web/client.ts",
+        "export async function submitOrder(orderId: string): Promise<Response> {\n  return fetch(\"/api/orders\", { method: \"POST\", body: orderId });\n}\n",
+    );
+    repo.write_file(
+        "db/schema.sql",
+        "CREATE TABLE orders (\n    id TEXT PRIMARY KEY,\n    cents BIGINT NOT NULL\n);\n",
+    );
+
+    let serve_json = repo
+        .run_grafr(&["serve", "--no-open", "--json"])
+        .assert_success()
+        .stdout_json();
+    let port = serve_json["port"].as_u64().expect("port") as u16;
+    let meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("daemon.json");
+    let token = meta["token"].as_str().expect("token");
+    let base = format!("http://127.0.0.1:{port}");
+
+    // Seed Curated concept + binding on `create_order` & `charge_order`, and Inferred concept + binding on `submitOrder`.
+    // Fetch current fingerprint of `create_order` so `create_order` is `verified` while `charge_order` gets a stale fingerprint (`drifted`)!
+    let fp_query = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            "PREFIX gr: <https://grafr.dev/ontology/core#> SELECT ?fp WHERE { GRAPH <urn:grafr:graph:actual> { <urn:grafr:entity:src/api/mod.rs#create_order> gr:interfaceFingerprint ?fp } }",
+        ])
+        .assert_success()
+        .stdout_json();
+    let create_order_fp = fp_query["results"]["bindings"][0]["fp"]["value"]
+        .as_str()
+        .expect("create_order interfaceFingerprint");
+
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        &format!(
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+            INSERT DATA {{
+                GRAPH <urn:grafr:graph:vocabulary> {{
+                    <urn:grafr:concept:orders> a skos:Concept ;
+                        skos:prefLabel "Order Management" ;
+                        gr:curationState "curated" .
+                    <urn:grafr:concept:web-checkout> a skos:Concept ;
+                        skos:prefLabel "Web Checkout" ;
+                        gr:curationState "inferred" .
+                }}
+                GRAPH <urn:grafr:graph:semantic> {{
+                    <urn:grafr:binding:b_create_order> a gr:SemanticBinding ;
+                        gr:subjectEntity <urn:grafr:entity:src/api/mod.rs#create_order> ;
+                        gr:boundConcept <urn:grafr:concept:orders> ;
+                        gr:interfaceFingerprint "{create_order_fp}" ;
+                        gr:curationState "curated" ;
+                        gr:driftState "verified" .
+                    <urn:grafr:binding:b_charge_order> a gr:SemanticBinding ;
+                        gr:subjectEntity <urn:grafr:entity:src/billing/mod.rs#charge_order> ;
+                        gr:boundConcept <urn:grafr:concept:orders> ;
+                        gr:interfaceFingerprint "blake3:stale-prior-contract" ;
+                        gr:curationState "curated" ;
+                        gr:driftState "drifted" .
+                    <urn:grafr:binding:b_submit_order> a gr:SemanticBinding ;
+                        gr:subjectEntity <urn:grafr:entity:web/client.ts#submitOrder> ;
+                        gr:boundConcept <urn:grafr:concept:web-checkout> ;
+                        gr:interfaceFingerprint "blake3:inferred-fp" ;
+                        gr:curationState "inferred" ;
+                        gr:driftState "verified" .
+                }}
+            }}
+            "#
+        ),
+    ])
+    .assert_success();
+
+    // Add an active ForbidRelation (currently violated: `src/api/mod.rs` calls `src/billing/mod.rs`)
+    // plus a SHACL forbid-dependency rule so `create_order` / `src/api/mod.rs` triggers both `pending_change` and `gate_failed`!
+    repo.run_grafr(&[
+        "plan",
+        "add",
+        "forbid-relation",
+        "--from",
+        "src/api/mod.rs",
+        "--to",
+        "src/billing/mod.rs",
+        "--kind",
+        "calls",
+    ])
+    .assert_success();
+    repo.run_grafr(&[
+        "shapes",
+        "add-template",
+        "forbid-dependency",
+        "--from",
+        "src/api/mod.rs",
+        "--to",
+        "src/billing/mod.rs",
+    ])
+    .assert_success();
+
+    let client = reqwest::Client::new();
+    let cookie = format!("grafr_session={token}");
+
+    // 1. Level 1 (`?level=1&lens=domain`): DomainConcept clusters + synthetic Unmapped clusters + rollup badges.
+    let l1_res = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=1&lens=domain"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .expect("GET L1 hierarchy");
+    assert_eq!(l1_res.status(), reqwest::StatusCode::OK);
+    let l1: serde_json::Value = l1_res.json().await.expect("L1 JSON");
+    assert_eq!(l1["level"], 1);
+    let l1_nodes = l1["nodes"].as_array().expect("L1 nodes");
+    let l1_edges = l1["edges"].as_array().expect("L1 edges");
+    assert!(l1_nodes.len() + l1_edges.len() < 150);
+
+    let orders_cluster = l1_nodes
+        .iter()
+        .find(|n| n["id"] == "urn:grafr:concept:orders")
+        .expect("orders DomainConcept cluster in L1");
+    let orders_badges: Vec<&str> = orders_cluster["badges"]
+        .as_array()
+        .expect("badges array")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    for expected_badge in ["curated", "drifted", "pending_change", "gate_failed"] {
+        assert!(
+            orders_badges.contains(&expected_badge),
+            "expected '{expected_badge}' badge on orders cluster, got {orders_badges:?}"
+        );
+    }
+
+    let web_cluster = l1_nodes
+        .iter()
+        .find(|n| n["id"] == "urn:grafr:concept:web-checkout")
+        .expect("web-checkout DomainConcept cluster in L1");
+    let web_badges: Vec<&str> = web_cluster["badges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(web_badges.contains(&"inferred"));
+
+    assert!(
+        l1_nodes
+            .iter()
+            .any(|n| n["kind"] == "unmapped_cluster"),
+        "expected synthetic Unmapped cluster for unbound entities in L1, got {l1_nodes:?}"
+    );
+    assert!(
+        l1_edges.iter().any(|e| e["kind"] == "communicates_via"),
+        "expected cross-cluster ContractLink edge in L1, got {l1_edges:?}"
+    );
+
+    // 2. Role & Contract lenses at Level 1.
+    let role_l1: serde_json::Value = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=1&lens=role"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let role_ids: Vec<&str> = role_l1["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    assert!(
+        role_ids.iter().any(|id| id.contains("HttpHandler")),
+        "expected HttpHandler role cluster under lens=role, got {role_ids:?}"
+    );
+
+    let contract_l1: serde_json::Value = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=1&lens=contract"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        contract_l1["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "communicates_via"),
+        "expected communicates_via edges under lens=contract"
+    );
+
+    // 3. Level 2 (`?level=2`): Modules & ExternalPackages, utility filtering (`include_utilities`), and `parent` drill-down.
+    let l2_default: serde_json::Value = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=2"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let l2_default_ids: Vec<&str> = l2_default["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    assert!(l2_default_ids.contains(&"urn:grafr:entity:src/api/mod.rs"));
+    assert!(l2_default_ids.contains(&"urn:grafr:entity:src/billing/mod.rs"));
+    assert!(
+        l2_default_ids.iter().any(|id| id.starts_with("urn:grafr:ext:cargo:")),
+        "expected ExternalSymbol package node in L2, got {l2_default_ids:?}"
+    );
+    assert!(
+        !l2_default_ids.contains(&"urn:grafr:entity:src/telemetry/mod.rs"),
+        "utility telemetry module should be hidden by default when include_utilities=false, got {l2_default_ids:?}"
+    );
+
+    let l2_with_utils: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/graph/hierarchy?level=2&include_utilities=true"
+        ))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let l2_util_ids: Vec<&str> = l2_with_utils["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    assert!(
+        l2_util_ids.contains(&"urn:grafr:entity:src/telemetry/mod.rs"),
+        "utility telemetry module must appear when include_utilities=true"
+    );
+
+    let l2_scoped: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/graph/hierarchy?level=2&parent=urn:grafr:concept:orders"
+        ))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let l2_scoped_ids: Vec<&str> = l2_scoped["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    assert!(l2_scoped_ids.contains(&"urn:grafr:entity:src/api/mod.rs"));
+    assert!(l2_scoped_ids.contains(&"urn:grafr:entity:src/billing/mod.rs"));
+    assert!(
+        !l2_scoped_ids.contains(&"urn:grafr:entity:src/audit/mod.rs"),
+        "unrelated unbound audit module should not appear in orders L2 drill-down when include_heuristic=false"
+    );
+
+    // 4. Level 3 (`?level=3&parent=urn:grafr:entity:src/api/mod.rs`): CodeEntity drill-down & `include_heuristic`.
+    let l3_resolved: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/graph/hierarchy?level=3&parent=urn:grafr:entity:src/api/mod.rs"
+        ))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let l3_nodes = l3_resolved["nodes"].as_array().unwrap();
+    let l3_edges = l3_resolved["edges"].as_array().unwrap();
+    let create_node = l3_nodes
+        .iter()
+        .find(|n| n["id"] == "urn:grafr:entity:src/api/mod.rs#create_order")
+        .expect("create_order node in L3");
+    assert!(!create_node["signature"].as_str().unwrap_or("").is_empty());
+    let create_badges: Vec<&str> = create_node["badges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(create_badges.contains(&"curated"));
+    assert!(create_badges.contains(&"pending_change"));
+    assert!(create_badges.contains(&"gate_failed"));
+
+    assert!(
+        !l3_edges.iter().any(|e| e["confidence"] == "heuristic"),
+        "heuristic edges must be hidden by default when include_heuristic=false"
+    );
+
+    let l3_with_heuristic: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/graph/hierarchy?level=3&parent=urn:grafr:entity:src/api/mod.rs&include_heuristic=true"
+        ))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        l3_with_heuristic["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["confidence"] == "heuristic"
+                && e["target"]
+                    == "urn:grafr:entity:src/audit/mod.rs#AuditNotifier::audit_notify"),
+        "expected heuristic edge to AuditNotifier::audit_notify when include_heuristic=true, got {:?}",
+        l3_with_heuristic["edges"]
+    );
+
+    // 5. Hard `<150` visible-items cap on a >220-entity/edge repository fixture!
+    let mut bulk_rs = String::new();
+    for i in 0..120 {
+        if i + 1 < 120 {
+            bulk_rs.push_str(&format!(
+                "pub fn step_{i:03}(x: u64) -> u64 {{ step_{next:03}(x + 1) }}\n",
+                next = i + 1
+            ));
+        } else {
+            bulk_rs.push_str(&format!("pub fn step_{i:03}(x: u64) -> u64 {{ x + 1 }}\n"));
+        }
+    }
+    repo.write_file("src/bulk.rs", bulk_rs);
+    repo.write_file(
+        "src/lib.rs",
+        "pub mod api;\npub mod audit;\npub mod billing;\npub mod bulk;\npub mod telemetry;\n",
+    );
+    repo.run_grafr(&["index"]).assert_success();
+
+    let capped_first: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/graph/hierarchy?level=3&parent=urn:grafr:entity:src/bulk.rs"
+        ))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let capped_second: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/graph/hierarchy?level=3&parent=urn:grafr:entity:src/bulk.rs"
+        ))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let c_nodes = capped_first["nodes"].as_array().unwrap();
+    let c_edges = capped_first["edges"].as_array().unwrap();
+    assert!(
+        c_nodes.len() < 150 && c_nodes.len() + c_edges.len() < 150,
+        "total visible items must be strictly < 150, got {} nodes + {} edges = {}",
+        c_nodes.len(),
+        c_edges.len(),
+        c_nodes.len() + c_edges.len()
+    );
+    assert_eq!(capped_first["truncated"], true);
+    assert!(
+        capped_first["hidden_node_count"].as_u64().unwrap_or(0)
+            + capped_first["hidden_edge_count"].as_u64().unwrap_or(0)
+            > 0,
+        "expected non-zero hidden counts when >220 items are truncated"
+    );
+    assert_eq!(
+        capped_first, capped_second,
+        "truncated <150 C4 slice must be 100% deterministic across repeated requests"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn neighborhood_endpoint_returns_1_to_2_hop_structural_contract_semantic_plan_and_shacl_diagnostics()
+{
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"neighborhood-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naxum = \"0.8\"\nsqlx = \"0.8\"\n",
+    );
+    repo.write_file("src/lib.rs", "pub mod api;\npub mod repo_db;\npub mod service;\n");
+    repo.write_file(
+        "src/repo_db.rs",
+        "pub async fn insert_invoice(id: &str) -> bool {\n    let _q = sqlx::query(\"INSERT INTO invoices (id) VALUES ($1)\");\n    !id.is_empty()\n}\n",
+    );
+    repo.write_file(
+        "src/service.rs",
+        "use crate::repo_db::insert_invoice;\n\npub async fn bill_customer(id: &str) -> bool {\n    insert_invoice(id).await\n}\n",
+    );
+    repo.write_file(
+        "src/api.rs",
+        "use axum::{Router, routing::post};\nuse crate::service::bill_customer;\n\npub async fn invoice_endpoint(id: &str) -> bool {\n    bill_customer(id).await\n}\n\npub fn app() -> Router {\n    Router::new().route(\"/api/invoices\", post(invoice_endpoint))\n}\n",
+    );
+    repo.write_file(
+        "web/invoices.ts",
+        "export async function createInvoice(id: string) {\n  return fetch(\"/api/invoices\", { method: \"POST\", body: id });\n}\n",
+    );
+    repo.write_file(
+        "db/invoices.sql",
+        "CREATE TABLE invoices (id TEXT PRIMARY KEY);\n",
+    );
+
+    let serve_json = repo
+        .run_grafr(&["serve", "--no-open", "--json"])
+        .assert_success()
+        .stdout_json();
+    let port = serve_json["port"].as_u64().expect("port") as u16;
+    let meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("daemon.json");
+    let token = meta["token"].as_str().expect("token");
+    let base = format!("http://127.0.0.1:{port}");
+
+    // Seed an Inferred concept/binding on `bill_customer`, require public endpoints to have a Curated
+    // DomainConcept (so `invoice_endpoint` triggers a SHACL violation!), and add an IntentSpec on `bill_customer`.
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:vocabulary> {
+                <urn:grafr:concept:invoicing> a skos:Concept ;
+                    skos:prefLabel "Invoicing" ;
+                    gr:curationState "inferred" .
+            }
+            GRAPH <urn:grafr:graph:semantic> {
+                <urn:grafr:binding:b_bill> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:src/service.rs#bill_customer> ;
+                    gr:boundConcept <urn:grafr:concept:invoicing> ;
+                    gr:interfaceFingerprint "blake3:stale" ;
+                    gr:curationState "inferred" ;
+                    gr:driftState "drifted" .
+            }
+        }
+        "#,
+    ])
+    .assert_success();
+
+    repo.run_grafr(&["shapes", "add-template", "require-endpoint-concept"])
+        .assert_success();
+    repo.run_grafr(&[
+        "plan",
+        "add",
+        "intent-spec",
+        "--target",
+        "urn:grafr:entity:src/service.rs#bill_customer",
+        "--prompt",
+        "Emit invoice audit event after persisting invoice row.",
+    ])
+    .assert_success();
+
+    let client = reqwest::Client::new();
+
+    // 1-hop neighborhood around `invoice_endpoint` (default hops=1): reaches `bill_customer` and `web/invoices.ts#createInvoice`
+    // (via cross-language ContractLink), but NOT 2-hop `insert_invoice` or 3-hop `db/invoices.sql#invoices`!
+    let hop1_res = client
+        .get(format!(
+            "{base}/api/v1/graph/neighborhood?iri={}",
+            "urn:grafr:entity:src/api.rs%23invoice_endpoint"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("GET 1-hop neighborhood");
+    assert_eq!(hop1_res.status(), reqwest::StatusCode::OK);
+    let hop1: serde_json::Value = hop1_res.json().await.expect("1-hop JSON");
+    assert_eq!(hop1["hops"], 1);
+
+    let hop1_entities = hop1["entities"].as_array().expect("entities array");
+    let hop1_iris: Vec<&str> = hop1_entities
+        .iter()
+        .filter_map(|e| e["entity_iri"].as_str())
+        .collect();
+    assert!(hop1_iris.contains(&"urn:grafr:entity:src/api.rs#invoice_endpoint"));
+    assert!(hop1_iris.contains(&"urn:grafr:entity:src/service.rs#bill_customer"));
+    assert!(
+        hop1_iris.contains(&"urn:grafr:entity:web/invoices.ts#createInvoice"),
+        "expected cross-language HTTP ContractLink neighbor in 1-hop neighborhood, got {hop1_iris:?}"
+    );
+    assert!(
+        !hop1_iris.contains(&"urn:grafr:entity:src/repo_db.rs#insert_invoice"),
+        "2-hop insert_invoice must not appear in 1-hop neighborhood"
+    );
+
+    assert!(
+        !hop1["contract_links"].as_array().unwrap().is_empty(),
+        "expected cross-language ContractLink in 1-hop neighborhood"
+    );
+    assert!(
+        hop1["active_change_operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|op| op["kind"] == "intent_spec"),
+        "expected active IntentSpec affecting bill_customer in neighborhood"
+    );
+    assert!(
+        hop1["shacl_violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["focus_node"] == "urn:grafr:entity:src/api.rs#invoice_endpoint"),
+        "expected SHACL PublicEndpointCuratedConceptShape violation on invoice_endpoint, got {:?}",
+        hop1["shacl_violations"]
+    );
+
+    let ep_summary = hop1_entities
+        .iter()
+        .find(|e| e["entity_iri"] == "urn:grafr:entity:src/api.rs#invoice_endpoint")
+        .unwrap();
+    let ep_badges: Vec<&str> = ep_summary["badges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(ep_badges.contains(&"gate_failed"));
+
+    let bill_summary = hop1_entities
+        .iter()
+        .find(|e| e["entity_iri"] == "urn:grafr:entity:src/service.rs#bill_customer")
+        .unwrap();
+    let bill_badges: Vec<&str> = bill_summary["badges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    for b in ["inferred", "pending_change", "drifted"] {
+        assert!(
+            bill_badges.contains(&b),
+            "expected '{b}' badge on bill_customer, got {bill_badges:?}"
+        );
+    }
+
+    // 2-hop neighborhood around `invoice_endpoint` (`?hops=2`): now reaches `insert_invoice` as well!
+    let hop2: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/graph/neighborhood?iri={}&hops=2",
+            "urn:grafr:entity:src/api.rs%23invoice_endpoint"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(hop2["hops"], 2);
+    let hop2_iris: Vec<&str> = hop2["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["entity_iri"].as_str())
+        .collect();
+    assert!(
+        hop2_iris.contains(&"urn:grafr:entity:src/repo_db.rs#insert_invoice"),
+        "expected 2-hop insert_invoice in 2-hop neighborhood, got {hop2_iris:?}"
+    );
+}
+
+fn assert_zero_blank_nodes_turtle(label: &str, raw: &str) -> Vec<oxrdf::Triple> {
+    assert!(
+        !raw.contains("_:") && !raw.contains('['),
+        "{label} must contain zero blank-node syntax:\n{raw}"
+    );
+    oxttl::TurtleParser::new()
+        .for_slice(raw.as_bytes())
+        .map(|item| {
+            let t = item.unwrap_or_else(|e| panic!("{label} Turtle parse error: {e}"));
+            assert!(!matches!(t.subject, oxrdf::NamedOrBlankNode::BlankNode(_)));
+            assert!(!matches!(t.object, oxrdf::Term::BlankNode(_)));
+            t
+        })
+        .collect()
+}
+
+fn assert_zero_blank_nodes_trig(label: &str, raw: &str) -> Vec<oxrdf::Quad> {
+    assert!(
+        !raw.contains("_:") && !raw.contains('['),
+        "{label} must contain zero blank-node syntax:\n{raw}"
+    );
+    oxttl::TriGParser::new()
+        .for_slice(raw.as_bytes())
+        .map(|item| {
+            let q = item.unwrap_or_else(|e| panic!("{label} TriG parse error: {e}"));
+            assert!(!matches!(q.subject, oxrdf::NamedOrBlankNode::BlankNode(_)));
+            assert!(!matches!(q.object, oxrdf::Term::BlankNode(_)));
+            assert!(!matches!(q.graph_name, oxrdf::GraphName::BlankNode(_)));
+            q
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mutation_and_verification_endpoints_write_through_zero_blank_node_rdf_and_cache_gate_badges()
+{
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use grafr_core::daemon::protocol::DaemonMetadata;
+    use grafr_core::daemon::server::{DaemonServerOptions, run_worktree_daemon_with_options};
+    use grafr_core::scaffold::scaffold_worktree;
+    use grafr_mcp::make_mcp_stdio_handler;
+    use grafr_semantic::SemanticIndexer;
+    use grafr_server::{ServerAdapters, make_http_router_factory_with_adapters};
+    use grafr_test_support::{FakeLlmProvider, InMemorySecretStore};
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"mutate-verify-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naxum = \"0.8\"\n",
+    );
+    repo.write_file("src/lib.rs", "pub mod api;\npub mod legacy;\n");
+    repo.write_file(
+        "src/legacy.rs",
+        "pub fn legacy_pay(cents: u64) -> bool {\n    cents > 0\n}\n",
+    );
+    repo.write_file(
+        "src/api.rs",
+        "use crate::legacy::legacy_pay;\n\n#[axum::post(\"/api/pay\")]\npub async fn pay_endpoint(cents: u64) -> bool {\n    legacy_pay(cents)\n}\n",
+    );
+
+    scaffold_worktree(repo.path()).expect("scaffold worktree");
+    repo.git_commit_all("chore: scaffold grafr");
+
+    let fake_llm = FakeLlmProvider::default().with_tokens_per_entity(110, 45);
+    let adapters = ServerAdapters {
+        llm_provider: Some(Arc::new(fake_llm.clone())),
+        secret_store: Arc::new(InMemorySecretStore::new()),
+        ..ServerAdapters::default()
+    };
+    let wt_path = repo.path().to_path_buf();
+    let daemon_task = tokio::spawn(async move {
+        let _ = run_worktree_daemon_with_options(
+            &wt_path,
+            DaemonServerOptions {
+                indexer: Arc::new(SemanticIndexer::new()),
+                http_router_factory: Some(make_http_router_factory_with_adapters(adapters)),
+                mcp_stdio_handler: Some(make_mcp_stdio_handler()),
+            },
+        )
+        .await;
+    });
+
+    // Wait for `.grafr/daemon.json` readiness.
+    let meta_path = repo.grafr_dir().join("daemon.json");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let meta: DaemonMetadata = loop {
+        if let Ok(raw) = std::fs::read_to_string(&meta_path)
+            && let Ok(parsed) = serde_json::from_str::<DaemonMetadata>(&raw)
+        {
+            break parsed;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for in-process daemon.json");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    };
+
+    let base = format!("http://127.0.0.1:{}", meta.port);
+    let client = reqwest::Client::new();
+    let cookie = format!("grafr_session={}", meta.token);
+
+    let ontology_before = repo.read_file(".grafr/ontology.ttl");
+
+    // 1. Dry-run semantic enrichment (`dry_run: true`) performs zero disk writes.
+    let dry_res = client
+        .post(format!("{base}/api/v1/semantic/enrich"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({ "dry_run": true }))
+        .send()
+        .await
+        .expect("POST /api/v1/semantic/enrich dry_run");
+    assert_eq!(dry_res.status(), reqwest::StatusCode::OK);
+    let dry_json: serde_json::Value = dry_res.json().await.unwrap();
+    assert_eq!(dry_json["dry_run"], true);
+    assert!(dry_json["usage"]["total_tokens"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(fake_llm.recorded_requests().len(), 0);
+    assert!(
+        assert_zero_blank_nodes_turtle("vocab after dry-run", &repo.read_file(".grafr/vocabulary.ttl"))
+            .is_empty()
+    );
+
+    // 2. Live semantic enrichment (`dry_run: false`) writes Inferred concepts + bindings with prov:* metadata.
+    let live_res = client
+        .post(format!("{base}/api/v1/semantic/enrich"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({ "dry_run": false }))
+        .send()
+        .await
+        .expect("POST /api/v1/semantic/enrich live");
+    assert_eq!(live_res.status(), reqwest::StatusCode::OK);
+    let live_json: serde_json::Value = live_res.json().await.unwrap();
+    assert_eq!(live_json["dry_run"], false);
+    assert!(live_json["proposed_concepts_written"].as_u64().unwrap_or(0) >= 2);
+    assert!(live_json["proposed_bindings_written"].as_u64().unwrap_or(0) >= 2);
+    assert_eq!(repo.read_file(".grafr/ontology.ttl"), ontology_before);
+
+    let vocab_raw = repo.read_file(".grafr/vocabulary.ttl");
+    assert_zero_blank_nodes_turtle("vocabulary.ttl after enrich", &vocab_raw);
+    assert!(vocab_raw.contains("prov:wasAttributedTo"));
+    assert_zero_blank_nodes_trig(
+        "semantic/src.trig after enrich",
+        &repo.read_file(".grafr/semantic/src.trig"),
+    );
+
+    // 3. Curation (`POST /api/v1/semantic/curate`): promote `pay_endpoint`, protect curated from reject, reject inferred `legacy_pay`, and merge duplicate concepts!
+    let promote_res = client
+        .post(format!("{base}/api/v1/semantic/curate"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({
+            "action": "promote",
+            "targets": ["urn:grafr:entity:src/api.rs#pay_endpoint"]
+        }))
+        .send()
+        .await
+        .expect("POST curate promote");
+    assert_eq!(promote_res.status(), reqwest::StatusCode::OK);
+    let promote_json: serde_json::Value = promote_res.json().await.unwrap();
+    assert_eq!(
+        promote_json["promoted_bindings"].as_array().unwrap().len(),
+        1
+    );
+
+    // Rejecting a curated entity/concept without `force: true` must be blocked (`409` or `400`).
+    let blocked_reject = client
+        .post(format!("{base}/api/v1/semantic/curate"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({
+            "action": "reject",
+            "targets": ["urn:grafr:entity:src/api.rs#pay_endpoint"]
+        }))
+        .send()
+        .await
+        .expect("POST curate reject on curated");
+    assert!(
+        matches!(
+            blocked_reject.status(),
+            reqwest::StatusCode::CONFLICT | reqwest::StatusCode::BAD_REQUEST
+        ),
+        "expected 409/400 rejecting curated binding without force, got {}",
+        blocked_reject.status()
+    );
+
+    // Rejecting an inferred binding (`legacy_pay`) succeeds.
+    let ok_reject = client
+        .post(format!("{base}/api/v1/semantic/curate"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({
+            "action": "reject",
+            "targets": ["urn:grafr:entity:src/legacy.rs#legacy_pay"]
+        }))
+        .send()
+        .await
+        .expect("POST curate reject on inferred");
+    assert_eq!(ok_reject.status(), reqwest::StatusCode::OK);
+
+    // Merge duplicate concept `legacy` into `api`!
+    let merge_res = client
+        .post(format!("{base}/api/v1/semantic/curate"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({
+            "action": "merge",
+            "source_concept_iri": "urn:grafr:concept:legacy",
+            "target_concept_iri": "urn:grafr:concept:api"
+        }))
+        .send()
+        .await
+        .expect("POST curate merge");
+    assert_eq!(merge_res.status(), reqwest::StatusCode::OK);
+    let merge_json: serde_json::Value = merge_res.json().await.unwrap();
+    assert_eq!(merge_json["target_concept"], "urn:grafr:concept:api");
+    assert_zero_blank_nodes_turtle("vocabulary.ttl after merge", &repo.read_file(".grafr/vocabulary.ttl"));
+
+    // 4. One-click SHACL shape templates (`POST /api/v1/shapes/template` & `GET /api/v1/shapes`).
+    for tpl_body in [
+        serde_json::json!({ "template": "no-circular-modules" }),
+        serde_json::json!({
+            "template": "forbid-dependency",
+            "from": "src/api.rs",
+            "to": "src/legacy.rs"
+        }),
+        serde_json::json!({ "template": "require-endpoint-concept" }),
+    ] {
+        let tpl_res = client
+            .post(format!("{base}/api/v1/shapes/template"))
+            .header(reqwest::header::COOKIE, &cookie)
+            .json(&tpl_body)
+            .send()
+            .await
+            .expect("POST /api/v1/shapes/template");
+        assert_eq!(tpl_res.status(), reqwest::StatusCode::OK);
+    }
+    assert_zero_blank_nodes_turtle(
+        "architecture.shacl.ttl after templates",
+        &repo.read_file(".grafr/shapes/architecture.shacl.ttl"),
+    );
+
+    let shapes_list: serde_json::Value = client
+        .get(format!("{base}/api/v1/shapes"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(shapes_list["builtin_templates"].as_array().unwrap().len(), 3);
+
+    // 5. Plan mutations (`POST /api/v1/plan/mutate` & `GET /api/v1/plan`).
+    let add_ent_res: serde_json::Value = client
+        .post(format!("{base}/api/v1/plan/mutate"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({
+            "action": "require_entity",
+            "entity_kind": "Callable",
+            "bound_concept": "api",
+            "intent_prompt": "Introduce modern payment processor"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let req_ent_iri = add_ent_res["outcome"]["operation_iri"]
+        .as_str()
+        .expect("operation_iri")
+        .to_string();
+
+    for mutation in [
+        serde_json::json!({
+            "action": "require_relation",
+            "source": "urn:grafr:entity:src/api.rs#pay_endpoint",
+            "target": req_ent_iri,
+            "relation_kind": "calls"
+        }),
+        serde_json::json!({
+            "action": "forbid_relation",
+            "source": "src/api.rs",
+            "target": "src/legacy.rs",
+            "relation_kind": "calls"
+        }),
+        serde_json::json!({
+            "action": "intent_spec",
+            "target_entity": req_ent_iri,
+            "intent_prompt": "Reject zero-cent payments deterministically."
+        }),
+    ] {
+        let m_res = client
+            .post(format!("{base}/api/v1/plan/mutate"))
+            .header(reqwest::header::COOKIE, &cookie)
+            .json(&mutation)
+            .send()
+            .await
+            .expect("POST /api/v1/plan/mutate");
+        assert_eq!(m_res.status(), reqwest::StatusCode::OK);
+    }
+
+    assert_zero_blank_nodes_trig(
+        "desired.trig after plan mutations",
+        &repo.read_file(".grafr/desired.trig"),
+    );
+
+    let plan_get: serde_json::Value = client
+        .get(format!("{base}/api/v1/plan"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(plan_get["total_operations"], 4);
+    assert_eq!(plan_get["unsatisfied_count"], 4);
+
+    // 6. `POST /api/v1/verify/run`:
+    // First, uncommitted Governance edits (`shapes/` & `desired.trig`) fail Stage 1 when `allow_governance_edits` is false!
+    let gov_fail: serde_json::Value = client
+        .post(format!("{base}/api/v1/verify/run"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(gov_fail["passed"], false);
+    assert_eq!(gov_fail["governance"]["passed"], false);
+
+    // Commit human-approved Governance baseline; now Stage 1 passes, while Stage 2 Semantic Gate fails (`src/api.rs` still calls `src/legacy.rs`).
+    repo.git_commit_all("chore: commit governance rules and active change plan");
+
+    let sem_fail: serde_json::Value = client
+        .post(format!("{base}/api/v1/verify/run"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sem_fail["passed"], false);
+    assert_eq!(sem_fail["governance"]["passed"], true);
+    assert_eq!(sem_fail["semantic_gate"]["passed"], false);
+
+    // Confirm `/api/v1/graph/hierarchy` reflects `"gate_failed"` badge on `src/api.rs` while failing.
+    let l2_failing: serde_json::Value = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=2"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let api_mod_failing = l2_failing["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "urn:grafr:entity:src/api.rs")
+        .expect("src/api.rs module in L2");
+    assert!(
+        api_mod_failing["badges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "gate_failed")
+    );
+
+    // Reconcile code, bind `gr:realizedBy` via `POST /api/v1/plan/mutate`, and re-run `POST /api/v1/verify/run` -> GREEN!
+    repo.write_file("src/lib.rs", "pub mod api;\npub mod legacy;\npub mod processor;\n");
+    repo.write_file(
+        "src/processor.rs",
+        "pub fn execute_payment(cents: u64) -> bool {\n    cents > 0\n}\n",
+    );
+    repo.write_file(
+        "src/api.rs",
+        "use crate::processor::execute_payment;\n\n#[axum::post(\"/api/pay\")]\npub async fn pay_endpoint(cents: u64) -> bool {\n    execute_payment(cents)\n}\n",
+    );
+
+    let bind_res = client
+        .post(format!("{base}/api/v1/plan/mutate"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({
+            "action": "bind",
+            "operation_iri": req_ent_iri,
+            "realized_entity_iri": "urn:grafr:entity:src/processor.rs#execute_payment"
+        }))
+        .send()
+        .await
+        .expect("POST plan/mutate bind");
+    assert_eq!(bind_res.status(), reqwest::StatusCode::OK);
+
+    let verify_green: serde_json::Value = client
+        .post(format!("{base}/api/v1/verify/run"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        verify_green["passed"], true,
+        "expected green verification report, got {verify_green:#}"
+    );
+
+    // Confirm `"gate_failed"` badge is now cleared on `src/api.rs`!
+    let l2_green: serde_json::Value = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=2"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let api_mod_green = l2_green["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "urn:grafr:entity:src/api.rs")
+        .expect("src/api.rs module in L2 after green verify");
+    assert!(
+        !api_mod_green["badges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "gate_failed"),
+        "gate_failed badge must clear once verification passes, got {:?}",
+        api_mod_green["badges"]
+    );
+
+    // Complete plan via `POST /api/v1/plan/mutate` -> `.grafr/desired.trig` returns to 0 quads at rest!
+    let complete_res = client
+        .post(format!("{base}/api/v1/plan/mutate"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({ "action": "complete" }))
+        .send()
+        .await
+        .expect("POST plan/mutate complete");
+    assert_eq!(complete_res.status(), reqwest::StatusCode::OK);
+    assert!(
+        assert_zero_blank_nodes_trig("desired.trig at rest", &repo.read_file(".grafr/desired.trig"))
+            .is_empty()
+    );
+
+    // Shut down in-process daemon task cleanly without blocking the Tokio runtime worker.
+    let stop_root = repo.path().to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        grafr_core::daemon::client::DaemonClient::for_worktree(&stop_root).stop_no_spawn()
+    })
+    .await;
+    let _ = tokio::time::timeout(Duration::from_secs(3), daemon_task).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sparql_workbench_endpoint_returns_matched_iris_and_guards_updates_against_unconfirmed_protected_and_blank_nodes()
+{
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"sparql-workbench\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file(
+        "src/lib.rs",
+        "pub fn validate_cart(items: usize) -> bool {\n    items > 0\n}\n",
+    );
+
+    let serve_json = repo
+        .run_grafr(&["serve", "--no-open", "--json"])
+        .assert_success()
+        .stdout_json();
+    let port = serve_json["port"].as_u64().expect("port") as u16;
+    let meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("daemon.json");
+    let token = meta["token"].as_str().expect("token");
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::new();
+
+    // 1. Reject unconfirmed SPARQL Update (`confirm_update: false`).
+    let unconfirmed = client
+        .post(format!("{base}/api/v1/sparql"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "query": "PREFIX skos: <http://www.w3.org/2004/02/skos/core#> INSERT DATA { GRAPH <urn:grafr:graph:vocabulary> { <urn:grafr:concept:cart> a skos:Concept . } }",
+            "confirm_update": false
+        }))
+        .send()
+        .await
+        .expect("POST unconfirmed SPARQL update");
+    assert!(
+        matches!(
+            unconfirmed.status(),
+            reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::FORBIDDEN
+        ),
+        "unconfirmed SPARQL Update must be rejected with 400/403, got {}",
+        unconfirmed.status()
+    );
+    assert!(
+        assert_zero_blank_nodes_turtle("vocabulary.ttl unchanged", &repo.read_file(".grafr/vocabulary.ttl"))
+            .is_empty()
+    );
+
+    // 2. Reject confirmed mutations targeting `urn:grafr:graph:actual`, `urn:grafr:graph:ontology`, or introducing blank nodes (`_:`).
+    for forbidden_update in [
+        "PREFIX gr: <https://grafr.dev/ontology/core#> INSERT DATA { GRAPH <urn:grafr:graph:actual> { <urn:grafr:entity:fake.rs> a gr:Module . } }",
+        "CLEAR SILENT GRAPH <urn:grafr:graph:actual>",
+        "PREFIX owl: <http://www.w3.org/2002/07/owl#> INSERT DATA { GRAPH <urn:grafr:graph:ontology> { <https://grafr.dev/ontology/core#Rogue> a owl:Class . } }",
+        "PREFIX skos: <http://www.w3.org/2004/02/skos/core#> INSERT DATA { GRAPH <urn:grafr:graph:vocabulary> { _:anon a skos:Concept . } }",
+        "PREFIX skos: <http://www.w3.org/2004/02/skos/core#> INSERT DATA { GRAPH <urn:grafr:graph:vocabulary> { <urn:grafr:concept:x> skos:related [ a skos:Concept ] . } }",
+    ] {
+        let bad_res = client
+            .post(format!("{base}/api/v1/sparql"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({
+                "query": forbidden_update,
+                "confirm_update": true
+            }))
+            .send()
+            .await
+            .expect("POST forbidden SPARQL update");
+        assert!(
+            matches!(
+                bad_res.status(),
+                reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::FORBIDDEN
+            ),
+            "forbidden update '{forbidden_update}' must return 400/403, got {}",
+            bad_res.status()
+        );
+    }
+
+    // 3. Confirmed update against `vocabulary` and `semantic` writes through zero-blank-node files on disk.
+    let valid_update = r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:vocabulary> {
+                <urn:grafr:concept:cart> a skos:Concept ;
+                    skos:prefLabel "Shopping Cart" ;
+                    gr:curationState "curated" .
+            }
+            GRAPH <urn:grafr:graph:semantic> {
+                <urn:grafr:binding:cart_b1> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:src/lib.rs#validate_cart> ;
+                    gr:boundConcept <urn:grafr:concept:cart> ;
+                    gr:interfaceFingerprint "blake3:cart" ;
+                    gr:curationState "curated" ;
+                    gr:driftState "verified" .
+            }
+        }
+    "#;
+    let upd_res = client
+        .post(format!("{base}/api/v1/sparql"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "query": valid_update,
+            "confirm_update": true
+        }))
+        .send()
+        .await
+        .expect("POST valid confirmed SPARQL update");
+    assert_eq!(upd_res.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        assert_zero_blank_nodes_turtle("vocabulary.ttl after sparql", &repo.read_file(".grafr/vocabulary.ttl"))
+            .len(),
+        3
+    );
+    assert_eq!(
+        assert_zero_blank_nodes_trig("semantic/src.trig after sparql", &repo.read_file(".grafr/semantic/src.trig"))
+            .len(),
+        6
+    );
+
+    // 4. Read-only SELECT across Named Graphs returns bindings AND `matched_iris` for UI canvas highlighting!
+    let read_res = client
+        .post(format!("{base}/api/v1/sparql"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "query": r#"
+                PREFIX gr: <https://grafr.dev/ontology/core#>
+                SELECT ?entity ?concept WHERE {
+                    GRAPH <urn:grafr:graph:actual> { ?entity a gr:Callable . }
+                    GRAPH <urn:grafr:graph:semantic> {
+                        ?b gr:subjectEntity ?entity ;
+                           gr:boundConcept ?concept .
+                    }
+                }
+            "#
+        }))
+        .send()
+        .await
+        .expect("POST read-only SPARQL SELECT");
+    assert_eq!(read_res.status(), reqwest::StatusCode::OK);
+    let read_json: serde_json::Value = read_res.json().await.unwrap();
+    let matched: Vec<&str> = read_json["matched_iris"]
+        .as_array()
+        .expect("matched_iris array")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(matched.contains(&"urn:grafr:entity:src/lib.rs#validate_cart"));
+    assert!(matched.contains(&"urn:grafr:concept:cart"));
+    assert!(
+        !matched.iter().any(|iri| iri.starts_with("urn:grafr:graph:")),
+        "Named Graph container IRIs should not pollute canvas matched_iris: {matched:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_events_stream_realtime_watcher_relocation_drift_plan_and_verify_events_and_hold_daemon_alive()
+{
+    use std::time::{Duration, Instant};
+
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::{
+        Error as WsError, Message as WsMessage, client::IntoClientRequest,
+    };
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    // Set a short 450ms inactivity timeout so we verify the open WebSocket session guard holds
+    // the background daemon alive past idle expiration and lets it exit once closed!
+    let repo = ws
+        .repo()
+        .clone()
+        .with_env("GRAFR_DAEMON_IDLE_TIMEOUT_MS", "450");
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"ws-live-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file("src/lib.rs", "pub mod billing;\n");
+    repo.write_file(
+        "src/billing/mod.rs",
+        "pub fn charge_invoice(amount_cents: u64) -> bool {\n    amount_cents > 0\n}\n",
+    );
+
+    let serve_json = repo
+        .run_grafr(&["serve", "--no-open", "--json"])
+        .assert_success()
+        .stdout_json();
+    let port = serve_json["port"].as_u64().expect("port") as u16;
+    let pid = serve_json["pid"].as_u64().expect("pid") as u32;
+    let ws_url = serve_json["ws_url"].as_str().expect("ws_url").to_string();
+    let base = format!("http://127.0.0.1:{port}");
+
+    let meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("daemon.json");
+    let token = meta["token"].as_str().expect("token").to_string();
+
+    // 1. Verify WebSocket upgrade enforces 401 without auth and 403 on evil / null Origin!
+    let unauth_req = ws_url.clone().into_client_request().unwrap();
+    match tokio_tungstenite::connect_async(unauth_req).await {
+        Err(WsError::Http(resp)) => assert_eq!(resp.status().as_u16(), 401),
+        other => panic!("expected 401 on unauthenticated WS handshake, got {other:?}"),
+    }
+
+    for bad_origin in ["https://evil.example", "null"] {
+        let mut bad_req = ws_url.clone().into_client_request().unwrap();
+        bad_req
+            .headers_mut()
+            .insert("Origin", bad_origin.parse().unwrap());
+        bad_req.headers_mut().insert(
+            "Cookie",
+            format!("grafr_session={token}").parse().unwrap(),
+        );
+        match tokio_tungstenite::connect_async(bad_req).await {
+            Err(WsError::Http(resp)) => assert_eq!(
+                resp.status().as_u16(),
+                403,
+                "WS upgrade with Origin '{bad_origin}' must return 403 Forbidden"
+            ),
+            other => panic!("expected 403 on WS Origin '{bad_origin}', got {other:?}"),
+        }
+    }
+
+    // 2. Bootstrap browser session cookie via `POST /api/v1/auth/session` and connect WebSocket
+    // using ONLY the `HttpOnly` cookie and loopback `Origin` (zero `Authorization: Bearer` header!).
+    let client = reqwest::Client::new();
+    let auth_res = client
+        .post(format!("{base}/api/v1/auth/session"))
+        .header("Origin", &base)
+        .json(&serde_json::json!({ "token": token }))
+        .send()
+        .await
+        .expect("bootstrap session cookie");
+    assert_eq!(auth_res.status(), reqwest::StatusCode::OK);
+    let raw_set_cookie = auth_res
+        .headers()
+        .get(reqwest::header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .expect("Set-Cookie");
+    let cookie_kv = raw_set_cookie
+        .split(';')
+        .next()
+        .expect("cookie key=val")
+        .to_string();
+
+    let mut ws_req = ws_url.into_client_request().unwrap();
+    ws_req
+        .headers_mut()
+        .insert("Origin", base.parse().unwrap());
+    ws_req
+        .headers_mut()
+        .insert("Cookie", cookie_kv.parse().unwrap());
+
+    let (mut ws_stream, upgrade_resp) = tokio_tungstenite::connect_async(ws_req)
+        .await
+        .expect("connect authenticated WS /api/v1/events");
+    assert_eq!(upgrade_resp.status().as_u16(), 101);
+
+    // 3. Verify connected WebSocket holds `ActivityTracker` session guard alive past 450ms idle timeout!
+    tokio::time::sleep(Duration::from_millis(650)).await;
+    assert!(
+        grafr_test_support::is_grafr_process_alive(pid),
+        "daemon must stay alive while a WebSocket client is connected"
+    );
+
+    let mut recv_until_event = async |expected_event: &str| -> serde_json::Value {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            match tokio::time::timeout(rem, ws_stream.next()).await {
+                Ok(Some(Ok(WsMessage::Text(txt)))) => {
+                    let val: serde_json::Value =
+                        serde_json::from_str(&txt).expect("parse WS event JSON");
+                    if val["event"].as_str() == Some(expected_event) {
+                        return val;
+                    }
+                }
+                Ok(Some(Ok(_))) => continue,
+                other => panic!(
+                    "WebSocket closed or errored while waiting for '{expected_event}': {other:?}"
+                ),
+            }
+        }
+        panic!("timed out waiting for WebSocket event '{expected_event}'");
+    };
+
+    // Fetch current `charge_invoice` fingerprint and seed a Curated SemanticBinding via `/api/v1/sparql`.
+    let fp_res: serde_json::Value = client
+        .post(format!("{base}/api/v1/sparql"))
+        .header(reqwest::header::COOKIE, &cookie_kv)
+        .json(&serde_json::json!({
+            "query": "PREFIX gr: <https://grafr.dev/ontology/core#> SELECT ?fp WHERE { GRAPH <urn:grafr:graph:actual> { <urn:grafr:entity:src/billing/mod.rs#charge_invoice> gr:interfaceFingerprint ?fp } }"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let initial_fp = fp_res["results"]["bindings"][0]["fp"]["value"]
+        .as_str()
+        .expect("charge_invoice fingerprint");
+
+    let seed_sparql = format!(
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        INSERT DATA {{
+            GRAPH <urn:grafr:graph:vocabulary> {{
+                <urn:grafr:concept:billing> a skos:Concept ;
+                    skos:prefLabel "Billing" ;
+                    gr:curationState "curated" .
+            }}
+            GRAPH <urn:grafr:graph:semantic> {{
+                <urn:grafr:binding:b_charge_invoice> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:src/billing/mod.rs#charge_invoice> ;
+                    gr:boundConcept <urn:grafr:concept:billing> ;
+                    gr:interfaceFingerprint "{initial_fp}" ;
+                    gr:curationState "curated" ;
+                    gr:driftState "verified" .
+            }}
+        }}
+        "#
+    );
+    client
+        .post(format!("{base}/api/v1/sparql"))
+        .header("Origin", &base)
+        .header(reqwest::header::COOKIE, &cookie_kv)
+        .json(&serde_json::json!({
+            "query": seed_sparql,
+            "confirm_update": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    let graph_ev = recv_until_event("graph_updated").await;
+    assert!(graph_ev["sequence"].as_u64().unwrap_or(0) >= 1);
+
+    // 4. Live filesystem watcher event 1: internal function-body edit -> `index_updated`!
+    repo.write_file(
+        "src/billing/mod.rs",
+        "pub fn charge_invoice(amount_cents: u64) -> bool {\n    let min_cents = 1;\n    amount_cents >= min_cents\n}\n",
+    );
+    let idx_ev = recv_until_event("index_updated").await;
+    assert!(idx_ev["payload"]["files_indexed"].as_u64().unwrap_or(0) >= 2);
+
+    // 5. Live filesystem watcher event 2: file move (`src/billing/mod.rs` -> `src/payments/gateway.rs`) -> `bindings_relocated`!
+    std::fs::remove_dir_all(repo.path().join("src/billing")).expect("remove old src/billing dir");
+    repo.write_file("src/lib.rs", "pub mod payments;\n");
+    repo.write_file("src/payments/mod.rs", "pub mod gateway;\n");
+    repo.write_file(
+        "src/payments/gateway.rs",
+        "pub fn charge_invoice(amount_cents: u64) -> bool {\n    let min_cents = 1;\n    amount_cents >= min_cents\n}\n",
+    );
+    let reloc_ev = recv_until_event("bindings_relocated").await;
+    assert_eq!(
+        reloc_ev["payload"]["relocated_entities"]["urn:grafr:entity:src/billing/mod.rs#charge_invoice"],
+        "urn:grafr:entity:src/payments/gateway.rs#charge_invoice"
+    );
+
+    // 6. Live filesystem watcher event 3: public signature change -> `drift_detected`!
+    repo.write_file(
+        "src/payments/gateway.rs",
+        "pub fn charge_invoice(amount_cents: u64, currency: &str) -> bool {\n    !currency.is_empty() && amount_cents >= 1\n}\n",
+    );
+    let drift_ev = recv_until_event("drift_detected").await;
+    assert!(
+        !drift_ev["payload"]["newly_drifted_bindings"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // 7. REST mutation & verification events: `semantic_updated`, `shapes_updated`, `plan_updated`, `verification_completed`!
+    client
+        .post(format!("{base}/api/v1/semantic/curate"))
+        .header("Origin", &base)
+        .header(reqwest::header::COOKIE, &cookie_kv)
+        .json(&serde_json::json!({
+            "action": "promote",
+            "targets": ["urn:grafr:entity:src/payments/gateway.rs#charge_invoice"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    let _ = recv_until_event("semantic_updated").await;
+
+    client
+        .post(format!("{base}/api/v1/shapes/template"))
+        .header("Origin", &base)
+        .header(reqwest::header::COOKIE, &cookie_kv)
+        .json(&serde_json::json!({ "template": "no-circular-modules" }))
+        .send()
+        .await
+        .unwrap();
+    let _ = recv_until_event("shapes_updated").await;
+
+    client
+        .post(format!("{base}/api/v1/plan/mutate"))
+        .header("Origin", &base)
+        .header(reqwest::header::COOKIE, &cookie_kv)
+        .json(&serde_json::json!({
+            "action": "require_entity",
+            "entity_kind": "Callable",
+            "repo_path": "src/payments/refund.rs",
+            "qualified_name": "refund_invoice"
+        }))
+        .send()
+        .await
+        .unwrap();
+    let plan_ev = recv_until_event("plan_updated").await;
+    assert_eq!(plan_ev["payload"]["total_operations"], 1);
+
+    client
+        .post(format!("{base}/api/v1/verify/run"))
+        .header("Origin", &base)
+        .header(reqwest::header::COOKIE, &cookie_kv)
+        .json(&serde_json::json!({ "allow_governance_edits": true }))
+        .send()
+        .await
+        .unwrap();
+    let verify_ev = recv_until_event("verification_completed").await;
+    assert_eq!(verify_ev["payload"]["passed"], false);
+    assert_eq!(verify_ev["payload"]["unsatisfied_plan_count"], 1);
+
+    // 8. Close WebSocket connection -> daemon must now shut down automatically after 450ms inactivity!
+    let _ = ws_stream.close(None).await;
+    drop(ws_stream);
+
+    let shutdown_deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < shutdown_deadline && grafr_test_support::is_grafr_process_alive(pid) {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        !grafr_test_support::is_grafr_process_alive(pid),
+        "daemon should shut down after last WebSocket client disconnects and idle timeout elapses"
+    );
+}

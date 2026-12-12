@@ -298,7 +298,9 @@ fn shutdown_worktree_daemon(worktree_path: &Path, grafr_bin: &Path) {
     }
 
     // 3. Wait for recorded daemon PID to exit cleanly, escalating to SIGTERM/SIGKILL if wedged.
-    if let Some(m) = meta {
+    if let Some(m) = meta
+        && m.pid != std::process::id()
+    {
         let deadline = Instant::now() + Duration::from_millis(1500);
         while Instant::now() < deadline {
             if !is_grafr_process_alive(m.pid) {

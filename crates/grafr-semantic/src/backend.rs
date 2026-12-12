@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use grafr_core::daemon::client::DaemonClient;
 use grafr_core::daemon::protocol::{IpcPayload, IpcRequest};
+use grafr_core::daemon::server::DaemonHandle;
 use grafr_core::iri::{GraphKind, XSD_NAMESPACE};
 use grafr_core::rdf::{
     parse_canonical_turtle, triples_to_named_graph_quads, validate_triple_no_blank_nodes,
@@ -20,6 +21,7 @@ use crate::{SemanticError, SemanticIndexer};
 /// or out-of-process over `.grafr/daemon.sock` (`grafr` CLI commands).
 pub enum SemanticBackend<'a> {
     Store(&'a GrafrStore),
+    DaemonHandle(&'a DaemonHandle),
     Daemon {
         client: &'a DaemonClient,
         daemon_exe: &'a Path,
@@ -34,6 +36,17 @@ impl<'a> SemanticBackend<'a> {
                 SemanticIndexer::new().index_and_reconcile(worktree_root, store)?;
                 Ok(())
             }
+            Self::DaemonHandle(handle) => handle
+                .with_store(false, |store| {
+                    store
+                        .reload_canonical_graphs()
+                        .map_err(|e| e.to_string())?;
+                    SemanticIndexer::new()
+                        .index_and_reconcile(worktree_root, store)
+                        .map_err(|e| e.to_string())?;
+                    Ok(())
+                })
+                .map_err(SemanticError::InvalidInput),
             Self::Daemon { client, daemon_exe } => {
                 match client.send_or_spawn(daemon_exe, IpcRequest::IndexWorktree)? {
                     IpcPayload::WorktreeIndexed(_) => Ok(()),
@@ -54,6 +67,17 @@ impl<'a> SemanticBackend<'a> {
                     .map(|q| Triple::new(q.subject, q.predicate, q.object))
                     .collect())
             }
+            Self::DaemonHandle(handle) => handle
+                .with_store(false, |store| {
+                    let quads = store
+                        .collect_graph_quads(kind)
+                        .map_err(|e| e.to_string())?;
+                    Ok(quads
+                        .into_iter()
+                        .map(|q| Triple::new(q.subject, q.predicate, q.object))
+                        .collect())
+                })
+                .map_err(SemanticError::InvalidInput),
             Self::Daemon { client, daemon_exe } => {
                 let query = format!(
                     "CONSTRUCT {{ ?s ?p ?o }} WHERE {{ GRAPH <{}> {{ ?s ?p ?o }} }}",
@@ -91,29 +115,13 @@ impl<'a> SemanticBackend<'a> {
         }
 
         match self {
-            Self::Store(store) => {
-                let vocab_quads = triples_to_named_graph_quads(
-                    vocab_triples,
-                    NamedNodeRef::new_unchecked(GraphKind::Vocabulary.iri()),
-                );
-                let semantic_quads = triples_to_named_graph_quads(
-                    semantic_triples,
-                    NamedNodeRef::new_unchecked(GraphKind::Semantic.iri()),
-                );
-
-                let prev_vocab = store.collect_graph_quads(GraphKind::Vocabulary)?;
-                let prev_semantic = store.collect_graph_quads(GraphKind::Semantic)?;
-
-                if vocab_quads != prev_vocab {
-                    store.replace_named_graph(GraphKind::Vocabulary, &vocab_quads)?;
-                    store.write_through_vocabulary(&vocab_quads)?;
-                }
-                if semantic_quads != prev_semantic {
-                    store.replace_named_graph(GraphKind::Semantic, &semantic_quads)?;
-                    store.write_through_semantic(&semantic_quads)?;
-                }
-                Ok(())
-            }
+            Self::Store(store) => commit_triples_to_store(store, vocab_triples, semantic_triples),
+            Self::DaemonHandle(handle) => handle
+                .with_store(false, |store| {
+                    commit_triples_to_store(store, vocab_triples, semantic_triples)
+                        .map_err(|e| e.to_string())
+                })
+                .map_err(SemanticError::InvalidInput),
             Self::Daemon { client, daemon_exe } => {
                 let mut update = String::from(
                     "CLEAR SILENT GRAPH <urn:grafr:graph:vocabulary> ;\nCLEAR SILENT GRAPH <urn:grafr:graph:semantic> ;\n",
@@ -153,6 +161,34 @@ impl<'a> SemanticBackend<'a> {
 }
 
 /// Mints a deterministic W3C PROV-O `prov:Agent` IRI (`urn:grafr:agent:<provider>:<model>`).
+fn commit_triples_to_store(
+    store: &GrafrStore,
+    vocab_triples: &[Triple],
+    semantic_triples: &[Triple],
+) -> Result<(), SemanticError> {
+    let vocab_quads = triples_to_named_graph_quads(
+        vocab_triples,
+        NamedNodeRef::new_unchecked(GraphKind::Vocabulary.iri()),
+    );
+    let semantic_quads = triples_to_named_graph_quads(
+        semantic_triples,
+        NamedNodeRef::new_unchecked(GraphKind::Semantic.iri()),
+    );
+
+    let prev_vocab = store.collect_graph_quads(GraphKind::Vocabulary)?;
+    let prev_semantic = store.collect_graph_quads(GraphKind::Semantic)?;
+
+    if vocab_quads != prev_vocab {
+        store.replace_named_graph(GraphKind::Vocabulary, &vocab_quads)?;
+        store.write_through_vocabulary(&vocab_quads)?;
+    }
+    if semantic_quads != prev_semantic {
+        store.replace_named_graph(GraphKind::Semantic, &semantic_quads)?;
+        store.write_through_semantic(&semantic_quads)?;
+    }
+    Ok(())
+}
+
 pub fn provenance_agent_iri(provider: &str, model: &str) -> NamedNode {
     let prov = sanitize_urn_segment(provider);
     let mdl = sanitize_urn_segment(model);

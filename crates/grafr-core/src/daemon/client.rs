@@ -155,7 +155,8 @@ impl DaemonClient {
                 Ok(f) => f.try_lock().is_ok(),
                 Err(_) => true,
             };
-            let proc_gone = prior_pid.is_none_or(|pid| !is_pid_running(pid));
+            let proc_gone =
+                prior_pid.is_none_or(|pid| pid == std::process::id() || !is_pid_running(pid));
 
             if files_gone && lock_free && proc_gone {
                 return Ok(existed);
