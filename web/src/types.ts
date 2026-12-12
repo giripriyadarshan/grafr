@@ -58,6 +58,7 @@ export interface HierarchyResponse {
   hidden_node_count: number;
   hidden_edge_count: number;
   filtered_utility_count: number;
+  behavioral_failed?: boolean;
   nodes: HierarchyNode[];
   edges: HierarchyEdge[];
 }
@@ -319,7 +320,7 @@ export interface SemanticCurateResponse {
   source_concept?: string;
   target_concept?: string;
   preserved_alt_labels?: string[];
-  rewritten_bindings?: string[];
+  rewritten_bindings?: number;
 }
 
 export interface ShapeFileSummary {

@@ -118,9 +118,18 @@ function enforceClientUnder150Cap(
   const incidentEdges = candidateEdges
     .filter((e) => keptIds.has(e.source) && keptIds.has(e.target))
     .sort((a, b) => {
-      const confA = a.confidence === 'resolved' ? 1 : 0;
-      const confB = b.confidence === 'resolved' ? 1 : 0;
-      if (confB !== confA) return confB - confA;
+      const tier = (e: HierarchyEdge): number => {
+        if (
+          e.kind === 'communicates_via' ||
+          e.kind === 'planned_require' ||
+          e.kind === 'planned_forbid'
+        ) {
+          return 3;
+        }
+        return e.confidence === 'resolved' ? 2 : 1;
+      };
+      const tierDiff = tier(b) - tier(a);
+      if (tierDiff !== 0) return tierDiff;
       if (b.weight !== a.weight) return b.weight - a.weight;
       return a.id.localeCompare(b.id);
     });
@@ -233,7 +242,24 @@ export async function computeDeterministicC4Layout(params: {
     };
     const canDrillDown =
       Boolean(node.drilldown_parent) &&
-      (params.level === 1 || (params.level === 2 && node.kind === 'module'));
+      (params.level === 1 ||
+        (params.level === 2 &&
+          (node.kind === 'module' || node.kind === 'planned_module' || node.kind === 'planned_entity')));
+
+    let sparqlHighlighted = params.highlightedIris.has(node.id);
+    if (
+      !sparqlHighlighted &&
+      params.level === 2 &&
+      (node.kind === 'module' || node.kind === 'planned_module')
+    ) {
+      const entityPrefix = `${node.id}#`;
+      for (const iri of params.highlightedIris) {
+        if (iri.startsWith(entityPrefix)) {
+          sparqlHighlighted = true;
+          break;
+        }
+      }
+    }
 
     return {
       id: node.id,
@@ -263,7 +289,7 @@ export async function computeDeterministicC4Layout(params: {
         node,
         level: params.level,
         canDrillDown,
-        sparqlHighlighted: params.highlightedIris.has(node.id),
+        sparqlHighlighted,
         selected: params.selectedNodeId === node.id,
         onDrillDown: params.onDrillDown,
         onInspect: params.onInspect,
@@ -274,8 +300,11 @@ export async function computeDeterministicC4Layout(params: {
   const rfEdges: Array<Edge<C4EdgeData>> = cappedEdges.map((edge) => {
     const isHeuristic = edge.confidence.toLowerCase() === 'heuristic';
     const isContract = edge.kind === 'communicates_via';
-    const forbiddenByPlan = forbidOps.some((op) => edgeMatchesPlanOp(edge, op));
-    const requiredByPlan = requireRelOps.some((op) => edgeMatchesPlanOp(edge, op));
+    const isPlannedRequire = edge.kind === 'planned_require';
+    const isPlannedForbid = edge.kind === 'planned_forbid';
+    const isPlannedConfidence = edge.confidence.toLowerCase() === 'planned';
+    const forbiddenByPlan = isPlannedForbid || forbidOps.some((op) => edgeMatchesPlanOp(edge, op));
+    const requiredByPlan = isPlannedRequire || requireRelOps.some((op) => edgeMatchesPlanOp(edge, op));
 
     let stroke = '#64748b';
     let strokeDasharray: string | undefined;
@@ -284,6 +313,9 @@ export async function computeDeterministicC4Layout(params: {
       strokeDasharray = '6 4';
     } else if (requiredByPlan) {
       stroke = '#3b82f6';
+      if (isPlannedRequire || isPlannedConfidence) {
+        strokeDasharray = '6 4';
+      }
     } else if (isContract) {
       stroke = '#a855f7';
     } else if (isHeuristic) {
@@ -297,6 +329,8 @@ export async function computeDeterministicC4Layout(params: {
     }
     if (forbiddenByPlan) {
       labelParts.push('FORBIDDEN');
+    } else if (requiredByPlan) {
+      labelParts.push('REQUIRED');
     }
     if (edge.weight > 1) {
       labelParts.push(`×${edge.weight}`);
@@ -314,7 +348,7 @@ export async function computeDeterministicC4Layout(params: {
       },
       style: {
         stroke,
-        strokeWidth: forbiddenByPlan || isContract ? 2.4 : 1.7,
+        strokeWidth: forbiddenByPlan || isPlannedRequire || isContract ? 2.4 : 1.7,
         strokeDasharray,
       },
       data: {

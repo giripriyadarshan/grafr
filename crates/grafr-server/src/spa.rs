@@ -4,10 +4,12 @@
 //! binary via `rust-embed`.
 
 use std::borrow::Cow;
+#[cfg(debug_assertions)]
+use std::sync::OnceLock;
 
 use axum::{
     extract::Path,
-    http::{StatusCode, Uri, header},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
 use rust_embed::RustEmbed;
@@ -59,28 +61,49 @@ fn content_type_for_path(path: &str) -> &'static str {
     }
 }
 
-pub async fn serve_root() -> Response {
+pub async fn serve_root(
+    #[cfg_attr(not(debug_assertions), allow(unused_variables))] uri: Uri,
+    #[cfg_attr(not(debug_assertions), allow(unused_variables))] headers: HeaderMap,
+) -> Response {
+    #[cfg(debug_assertions)]
+    if let Some(base) = vite_dev_base_url() {
+        return proxy_to_vite(&base, &uri, &headers).await;
+    }
+
     render_spa_path("index.html", false)
 }
 
-pub async fn serve_asset(Path(rel_path): Path<String>) -> Response {
+pub async fn serve_asset(
+    Path(rel_path): Path<String>,
+    #[cfg_attr(not(debug_assertions), allow(unused_variables))] uri: Uri,
+    #[cfg_attr(not(debug_assertions), allow(unused_variables))] headers: HeaderMap,
+) -> Response {
+    #[cfg(debug_assertions)]
+    if let Some(base) = vite_dev_base_url() {
+        return proxy_to_vite(&base, &uri, &headers).await;
+    }
+
     let asset_path = format!("assets/{}", rel_path.trim_start_matches('/'));
     render_spa_path(&asset_path, true)
 }
 
-pub async fn serve_spa_fallback(uri: Uri) -> Response {
+pub async fn serve_spa_fallback(
+    uri: Uri,
+    #[cfg_attr(not(debug_assertions), allow(unused_variables))] headers: HeaderMap,
+) -> Response {
     let raw_path = uri.path();
-    if raw_path == "/api"
-        || raw_path.starts_with("/api/")
-        || raw_path == "/mcp"
-        || raw_path.starts_with("/mcp/")
-    {
+    if is_control_plane_path(raw_path) {
         return (
             StatusCode::NOT_FOUND,
             [(header::CONTENT_TYPE, "application/json")],
             r#"{"error":"not_found"}"#,
         )
             .into_response();
+    }
+
+    #[cfg(debug_assertions)]
+    if let Some(base) = vite_dev_base_url() {
+        return proxy_to_vite(&base, &uri, &headers).await;
     }
 
     let trimmed = raw_path.trim_start_matches('/');
@@ -96,6 +119,150 @@ pub async fn serve_spa_fallback(uri: Uri) -> Response {
     }
 
     render_spa_path("index.html", false)
+}
+
+fn is_control_plane_path(raw_path: &str) -> bool {
+    raw_path == "/api"
+        || raw_path.starts_with("/api/")
+        || raw_path == "/mcp"
+        || raw_path.starts_with("/mcp/")
+        || raw_path == "/health"
+        || raw_path.starts_with("/health/")
+}
+
+#[cfg(debug_assertions)]
+fn vite_dev_base_url() -> Option<String> {
+    let raw = std::env::var("GRAFR_VITE_DEV_URL").ok()?;
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+#[cfg(debug_assertions)]
+async fn proxy_to_vite(base_url: &str, uri: &Uri, req_headers: &HeaderMap) -> Response {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    let client = CLIENT.get_or_init(reqwest::Client::new);
+
+    let path_and_query = uri.path_and_query().map_or("/", |pq| pq.as_str());
+    let target_url = if path_and_query.starts_with('/') {
+        format!("{base_url}{path_and_query}")
+    } else {
+        format!("{base_url}/{path_and_query}")
+    };
+
+    let mut req = client.get(&target_url);
+    if let Some(accept) = req_headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) {
+        req = req.header(reqwest::header::ACCEPT, accept);
+    }
+
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(err) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                format!("Vite dev server proxy error for {target_url}: {err}"),
+            )
+                .into_response();
+        }
+    };
+
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut out_headers = HeaderMap::new();
+    for hdr_name in [
+        header::CONTENT_TYPE,
+        header::CACHE_CONTROL,
+        header::ETAG,
+        header::LAST_MODIFIED,
+    ] {
+        if let Some(val) = resp
+            .headers()
+            .get(hdr_name.as_str())
+            .and_then(|v| axum::http::HeaderValue::from_bytes(v.as_bytes()).ok())
+        {
+            out_headers.insert(hdr_name, val);
+        }
+    }
+
+    match resp.bytes().await {
+        Ok(bytes) => (status, out_headers, bytes).into_response(),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            format!("Vite dev server response body error: {err}"),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, routing::get};
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn control_plane_paths_are_excluded_from_spa_and_dev_proxy() {
+        assert!(is_control_plane_path("/api"));
+        assert!(is_control_plane_path("/api/v1/graph/hierarchy"));
+        assert!(is_control_plane_path("/mcp"));
+        assert!(is_control_plane_path("/mcp/tools"));
+        assert!(is_control_plane_path("/health"));
+        assert!(is_control_plane_path("/health/live"));
+        assert!(!is_control_plane_path("/"));
+        assert!(!is_control_plane_path("/@vite/client"));
+        assert!(!is_control_plane_path("/src/main.tsx"));
+    }
+
+    #[tokio::test]
+    async fn serve_spa_fallback_returns_404_json_for_control_plane_paths() {
+        let resp = serve_spa_fallback(Uri::from_static("/health/unknown"), HeaderMap::new()).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn proxy_to_vite_forwards_assets_and_preserves_headers() {
+        let app = Router::new().route(
+            "/@vite/client",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "application/javascript")],
+                    "console.log('vite hmr');",
+                )
+            }),
+        );
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base = format!("http://127.0.0.1:{port}");
+        let uri = Uri::from_static("/@vite/client?v=1");
+        let resp = proxy_to_vite(&base, &uri, &HeaderMap::new()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/javascript")
+        );
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), b"console.log('vite hmr');");
+
+        server.abort();
+    }
 }
 
 fn render_spa_path(path: &str, strict_not_found: bool) -> Response {

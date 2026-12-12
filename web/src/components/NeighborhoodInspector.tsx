@@ -21,6 +21,14 @@ interface NeighborhoodInspectorProps {
   onClose: () => void;
 }
 
+function isCuratableTargetIri(iri: string): boolean {
+  return (
+    !iri.startsWith('urn:grafr:cluster:') &&
+    !iri.startsWith('urn:grafr:plan:') &&
+    !iri.startsWith('urn:grafr:ext:')
+  );
+}
+
 export function NeighborhoodInspector({
   level,
   selectedNode,
@@ -112,18 +120,23 @@ export function NeighborhoodInspector({
               >
                 2 Hops
               </button>
-              {level === 3 && selectedNode.kind !== 'planned_entity' && (
-                <button
-                  type="button"
-                  className="c4-btn-primary"
-                  onClick={() => onFocusEntity(selectedNode.id)}
-                >
-                  Focus Canvas
-                </button>
-              )}
+              {level === 3 &&
+                selectedNode.kind !== 'planned_entity' &&
+                selectedNode.kind !== 'planned_module' && (
+                  <button
+                    type="button"
+                    className="c4-btn-primary"
+                    onClick={() => onFocusEntity(selectedNode.id)}
+                  >
+                    Focus Canvas
+                  </button>
+                )}
             </div>
 
             {(onPromoteTarget || onRejectTarget) &&
+              isCuratableTargetIri(selectedNode.id) &&
+              selectedNode.kind !== 'planned_entity' &&
+              selectedNode.kind !== 'planned_module' &&
               (selectedNode.badges.includes('inferred') ||
                 selectedNode.curation_state === 'inferred') && (
                 <div className="button-bar">
@@ -199,17 +212,114 @@ export function NeighborhoodInspector({
                               Bound to <strong>{b.concept_pref_label ?? b.concept_iri}</strong> (
                               {b.curation_state}, {b.drift_state})
                             </span>
-                            {b.curation_state === 'inferred' && onPromoteTarget && (
-                              <button
-                                type="button"
-                                className="c4-btn-secondary"
-                                onClick={() => onPromoteTarget(ent.entity_iri)}
-                              >
-                                Promote
-                              </button>
-                            )}
+                            {b.curation_state === 'inferred' &&
+                              onPromoteTarget &&
+                              isCuratableTargetIri(ent.entity_iri) && (
+                                <button
+                                  type="button"
+                                  className="c4-btn-secondary"
+                                  onClick={() => onPromoteTarget(ent.entity_iri)}
+                                >
+                                  Promote
+                                </button>
+                              )}
                           </div>
                         ))}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {neighborhood.inbound_callers.length > 0 && (
+                <div className="drawer-section" data-testid="inspector-inbound-callers">
+                  <h3>Inbound Callers ({neighborhood.inbound_callers.length})</h3>
+                  <ul className="compact-list">
+                    {neighborhood.inbound_callers.map((caller, i) => (
+                      <li key={`${caller.entity_iri}-${caller.target_iri}-${i}`}>
+                        <div>
+                          <strong>{caller.qualified_name}</strong>{' '}
+                          <span className="muted-inline">({caller.entity_kind})</span>
+                        </div>
+                        <div className="muted-inline">
+                          {caller.relation_kind} → <code>{caller.target_iri}</code> ({caller.repo_path})
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {neighborhood.external_symbols.length > 0 && (
+                <div className="drawer-section" data-testid="inspector-external-symbols">
+                  <h3>External Symbols ({neighborhood.external_symbols.length})</h3>
+                  <ul className="compact-list">
+                    {neighborhood.external_symbols.map((ext) => (
+                      <li key={ext.symbol_iri}>
+                        <strong>
+                          {ext.ecosystem}:{ext.package_name}
+                          {ext.qualified_name ? `#${ext.qualified_name}` : ''}
+                        </strong>{' '}
+                        <code className="muted-inline">{ext.symbol_iri}</code>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {neighborhood.relations.length > 0 && (
+                <div className="drawer-section" data-testid="inspector-relations">
+                  <h3>Structural Relations ({neighborhood.relations.length})</h3>
+                  <ul className="compact-list">
+                    {neighborhood.relations.map((rel, i) => (
+                      <li key={`${rel.source_iri}-${rel.relation_kind}-${rel.target_iri}-${i}`}>
+                        <code>{rel.source_iri}</code> —[{rel.relation_kind},{' '}
+                        {rel.resolution_confidence}]→ <code>{rel.target_iri}</code>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {neighborhood.domain_concepts.length > 0 && (
+                <div className="drawer-section" data-testid="inspector-domain-concepts">
+                  <h3>Domain Concepts ({neighborhood.domain_concepts.length})</h3>
+                  <ul className="compact-list">
+                    {neighborhood.domain_concepts.map((concept) => (
+                      <li key={concept.concept_iri}>
+                        <div className="binding-inline">
+                          <span>
+                            <strong>{concept.pref_label}</strong> ({concept.curation_state},{' '}
+                            {concept.bound_entity_count} bound)
+                          </span>
+                          {concept.curation_state === 'inferred' &&
+                            isCuratableTargetIri(concept.concept_iri) && (
+                              <span className="button-bar">
+                                {onPromoteTarget && (
+                                  <button
+                                    type="button"
+                                    className="c4-btn-secondary"
+                                    onClick={() => onPromoteTarget(concept.concept_iri)}
+                                  >
+                                    Promote Concept
+                                  </button>
+                                )}
+                                {onRejectTarget && (
+                                  <button
+                                    type="button"
+                                    className="c4-btn-danger"
+                                    onClick={() => onRejectTarget(concept.concept_iri)}
+                                  >
+                                    Reject Concept
+                                  </button>
+                                )}
+                              </span>
+                            )}
+                        </div>
+                        <code className="muted-inline">{concept.concept_iri}</code>
+                        {concept.definition && (
+                          <div className="muted-inline">{concept.definition}</div>
+                        )}
                       </li>
                     ))}
                   </ul>

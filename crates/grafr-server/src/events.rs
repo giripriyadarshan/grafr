@@ -37,7 +37,18 @@ async fn stream_daemon_events(mut socket: WebSocket, handle: grafr_core::daemon:
                             break;
                         }
                     }
-                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Lagged(skipped)) => {
+                        let resync_ev = grafr_core::daemon::protocol::ControlPlaneEvent {
+                            event: "resync_required".to_string(),
+                            sequence: 0,
+                            payload: serde_json::json!({ "skipped": skipped }),
+                        };
+                        if let Ok(serialized) = serde_json::to_string(&resync_ev)
+                            && socket.send(Message::Text(serialized.into())).await.is_err()
+                        {
+                            break;
+                        }
+                    }
                     Err(RecvError::Closed) => break,
                 }
             }

@@ -84,6 +84,7 @@ export function StudioApp() {
     hiddenEdgeCount: 0,
   });
   const [graphError, setGraphError] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Inspector, Drawers & SPARQL highlight state
   const [activeDrawer, setActiveDrawer] = useState<'none' | 'plan' | 'semantic' | 'shapes' | 'sparql'>('none');
@@ -154,6 +155,7 @@ export function StudioApp() {
 
   useEffect(() => {
     if (authState !== 'authenticated') {
+      setWsConnected(false);
       return;
     }
     const REFRESH_EVENTS = new Set([
@@ -165,58 +167,149 @@ export function StudioApp() {
       'shapes_updated',
       'graph_updated',
       'verification_completed',
+      'resync_required',
     ]);
+    const BACKOFF_MS = [500, 1000, 2000, 5000];
 
-    const ws = new WebSocket(buildEventsWebSocketUrl());
-    ws.onopen = () => setWsConnected(true);
-    ws.onclose = () => setWsConnected(false);
-    ws.onerror = () => setWsConnected(false);
-    ws.onmessage = (msg) => {
-      try {
-        const ev = JSON.parse(String(msg.data)) as ControlPlaneEvent;
-        setLastWsEventName(ev.event);
+    let closedByEffect = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
 
-        if (ev.event === 'bindings_relocated') {
-          const relocated = ev.payload?.relocated_entities as Record<string, string> | undefined;
-          if (relocated) {
-            setSelectedNode((prev) =>
-              prev && relocated[prev.id] ? { ...prev, id: relocated[prev.id] } : prev,
-            );
-            setNav((prev) =>
-              prev.focusEntity && relocated[prev.focusEntity.id]
-                ? {
-                    ...prev,
-                    focusEntity: {
-                      ...prev.focusEntity,
-                      id: relocated[prev.focusEntity.id],
-                    },
-                  }
-                : prev,
-            );
+    const resolveRelocatedModule = (
+      modId: string,
+      relocated: Record<string, string>,
+    ): string | undefined => {
+      if (relocated[modId]) {
+        return relocated[modId];
+      }
+      const prefix = `${modId}#`;
+      for (const [oldIri, newIri] of Object.entries(relocated)) {
+        if (oldIri.startsWith(prefix)) {
+          const [newMod] = newIri.split('#');
+          if (newMod && newMod !== modId) {
+            return newMod;
           }
         }
+      }
+      return undefined;
+    };
 
-        if (ev.event === 'verification_completed') {
-          const p = ev.payload ?? {};
-          setLiveVerifyBanner({
-            passed: Boolean(p.passed),
-            governancePassed: Boolean(p.governance_passed),
-            semanticPassed: Boolean(p.semantic_passed),
-            behavioralPassed: Boolean(p.behavioral_passed),
-            shaclViolationCount: Number(p.shacl_violation_count ?? 0),
-            unsatisfiedPlanCount: Number(p.unsatisfied_plan_count ?? 0),
-          });
+    const connect = () => {
+      if (closedByEffect) {
+        return;
+      }
+      const currentWs = new WebSocket(buildEventsWebSocketUrl());
+      ws = currentWs;
+
+      currentWs.onopen = () => {
+        if (closedByEffect || ws !== currentWs) {
+          currentWs.close();
+          return;
         }
+        attempt = 0;
+        setWsConnected(true);
+      };
 
-        if (REFRESH_EVENTS.has(ev.event)) {
+      currentWs.onerror = () => {
+        if (!closedByEffect && ws === currentWs) {
+          setWsConnected(false);
+        }
+      };
+
+      currentWs.onclose = () => {
+        if (closedByEffect || ws !== currentWs) {
+          return;
+        }
+        setWsConnected(false);
+        if (reconnectTimer === null) {
+          const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)] ?? 5000;
+          attempt += 1;
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connect();
+          }, delay);
+        }
+      };
+
+      currentWs.onmessage = (msg) => {
+        try {
+          const ev = JSON.parse(String(msg.data)) as ControlPlaneEvent;
+          setLastWsEventName(ev.event);
+
+          if (ev.event === 'bindings_relocated') {
+            const relocated = ev.payload?.relocated_entities as Record<string, string> | undefined;
+            if (relocated) {
+              setSelectedNode((prev) =>
+                prev && relocated[prev.id] ? { ...prev, id: relocated[prev.id] } : prev,
+              );
+              setNav((prev) => {
+                let next = prev;
+                if (prev.l2Parent) {
+                  const newModIri = resolveRelocatedModule(prev.l2Parent.id, relocated);
+                  if (newModIri && newModIri !== prev.l2Parent.id) {
+                    next = {
+                      ...next,
+                      l2Parent: {
+                        id: newModIri,
+                        label: newModIri.replace(/^urn:grafr:entity:/, ''),
+                      },
+                    };
+                  }
+                }
+                if (prev.focusEntity && relocated[prev.focusEntity.id]) {
+                  const newFocusId = relocated[prev.focusEntity.id]!;
+                  next = {
+                    ...next,
+                    focusEntity: {
+                      ...prev.focusEntity,
+                      id: newFocusId,
+                    },
+                  };
+                }
+                return next;
+              });
+            }
+          }
+
+          if (ev.event === 'verification_completed') {
+            const p = ev.payload ?? {};
+            setLiveVerifyBanner({
+              passed: Boolean(p.passed),
+              governancePassed: Boolean(p.governance_passed),
+              semanticPassed: Boolean(p.semantic_passed),
+              behavioralPassed: Boolean(p.behavioral_passed),
+              shaclViolationCount: Number(p.shacl_violation_count ?? 0),
+              unsatisfiedPlanCount: Number(p.unsatisfied_plan_count ?? 0),
+            });
+          }
+
+          if (REFRESH_EVENTS.has(ev.event)) {
+            setRefreshTick((t) => t + 1);
+          }
+        } catch {
           setRefreshTick((t) => t + 1);
         }
-      } catch {
-        setRefreshTick((t) => t + 1);
-      }
+      };
     };
+
+    connect();
+
     return () => {
-      ws.close();
+      closedByEffect = true;
+      setWsConnected(false);
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+        ws = null;
+      }
     };
   }, [authState]);
 
@@ -274,19 +367,35 @@ export function StudioApp() {
     [includeHeuristic],
   );
 
+  const runWithErrorBanner = useCallback(
+    async (action: () => Promise<unknown>, fallbackMessage: string) => {
+      setErrorMessage(null);
+      try {
+        await action();
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : fallbackMessage);
+      }
+    },
+    [],
+  );
+
   const handleCanvasConnect = useCallback(
     (conn: Connection) => {
       if (!conn.source || !conn.target || conn.source === conn.target) {
         return;
       }
-      void handlePlanMutate({
-        action: canvasConnectionMode,
-        source: conn.source,
-        target: conn.target,
-        relation_kind: 'dependsOn',
-      });
+      void runWithErrorBanner(
+        () =>
+          handlePlanMutate({
+            action: canvasConnectionMode,
+            source: conn.source!,
+            target: conn.target!,
+            relation_kind: 'dependsOn',
+          }),
+        'Failed to mutate Change Plan from canvas connection',
+      );
     },
-    [canvasConnectionMode, handlePlanMutate],
+    [canvasConnectionMode, handlePlanMutate, runWithErrorBanner],
   );
 
   const handleEnrichSemantics = useCallback(async (req: SemanticEnrichRequest) => {
@@ -377,27 +486,33 @@ export function StudioApp() {
 
     async function runLayout() {
       if (!hierarchy) return;
-      const result = await computeDeterministicC4Layout({
-        level: hierarchy.level,
-        nodes: hierarchy.nodes,
-        edges: hierarchy.edges,
-        serverTruncated: hierarchy.truncated,
-        serverHiddenNodes: hierarchy.hidden_node_count,
-        serverHiddenEdges: hierarchy.hidden_edge_count,
-        plan,
-        highlightedIris,
-        selectedNodeId: selectedNode?.id ?? null,
-        onDrillDown: handleDrillDown,
-        onInspect: handleInspect,
-      });
-      if (cancelled) return;
-      setRfNodes(result.nodes);
-      setRfEdges(result.edges);
-      setLayoutMeta({
-        truncated: result.truncated,
-        hiddenNodeCount: result.hiddenNodeCount,
-        hiddenEdgeCount: result.hiddenEdgeCount,
-      });
+      try {
+        const result = await computeDeterministicC4Layout({
+          level: hierarchy.level,
+          nodes: hierarchy.nodes,
+          edges: hierarchy.edges,
+          serverTruncated: hierarchy.truncated,
+          serverHiddenNodes: hierarchy.hidden_node_count,
+          serverHiddenEdges: hierarchy.hidden_edge_count,
+          plan,
+          highlightedIris,
+          selectedNodeId: selectedNode?.id ?? null,
+          onDrillDown: handleDrillDown,
+          onInspect: handleInspect,
+        });
+        if (cancelled) return;
+        setRfNodes(result.nodes);
+        setRfEdges(result.edges);
+        setLayoutMeta({
+          truncated: result.truncated,
+          hiddenNodeCount: result.hiddenNodeCount,
+          hiddenEdgeCount: result.hiddenEdgeCount,
+        });
+      } catch (err) {
+        if (!cancelled) {
+          setErrorMessage(err instanceof Error ? err.message : 'Failed to compute graph layout');
+        }
+      }
     }
 
     void runLayout();
@@ -415,6 +530,7 @@ export function StudioApp() {
     }
     if (
       selectedNode.kind === 'planned_entity' ||
+      selectedNode.kind === 'planned_module' ||
       selectedNode.id.startsWith('urn:grafr:cluster:')
     ) {
       setNeighborhood(null);
@@ -463,9 +579,39 @@ export function StudioApp() {
       setSession(status);
       setAuthState('authenticated');
       setAuthError(null);
+      setErrorMessage(null);
       setManualToken('');
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Authentication failed');
+    }
+  }
+
+  async function handleSignOut() {
+    try {
+      await studioApi.deleteSession();
+      setSession(null);
+      setHierarchy(null);
+      setPlan(null);
+      setShapes(null);
+      setRfNodes([]);
+      setRfEdges([]);
+      setSelectedNode(null);
+      setSelectedEdge(null);
+      setNeighborhood(null);
+      setLiveVerifyBanner(null);
+      setLastVerification(null);
+      setHighlightedIris(new Set());
+      setActiveDrawer('none');
+      setErrorMessage(null);
+      setAuthError(null);
+      setAuthState('unauthenticated');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setSession(null);
+        setAuthState('unauthenticated');
+      } else {
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to sign out');
+      }
     }
   }
 
@@ -551,6 +697,13 @@ export function StudioApp() {
             onClick={() => setActiveDrawer((d) => (d === 'sparql' ? 'none' : 'sparql'))}
           >
             SPARQL Workbench
+          </button>
+          <button
+            type="button"
+            className="c4-btn-secondary"
+            onClick={() => void handleSignOut()}
+          >
+            Sign Out
           </button>
         </div>
       </header>
@@ -710,6 +863,24 @@ export function StudioApp() {
         </div>
       )}
 
+      {errorMessage && (
+        <div
+          className="drawer-error"
+          data-testid="studio-error-banner"
+          role="alert"
+          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}
+        >
+          <span>{errorMessage}</span>
+          <button
+            type="button"
+            className="c4-btn-secondary"
+            onClick={() => setErrorMessage(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       <div className="studio-workspace">
         <div className="studio-canvas-pane" data-testid="c4-canvas-pane">
           <ReactFlow
@@ -793,18 +964,28 @@ export function StudioApp() {
             }));
           }}
           onForbidEdge={(edge) => {
-            void handlePlanMutate({
-              action: 'forbid_relation',
-              source: edge.source,
-              target: edge.target,
-              relation_kind: edge.kind === 'calls' ? 'calls' : 'dependsOn',
-            });
+            void runWithErrorBanner(
+              () =>
+                handlePlanMutate({
+                  action: 'forbid_relation',
+                  source: edge.source,
+                  target: edge.target,
+                  relation_kind: edge.kind === 'calls' ? 'calls' : 'dependsOn',
+                }),
+              'Failed to forbid relation',
+            );
           }}
           onPromoteTarget={(iri) => {
-            void handleCurateSemantics({ action: 'promote', targets: [iri] });
+            void runWithErrorBanner(
+              () => handleCurateSemantics({ action: 'promote', targets: [iri] }),
+              'Failed to promote target',
+            );
           }}
           onRejectTarget={(iri) => {
-            void handleCurateSemantics({ action: 'reject', targets: [iri] });
+            void runWithErrorBanner(
+              () => handleCurateSemantics({ action: 'reject', targets: [iri] }),
+              'Failed to reject target',
+            );
           }}
           onClose={() => {
             setSelectedNode(null);

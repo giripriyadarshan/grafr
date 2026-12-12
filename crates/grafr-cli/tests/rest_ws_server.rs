@@ -1793,3 +1793,491 @@ async fn websocket_events_stream_realtime_watcher_relocation_drift_plan_and_veri
         "daemon should shut down after last WebSocket client disconnects and idle timeout elapses"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hierarchy_renders_planned_modules_planned_require_edges_and_behavioral_gate_failures() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"planned-graph-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file("src/lib.rs", "pub mod api;\n");
+    repo.write_file(
+        "src/api.rs",
+        "pub fn handle_order(amount: u64) -> bool {\n    amount > 0\n}\n",
+    );
+
+    let serve_json = repo
+        .run_grafr(&["serve", "--no-open", "--json"])
+        .assert_success()
+        .stdout_json();
+    let port = serve_json["port"].as_u64().expect("port") as u16;
+    let meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("daemon.json");
+    let token = meta["token"].as_str().expect("token").to_string();
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::new();
+
+    // 1. Add RequireEntity for a NEW module (`src/payments/gateway.rs`) that does not exist yet on disk.
+    let add_ent: serde_json::Value = client
+        .post(format!("{base}/api/v1/plan/mutate"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "action": "require_entity",
+            "entity_kind": "Callable",
+            "repo_path": "src/payments/gateway.rs",
+            "qualified_name": "charge",
+            "intent_prompt": "Charge payment gateway"
+        }))
+        .send()
+        .await
+        .expect("require_entity")
+        .json()
+        .await
+        .unwrap();
+    let req_ent_iri = add_ent["outcome"]["operation_iri"]
+        .as_str()
+        .expect("operation_iri")
+        .to_string();
+
+    // 2. Add RequireRelation from `src/api.rs#handle_order` -> unrealized RequireEntity `charge`.
+    let add_rel = client
+        .post(format!("{base}/api/v1/plan/mutate"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "action": "require_relation",
+            "source": "urn:grafr:entity:src/api.rs#handle_order",
+            "target": req_ent_iri,
+            "relation_kind": "calls"
+        }))
+        .send()
+        .await
+        .expect("require_relation");
+    assert_eq!(add_rel.status(), reqwest::StatusCode::OK);
+
+    // 3. Level 2 shows `planned_module` for `src/payments/gateway.rs` AND `planned_require` (`planned`) edge!
+    let l2: serde_json::Value = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=2"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let planned_mod = l2["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "urn:grafr:entity:src/payments/gateway.rs")
+        .expect("expected planned_module node in L2");
+    assert_eq!(planned_mod["kind"], "planned_module");
+    assert_eq!(
+        planned_mod["drilldown_parent"],
+        "urn:grafr:entity:src/payments/gateway.rs"
+    );
+    assert!(
+        l2["edges"].as_array().unwrap().iter().any(|e| {
+            e["kind"] == "planned_require"
+                && e["confidence"] == "planned"
+                && e["source"] == "urn:grafr:entity:src/api.rs"
+                && e["target"] == "urn:grafr:entity:src/payments/gateway.rs"
+        }),
+        "expected planned_require edge in L2, got {:?}",
+        l2["edges"]
+    );
+
+    // 4. Drilling into the planned module at Level 3 renders `planned_entity` + 1-hop `planned_require` edge!
+    let l3_planned: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/graph/hierarchy?level=3&parent=urn:grafr:entity:src/payments/gateway.rs"
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        l3_planned["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["id"] == req_ent_iri && n["kind"] == "planned_entity" && n["label"] == "charge"),
+        "expected planned_entity node in L3 drilldown, got {:?}",
+        l3_planned["nodes"]
+    );
+    assert!(
+        l3_planned["edges"].as_array().unwrap().iter().any(|e| {
+            e["kind"] == "planned_require"
+                && e["confidence"] == "planned"
+                && e["source"] == "urn:grafr:entity:src/api.rs#handle_order"
+                && e["target"] == req_ent_iri
+        }),
+        "expected planned_require edge in L3, got {:?}",
+        l3_planned["edges"]
+    );
+
+    // 5. Behavioral Gate failure surfaces `behavioral_failed: true` and `gate_failed` badge on canvas nodes!
+    // Clear the active plan first so only Behavioral Gate fails (with root-level nodes showing `gate_failed`).
+    let clear_plan = client
+        .post(format!("{base}/api/v1/plan/mutate"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "action": "complete", "force": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clear_plan.status(), reqwest::StatusCode::OK);
+
+    let cfg_raw = repo.read_file(".grafr/config.toml");
+    let updated_cfg = cfg_raw.replace("test = []", "test = [\"false\"]");
+    assert_ne!(
+        updated_cfg, cfg_raw,
+        "expected `test = []` in .grafr/config.toml:\n{cfg_raw}"
+    );
+    repo.write_file(".grafr/config.toml", updated_cfg);
+    repo.git_commit_all("chore: add failing behavioral verification command");
+    repo.run_grafr(&["trust", "--yes"]).assert_success();
+
+    let verify_res: serde_json::Value = client
+        .post(format!("{base}/api/v1/verify/run"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(verify_res["semantic_gate"]["passed"], true);
+    assert_eq!(verify_res["behavioral_gate"]["passed"], false);
+
+    let l1_beh_fail: serde_json::Value = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=1"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(l1_beh_fail["behavioral_failed"], true);
+    assert!(
+        l1_beh_fail["nodes"].as_array().unwrap().iter().any(|n| {
+            n["badges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b == "gate_failed")
+        }),
+        "expected gate_failed badge on Level 1 root nodes on Behavioral Gate failure, got {:?}",
+        l1_beh_fail["nodes"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hierarchy_shacl_cache_reuses_violations_across_requests_and_invalidates_on_change() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use grafr_core::daemon::protocol::DaemonMetadata;
+    use grafr_core::daemon::server::{DaemonServerOptions, run_worktree_daemon_with_options};
+    use grafr_core::scaffold::scaffold_worktree;
+    use grafr_mcp::make_mcp_stdio_handler;
+    use grafr_semantic::SemanticIndexer;
+    use grafr_server::{
+        ServerAdapters, graph::shacl_cache_stats_for_worktree,
+        make_http_router_factory_with_adapters,
+    };
+    use grafr_test_support::InMemorySecretStore;
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"shacl-cache-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naxum = \"0.8\"\n",
+    );
+    repo.write_file("src/lib.rs", "pub mod api;\n");
+    repo.write_file(
+        "src/api.rs",
+        "#[axum::post(\"/api/ping\")]\npub async fn ping_ep() -> bool {\n    true\n}\n",
+    );
+
+    scaffold_worktree(repo.path()).expect("scaffold");
+    repo.git_commit_all("chore: scaffold");
+
+    let adapters = ServerAdapters {
+        llm_provider: None,
+        secret_store: Arc::new(InMemorySecretStore::new()),
+    };
+    let wt_path = repo.path().to_path_buf();
+    let daemon_task = tokio::spawn(async move {
+        let _ = run_worktree_daemon_with_options(
+            &wt_path,
+            DaemonServerOptions {
+                indexer: Arc::new(SemanticIndexer::new()),
+                http_router_factory: Some(make_http_router_factory_with_adapters(adapters)),
+                mcp_stdio_handler: Some(make_mcp_stdio_handler()),
+            },
+        )
+        .await;
+    });
+
+    let meta_path = repo.grafr_dir().join("daemon.json");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let meta: DaemonMetadata = loop {
+        if let Ok(raw) = std::fs::read_to_string(&meta_path)
+            && let Ok(parsed) = serde_json::from_str::<DaemonMetadata>(&raw)
+        {
+            break parsed;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for daemon.json");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    };
+
+    let base = format!("http://127.0.0.1:{}", meta.port);
+    let client = reqwest::Client::new();
+
+    // Install a SHACL shape that produces a violation on `ping_ep`.
+    let tpl_res = client
+        .post(format!("{base}/api/v1/shapes/template"))
+        .bearer_auth(&meta.token)
+        .json(&serde_json::json!({ "template": "require-endpoint-concept" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tpl_res.status(), reqwest::StatusCode::OK);
+
+    let s0 = shacl_cache_stats_for_worktree(repo.path());
+
+    // First hierarchy request misses cache and runs SHACL validation.
+    let r1: serde_json::Value = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=1&lens=domain"))
+        .bearer_auth(&meta.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let s1 = shacl_cache_stats_for_worktree(repo.path());
+    assert_eq!(s1.misses, s0.misses + 1);
+    let src_cluster = r1["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "urn:grafr:cluster:unmapped:src")
+        .expect("expected unmapped:src cluster in r1");
+    assert!(
+        src_cluster["badges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "gate_failed"),
+        "expected gate_failed badge on unmapped:src in r1: {r1:#}"
+    );
+
+    // Subsequent drill-down & lens switches reuse the cached SHACL violations!
+    for query in ["level=2&lens=domain", "level=1&lens=role", "level=3&parent=urn:grafr:entity:src/api.rs"] {
+        let res = client
+            .get(format!("{base}/api/v1/graph/hierarchy?{query}"))
+            .bearer_auth(&meta.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), reqwest::StatusCode::OK);
+    }
+    let s2 = shacl_cache_stats_for_worktree(repo.path());
+    assert_eq!(
+        s2.misses, s1.misses,
+        "repeated hierarchy drill-downs/lens switches must hit SHACL cache without re-running rudof"
+    );
+    assert_eq!(s2.hits, s1.hits + 3);
+
+    // Modifying semantic graph invalidates the cache key automatically.
+    let sparql_upd = client
+        .post(format!("{base}/api/v1/sparql"))
+        .bearer_auth(&meta.token)
+        .json(&serde_json::json!({
+            "query": r#"
+                PREFIX gr: <https://grafr.dev/ontology/core#>
+                PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+                INSERT DATA {
+                    GRAPH <urn:grafr:graph:vocabulary> {
+                        <urn:grafr:concept:health> a skos:Concept ;
+                            skos:prefLabel "Health" ;
+                            gr:curationState "curated" .
+                    }
+                    GRAPH <urn:grafr:graph:semantic> {
+                        <urn:grafr:binding:b_ping> a gr:SemanticBinding ;
+                            gr:subjectEntity <urn:grafr:entity:src/api.rs#ping_ep> ;
+                            gr:boundConcept <urn:grafr:concept:health> ;
+                            gr:interfaceFingerprint "blake3:ping" ;
+                            gr:curationState "curated" ;
+                            gr:driftState "verified" .
+                    }
+                }
+            "#,
+            "confirm_update": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sparql_upd.status(), reqwest::StatusCode::OK);
+
+    let r_after: serde_json::Value = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=1&lens=domain"))
+        .bearer_auth(&meta.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let s3 = shacl_cache_stats_for_worktree(repo.path());
+    assert_eq!(
+        s3.misses,
+        s2.misses + 1,
+        "semantic update must invalidate SHACL cache key"
+    );
+    assert!(
+        !r_after["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["badges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b == "gate_failed")),
+        "violation must clear after binding ping_ep to curated concept, got {r_after:#}"
+    );
+
+    let stop_root = repo.path().to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        grafr_core::daemon::client::DaemonClient::for_worktree(&stop_root).stop_no_spawn()
+    })
+    .await;
+    let _ = tokio::time::timeout(Duration::from_secs(3), daemon_task).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_lagged_receiver_emits_resync_required_event() {
+    use std::sync::{Arc, OnceLock};
+    use std::time::{Duration, Instant};
+
+    use futures_util::StreamExt;
+    use grafr_core::daemon::protocol::DaemonMetadata;
+    use grafr_core::daemon::server::{
+        DaemonHandle, DaemonServerOptions, HttpRouterFactory, run_worktree_daemon_with_options,
+    };
+    use grafr_core::scaffold::scaffold_worktree;
+    use grafr_mcp::make_mcp_stdio_handler;
+    use grafr_semantic::SemanticIndexer;
+    use grafr_server::{ServerAdapters, build_server_router_with_adapters};
+    use grafr_test_support::InMemorySecretStore;
+    use tokio_tungstenite::tungstenite::{Message as WsMessage, client::IntoClientRequest};
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"ws-lag-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file("src/lib.rs", "pub fn noop() {}\n");
+
+    scaffold_worktree(repo.path()).expect("scaffold");
+    repo.git_commit_all("chore: scaffold");
+
+    let captured_handle: Arc<OnceLock<DaemonHandle>> = Arc::new(OnceLock::new());
+    let handle_slot = Arc::clone(&captured_handle);
+    let adapters = ServerAdapters {
+        llm_provider: None,
+        secret_store: Arc::new(InMemorySecretStore::new()),
+    };
+    let router_factory: HttpRouterFactory = Arc::new(move |handle| {
+        let _ = handle_slot.set(handle.clone());
+        build_server_router_with_adapters(handle, adapters.clone())
+    });
+
+    let wt_path = repo.path().to_path_buf();
+    let daemon_task = tokio::spawn(async move {
+        let _ = run_worktree_daemon_with_options(
+            &wt_path,
+            DaemonServerOptions {
+                indexer: Arc::new(SemanticIndexer::new()),
+                http_router_factory: Some(router_factory),
+                mcp_stdio_handler: Some(make_mcp_stdio_handler()),
+            },
+        )
+        .await;
+    });
+
+    let meta_path = repo.grafr_dir().join("daemon.json");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let meta: DaemonMetadata = loop {
+        if let Ok(raw) = std::fs::read_to_string(&meta_path)
+            && let Ok(parsed) = serde_json::from_str::<DaemonMetadata>(&raw)
+        {
+            break parsed;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for daemon.json");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    };
+
+    let base = format!("http://127.0.0.1:{}", meta.port);
+    let ws_url = format!("ws://127.0.0.1:{}/api/v1/events", meta.port);
+    let mut ws_req = ws_url.into_client_request().unwrap();
+    ws_req.headers_mut().insert("Origin", base.parse().unwrap());
+    ws_req.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {}", meta.token).parse().unwrap(),
+    );
+
+    let (mut ws_stream, upgrade_resp) = tokio_tungstenite::connect_async(ws_req)
+        .await
+        .expect("connect WS");
+    assert_eq!(upgrade_resp.status().as_u16(), 101);
+
+    // Yield briefly so the server task subscribes to `events_tx`, then burst >256 events to lag it.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let handle = captured_handle.get().expect("captured DaemonHandle");
+    for idx in 0..300 {
+        handle.broadcast_event("plan_updated", serde_json::json!({ "burst": idx }));
+    }
+
+    let recv_deadline = Instant::now() + Duration::from_secs(5);
+    let resync_ev = loop {
+        let rem = recv_deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(rem, ws_stream.next()).await {
+            Ok(Some(Ok(WsMessage::Text(txt)))) => {
+                let val: serde_json::Value = serde_json::from_str(&txt).unwrap();
+                if val["event"] == "resync_required" {
+                    break val;
+                }
+            }
+            Ok(Some(Ok(_))) => continue,
+            other => panic!("unexpected WS state waiting for resync_required: {other:?}"),
+        }
+    };
+
+    assert_eq!(resync_ev["event"], "resync_required");
+    assert_eq!(resync_ev["sequence"], 0);
+    assert!(
+        resync_ev["payload"]["skipped"].as_u64().unwrap_or(0) > 0,
+        "expected positive skipped count in resync_required payload: {resync_ev}"
+    );
+
+    let _ = ws_stream.close(None).await;
+    let stop_root = repo.path().to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        grafr_core::daemon::client::DaemonClient::for_worktree(&stop_root).stop_no_spawn()
+    })
+    .await;
+    let _ = tokio::time::timeout(Duration::from_secs(3), daemon_task).await;
+}

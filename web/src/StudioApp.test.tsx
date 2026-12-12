@@ -1631,4 +1631,684 @@ describe('Grafr Visual Graph Studio (Secondary Seam)', () => {
       second.nodes.map((n) => ({ id: n.id, position: n.position })),
     );
   });
+
+  it('renders planned_require edges in blue dashed with REQUIRED label, planned_forbid in red dashed FORBIDDEN, and drills planned_module nodes', async () => {
+    const user = userEvent.setup();
+    const requestedUrls: string[] = [];
+
+    const l2Planned: HierarchyResponse = {
+      level: 2,
+      lens: 'domain',
+      include_heuristic: false,
+      include_utilities: false,
+      total_visible_items: 4,
+      truncated: false,
+      hidden_node_count: 0,
+      hidden_edge_count: 0,
+      filtered_utility_count: 0,
+      nodes: [
+        {
+          id: 'urn:grafr:entity:src/api/mod.rs',
+          kind: 'module',
+          entity_kind: 'Module',
+          label: 'src/api/mod.rs',
+          drilldown_parent: 'urn:grafr:entity:src/api/mod.rs',
+          in_parent_scope: true,
+          repo_path: 'src/api/mod.rs',
+          language: 'rust',
+          member_module_count: 1,
+          member_entity_count: 1,
+          badges: ['curated', 'pending_change'],
+        },
+        {
+          id: 'urn:grafr:entity:src/payments/gateway.rs',
+          kind: 'planned_module',
+          entity_kind: 'Module',
+          label: 'src/payments/gateway.rs',
+          drilldown_parent: 'urn:grafr:entity:src/payments/gateway.rs',
+          in_parent_scope: true,
+          repo_path: 'src/payments/gateway.rs',
+          member_module_count: 1,
+          member_entity_count: 1,
+          badges: ['pending_change', 'gate_failed'],
+        },
+      ],
+      edges: [
+        {
+          id: 'edge:planned_require:src/api->src/payments/gateway.rs',
+          source: 'urn:grafr:entity:src/api/mod.rs',
+          target: 'urn:grafr:entity:src/payments/gateway.rs',
+          kind: 'planned_require',
+          confidence: 'planned',
+          weight: 1,
+        },
+        {
+          id: 'edge:planned_forbid:src/payments/gateway.rs->src/api/mod.rs',
+          source: 'urn:grafr:entity:src/payments/gateway.rs',
+          target: 'urn:grafr:entity:src/api/mod.rs',
+          kind: 'planned_forbid',
+          confidence: 'planned',
+          weight: 1,
+        },
+      ],
+    };
+
+    const l3Planned: HierarchyResponse = {
+      level: 3,
+      lens: 'domain',
+      parent: 'urn:grafr:entity:src/payments/gateway.rs',
+      include_heuristic: false,
+      include_utilities: false,
+      total_visible_items: 1,
+      truncated: false,
+      hidden_node_count: 0,
+      hidden_edge_count: 0,
+      filtered_utility_count: 0,
+      nodes: [
+        {
+          id: 'urn:grafr:plan:require-entity:charge',
+          kind: 'planned_entity',
+          entity_kind: 'Callable',
+          label: 'charge',
+          in_parent_scope: true,
+          repo_path: 'src/payments/gateway.rs',
+          member_module_count: 0,
+          member_entity_count: 0,
+          badges: ['pending_change', 'gate_failed'],
+        },
+      ],
+      edges: [],
+    };
+
+    const layoutCheck = await computeDeterministicC4Layout({
+      level: 2,
+      nodes: l2Planned.nodes,
+      edges: l2Planned.edges,
+      serverTruncated: false,
+      serverHiddenNodes: 0,
+      serverHiddenEdges: 0,
+      plan: null,
+      highlightedIris: new Set(),
+      selectedNodeId: null,
+      onDrillDown: () => {},
+      onInspect: () => {},
+    });
+
+    const reqEdge = layoutCheck.edges.find((e) => e.data?.edge.kind === 'planned_require');
+    expect(reqEdge).toBeDefined();
+    expect(reqEdge?.style?.stroke).toBe('#3b82f6');
+    expect(reqEdge?.style?.strokeDasharray).toBe('6 4');
+    expect(String(reqEdge?.label)).toContain('REQUIRED');
+
+    const forbidEdge = layoutCheck.edges.find((e) => e.data?.edge.kind === 'planned_forbid');
+    expect(forbidEdge).toBeDefined();
+    expect(forbidEdge?.style?.stroke).toBe('#ef4444');
+    expect(forbidEdge?.style?.strokeDasharray).toBe('6 4');
+    expect(String(forbidEdge?.label)).toContain('FORBIDDEN');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      requestedUrls.push(url);
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/planned-repo', port: 7878, pid: 7 }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        const parsed = new URL(url, 'http://127.0.0.1:7878');
+        const reqLevel = parsed.searchParams.get('level');
+        if (reqLevel === '2') {
+          return new Response(JSON.stringify(l2Planned), { status: 200 });
+        }
+        if (reqLevel === '3') {
+          return new Response(JSON.stringify(l3Planned), { status: 200 });
+        }
+        return new Response(JSON.stringify(sampleLevel1Hierarchy()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const { container } = render(<StudioApp />);
+    const ordersCluster = await screen.findByTestId('c4-node-urn:grafr:concept:orders');
+    await user.click(within(ordersCluster).getByRole('button', { name: /drill down/i }));
+
+    const plannedModNode = await screen.findByTestId(
+      'c4-node-urn:grafr:entity:src/payments/gateway.rs',
+    );
+    await waitFor(() => {
+      const edgePaths = Array.from(container.querySelectorAll('.react-flow__edge-path'));
+      expect(edgePaths.length).toBe(2);
+      const hasBlueDashed = edgePaths.some((el) => {
+        const style = el.getAttribute('style') ?? '';
+        return (
+          (style.includes('#3b82f6') || style.includes('rgb(59, 130, 246)')) &&
+          style.includes('stroke-dasharray: 6 4')
+        );
+      });
+      expect(hasBlueDashed).toBe(true);
+    });
+
+    // Planned module is clickable/drillable into Level 3 without calling neighborhood 404 on inspect
+    await user.click(within(plannedModNode).getByRole('button', { name: /inspect/i }));
+    expect(requestedUrls.some((u) => u.includes('/api/v1/graph/neighborhood'))).toBe(false);
+
+    await user.click(within(plannedModNode).getByRole('button', { name: /drill down/i }));
+    expect(
+      await screen.findByTestId('c4-node-urn:grafr:plan:require-entity:charge'),
+    ).toBeInTheDocument();
+  });
+
+  it('reconnects WebSocket with capped exponential backoff (500ms -> 1s -> 2s -> 5s), handles resync_required, and updates nav.l2Parent on bindings_relocated', async () => {
+    class ManualWebSocket {
+      static instances: ManualWebSocket[] = [];
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+
+      readonly url: string;
+      readyState = ManualWebSocket.CONNECTING;
+      onopen: ((ev: Event) => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onclose: ((ev: CloseEvent) => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+
+      constructor(url: string | URL) {
+        this.url = String(url);
+        ManualWebSocket.instances.push(this);
+      }
+
+      triggerOpen() {
+        this.readyState = ManualWebSocket.OPEN;
+        this.onopen?.(new Event('open'));
+      }
+
+      emitServerEvent(event: string, sequence: number, payload: Record<string, unknown> = {}) {
+        this.onmessage?.(
+          new MessageEvent('message', {
+            data: JSON.stringify({ event, sequence, payload }),
+          }),
+        );
+      }
+
+      send(_data: string) {}
+
+      close() {
+        this.readyState = ManualWebSocket.CLOSED;
+        this.onclose?.(new CloseEvent('close'));
+      }
+    }
+
+    ManualWebSocket.instances = [];
+    globalThis.WebSocket = ManualWebSocket as unknown as typeof WebSocket;
+
+    const requestedUrls: string[] = [];
+    const l2Hierarchy: HierarchyResponse = {
+      level: 2,
+      lens: 'domain',
+      parent: 'urn:grafr:entity:src/billing/mod.rs',
+      include_heuristic: false,
+      include_utilities: false,
+      total_visible_items: 1,
+      truncated: false,
+      hidden_node_count: 0,
+      hidden_edge_count: 0,
+      filtered_utility_count: 0,
+      nodes: [
+        {
+          id: 'urn:grafr:entity:src/billing/mod.rs',
+          kind: 'module',
+          entity_kind: 'Module',
+          label: 'src/billing/mod.rs',
+          drilldown_parent: 'urn:grafr:entity:src/billing/mod.rs',
+          in_parent_scope: true,
+          repo_path: 'src/billing/mod.rs',
+          member_module_count: 1,
+          member_entity_count: 1,
+          badges: ['curated'],
+        },
+      ],
+      edges: [],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      requestedUrls.push(url);
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/ws-backoff', port: 7878, pid: 8 }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        const parsed = new URL(url, 'http://127.0.0.1:7878');
+        if (parsed.searchParams.get('level') === '2') {
+          return new Response(JSON.stringify(l2Hierarchy), { status: 200 });
+        }
+        if (parsed.searchParams.get('level') === '3') {
+          return new Response(
+            JSON.stringify({
+              ...l2Hierarchy,
+              level: 3,
+              parent: parsed.searchParams.get('parent') ?? undefined,
+              nodes: [],
+              edges: [],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify(sampleLevel1Hierarchy()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const { unmount } = render(<StudioApp />);
+    const ordersNode = await screen.findByTestId('c4-node-urn:grafr:concept:orders');
+    expect(ManualWebSocket.instances).toHaveLength(1);
+    act(() => {
+      ManualWebSocket.instances[0]!.triggerOpen();
+    });
+
+    // Drill L1 -> L2 -> L3 (`src/billing/mod.rs`) before testing bindings_relocated
+    const user = userEvent.setup();
+    await user.click(within(ordersNode).getByRole('button', { name: /drill down/i }));
+    const modNode = await screen.findByTestId('c4-node-urn:grafr:entity:src/billing/mod.rs');
+    await user.click(within(modNode).getByRole('button', { name: /drill down/i }));
+    await waitFor(() => {
+      expect(
+        requestedUrls.some(
+          (u) =>
+            u.includes('level=3') &&
+            u.includes('parent=urn%3Agrafr%3Aentity%3Asrc%2Fbilling%2Fmod.rs'),
+        ),
+      ).toBe(true);
+    });
+
+    // Emit bindings_relocated for an entity inside src/billing/mod.rs -> updates nav.l2Parent!
+    act(() => {
+      ManualWebSocket.instances[0]!.emitServerEvent('bindings_relocated', 1, {
+        relocated_entities: {
+          'urn:grafr:entity:src/billing/mod.rs#charge_invoice':
+            'urn:grafr:entity:src/payments/gateway.rs#charge_invoice',
+        },
+      });
+    });
+    await waitFor(() => {
+      expect(
+        requestedUrls.some(
+          (u) =>
+            u.includes('level=3') &&
+            u.includes('parent=urn%3Agrafr%3Aentity%3Asrc%2Fpayments%2Fgateway.rs'),
+        ),
+      ).toBe(true);
+    });
+
+    // Emit resync_required -> triggers hierarchy refresh
+    const countBeforeResync = requestedUrls.filter((u) => u.includes('/api/v1/graph/hierarchy')).length;
+    act(() => {
+      ManualWebSocket.instances[0]!.emitServerEvent('resync_required', 0, { skipped: 12 });
+    });
+    await waitFor(() => {
+      expect(requestedUrls.filter((u) => u.includes('/api/v1/graph/hierarchy')).length).toBeGreaterThan(
+        countBeforeResync,
+      );
+    });
+
+    // Test capped exponential backoff: 500ms -> 1s -> 2s -> 5s -> 5s, reset on onopen, cleared on unmount
+    vi.useFakeTimers();
+    try {
+      // 1st drop -> 500ms
+      act(() => {
+        ManualWebSocket.instances[0]!.close();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(499);
+      });
+      expect(ManualWebSocket.instances).toHaveLength(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(ManualWebSocket.instances).toHaveLength(2);
+
+      // 2nd drop (before onopen) -> 1000ms
+      act(() => {
+        ManualWebSocket.instances[1]!.close();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(999);
+      });
+      expect(ManualWebSocket.instances).toHaveLength(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(ManualWebSocket.instances).toHaveLength(3);
+
+      // 3rd drop -> 2000ms
+      act(() => {
+        ManualWebSocket.instances[2]!.close();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1999);
+      });
+      expect(ManualWebSocket.instances).toHaveLength(3);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(ManualWebSocket.instances).toHaveLength(4);
+
+      // 4th drop -> 5000ms
+      act(() => {
+        ManualWebSocket.instances[3]!.close();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4999);
+      });
+      expect(ManualWebSocket.instances).toHaveLength(4);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(ManualWebSocket.instances).toHaveLength(5);
+
+      // 5th drop -> capped at 5000ms
+      act(() => {
+        ManualWebSocket.instances[4]!.close();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4999);
+      });
+      expect(ManualWebSocket.instances).toHaveLength(5);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(ManualWebSocket.instances).toHaveLength(6);
+
+      // Successful open resets backoff back to 500ms
+      act(() => {
+        ManualWebSocket.instances[5]!.triggerOpen();
+        ManualWebSocket.instances[5]!.close();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(ManualWebSocket.instances).toHaveLength(7);
+
+      // Unmount clears pending reconnect timer
+      act(() => {
+        ManualWebSocket.instances[6]!.close();
+      });
+      unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(ManualWebSocket.instances).toHaveLength(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows error banner on failed mutations, supports Sign Out, renders 4 NeighborhoodInspector sections, excludes urn:grafr:cluster:*, and highlights Level 2 modules via SPARQL', async () => {
+    const user = userEvent.setup();
+    let deleteSessionCalled = false;
+
+    const l1WithCluster: HierarchyResponse = {
+      ...sampleLevel1Hierarchy(),
+      nodes: [
+        ...sampleLevel1Hierarchy().nodes,
+        {
+          id: 'urn:grafr:cluster:unmapped:src',
+          kind: 'unmapped_cluster',
+          label: 'Unmapped (src)',
+          drilldown_parent: 'urn:grafr:cluster:unmapped:src',
+          in_parent_scope: true,
+          member_module_count: 1,
+          member_entity_count: 1,
+          badges: ['inferred'],
+        },
+      ],
+    };
+
+    const l2WithModule: HierarchyResponse = {
+      level: 2,
+      lens: 'domain',
+      parent: 'urn:grafr:concept:orders',
+      include_heuristic: false,
+      include_utilities: false,
+      total_visible_items: 1,
+      truncated: false,
+      hidden_node_count: 0,
+      hidden_edge_count: 0,
+      filtered_utility_count: 0,
+      nodes: [
+        {
+          id: 'urn:grafr:entity:src/orders.rs',
+          kind: 'module',
+          entity_kind: 'Module',
+          label: 'src/orders.rs',
+          drilldown_parent: 'urn:grafr:entity:src/orders.rs',
+          in_parent_scope: true,
+          repo_path: 'src/orders.rs',
+          language: 'rust',
+          member_module_count: 1,
+          member_entity_count: 2,
+          badges: ['inferred'],
+        },
+      ],
+      edges: [],
+    };
+
+    const richNeighborhood: NeighborhoodResponse = {
+      iri: 'urn:grafr:entity:src/orders.rs',
+      resolved_target_kind: 'module',
+      hops: 1,
+      include_heuristic: false,
+      seed_entities: ['urn:grafr:entity:src/orders.rs#submit_order'],
+      entities: [
+        {
+          entity_iri: 'urn:grafr:entity:src/orders.rs#submit_order',
+          entity_kind: 'Endpoint',
+          repo_path: 'src/orders.rs',
+          qualified_name: 'submit_order',
+          language: 'rust',
+          visibility: 'pub',
+          signature: 'pub fn submit_order()',
+          interface_fingerprint: 'blake3:sub1',
+          architectural_roles: ['HttpHandler'],
+          contract_keys: [],
+          semantic_bindings: [],
+          badges: ['inferred'],
+        },
+      ],
+      external_symbols: [
+        {
+          symbol_iri: 'urn:grafr:ext:cargo:sqlx#query',
+          ecosystem: 'cargo',
+          package_name: 'sqlx',
+          qualified_name: 'query',
+        },
+      ],
+      relations: [
+        {
+          source_iri: 'urn:grafr:entity:src/orders.rs#submit_order',
+          target_iri: 'urn:grafr:ext:cargo:sqlx#query',
+          relation_kind: 'dependsOn',
+          resolution_confidence: 'resolved',
+        },
+      ],
+      contract_links: [],
+      inbound_callers: [
+        {
+          entity_iri: 'urn:grafr:entity:web/checkout.ts#sendOrder',
+          entity_kind: 'Callable',
+          repo_path: 'web/checkout.ts',
+          qualified_name: 'sendOrder',
+          signature: 'export function sendOrder()',
+          relation_kind: 'communicatesVia',
+          target_iri: 'urn:grafr:entity:src/orders.rs#submit_order',
+        },
+      ],
+      domain_concepts: [
+        {
+          concept_iri: 'urn:grafr:concept:orders',
+          pref_label: 'Order Management',
+          alt_labels: ['Orders'],
+          definition: 'Order lifecycle domain',
+          broader_iris: [],
+          curation_state: 'inferred',
+          bound_entity_count: 1,
+          bound_entities: ['urn:grafr:entity:src/orders.rs#submit_order'],
+        },
+      ],
+      active_change_operations: [],
+      shacl_violations: [],
+      badges_by_iri: {},
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+
+      if (url === '/api/v1/auth/session' && method === 'GET') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/ux-repo', port: 7878, pid: 9 }),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/v1/auth/session' && method === 'DELETE') {
+        deleteSessionCalled = true;
+        return new Response(JSON.stringify({ authenticated: false }), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        const parsed = new URL(url, 'http://127.0.0.1:7878');
+        if (parsed.searchParams.get('level') === '2') {
+          return new Response(JSON.stringify(l2WithModule), { status: 200 });
+        }
+        return new Response(JSON.stringify(l1WithCluster), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/neighborhood')) {
+        return new Response(JSON.stringify(richNeighborhood), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/plan') && method === 'GET') {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      if (url === '/api/v1/plan/mutate' && method === 'POST') {
+        return new Response(JSON.stringify({ error: 'Invalid relation endpoints' }), {
+          status: 400,
+        });
+      }
+      if (url === '/api/v1/semantic/curate' && method === 'POST') {
+        return new Response(JSON.stringify({ error: 'Curated protection error' }), {
+          status: 409,
+        });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      if (url === '/api/v1/sparql' && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            kind: 'select',
+            head: { vars: ['ent'] },
+            results: {
+              bindings: [
+                {
+                  ent: {
+                    type: 'uri',
+                    value: 'urn:grafr:entity:src/orders.rs#submit_order',
+                  },
+                },
+              ],
+            },
+            matched_iris: ['urn:grafr:entity:src/orders.rs#submit_order'],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const { container } = render(<StudioApp />);
+    await screen.findByTestId('c4-node-urn:grafr:concept:orders');
+
+    // 1. Cluster urn:grafr:cluster:* must NOT show Promote/Reject buttons in SemanticCurationDrawer or NeighborhoodInspector
+    await user.click(screen.getByRole('button', { name: /semantic & curation/i }));
+    const semDrawer = await screen.findByTestId('semantic-curation-drawer');
+    expect(
+      within(semDrawer).queryByRole('button', { name: /promote urn:grafr:cluster:unmapped:src/i }),
+    ).toBeNull();
+    expect(
+      within(semDrawer).getByRole('button', { name: /promote urn:grafr:concept:checkout/i }),
+    ).toBeInTheDocument();
+    await user.click(within(semDrawer).getByRole('button', { name: /close/i }));
+
+    const clusterNode = screen.getByTestId('c4-node-urn:grafr:cluster:unmapped:src');
+    await user.click(within(clusterNode).getByRole('button', { name: /inspect/i }));
+    const clusterInspector = await screen.findByTestId('neighborhood-inspector');
+    expect(within(clusterInspector).queryByRole('button', { name: /promote to curated/i })).toBeNull();
+    expect(within(clusterInspector).queryByRole('button', { name: /reject inferred/i })).toBeNull();
+
+    // 2. Failed edge mutation surfaces visible error banner instead of silent unhandled rejection
+    await waitFor(() => {
+      expect(container.querySelector('.react-flow__edge')).not.toBeNull();
+    });
+    await user.click(container.querySelector('.react-flow__edge') as HTMLElement);
+    const edgeInspector = await screen.findByTestId('neighborhood-inspector');
+    await user.click(within(edgeInspector).getByRole('button', { name: /mark as forbidrelation/i }));
+    expect(await screen.findByTestId('studio-error-banner')).toHaveTextContent(
+      /Invalid relation endpoints/i,
+    );
+
+    // 3. Drill to Level 2 module: Inspect renders all 4 new NeighborhoodInspector sections + failed curate error banner
+    const ordersNode = screen.getByTestId('c4-node-urn:grafr:concept:orders');
+    await user.click(within(ordersNode).getByRole('button', { name: /drill down/i }));
+    const moduleNode = await screen.findByTestId('c4-node-urn:grafr:entity:src/orders.rs');
+
+    await user.click(within(moduleNode).getByRole('button', { name: /inspect/i }));
+    const modInspector = await screen.findByTestId('neighborhood-inspector');
+    expect(await within(modInspector).findByTestId('inspector-inbound-callers')).toHaveTextContent(
+      /sendOrder/,
+    );
+    expect(within(modInspector).getByTestId('inspector-external-symbols')).toHaveTextContent(
+      /cargo:sqlx#query/,
+    );
+    expect(within(modInspector).getByTestId('inspector-relations')).toHaveTextContent(
+      /dependsOn, resolved/,
+    );
+    expect(within(modInspector).getByTestId('inspector-domain-concepts')).toHaveTextContent(
+      /Order Management/,
+    );
+
+    await user.click(within(modInspector).getByRole('button', { name: /reject inferred/i }));
+    expect(await screen.findByTestId('studio-error-banner')).toHaveTextContent(
+      /Curated protection error/i,
+    );
+
+    // 4. SPARQL Workbench query returning entity IRI highlights enclosing Level 2 Module node!
+    await user.click(screen.getByRole('button', { name: /sparql workbench/i }));
+    const sparqlDrawer = await screen.findByTestId('sparql-workbench-drawer');
+    await user.click(within(sparqlDrawer).getByRole('button', { name: /execute sparql/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('c4-node-urn:grafr:entity:src/orders.rs')).toHaveAttribute(
+        'data-sparql-highlighted',
+        'true',
+      );
+    });
+
+    // 5. Sign Out button calls DELETE /api/v1/auth/session and returns to unauthenticated state
+    await user.click(screen.getByRole('button', { name: /sign out/i }));
+    await screen.findByTestId('studio-unauthenticated');
+    expect(deleteSessionCalled).toBe(true);
+  });
 });

@@ -78,6 +78,15 @@ export function SemanticCurationDrawer({
   const seenIris = new Set<string>();
 
   for (const node of visibleNodes) {
+    if (
+      node.id.startsWith('urn:grafr:cluster:') ||
+      node.id.startsWith('urn:grafr:plan:') ||
+      node.id.startsWith('urn:grafr:ext:') ||
+      node.kind === 'planned_entity' ||
+      node.kind === 'planned_module'
+    ) {
+      continue;
+    }
     const isInferred =
       node.curation_state === 'inferred' || node.badges.includes('inferred');
     const isCurated =
