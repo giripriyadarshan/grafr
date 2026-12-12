@@ -19,7 +19,6 @@ use grafr_core::config::{ConfigError, GrafrConfig};
 use grafr_core::daemon::protocol::IndexSummary;
 use grafr_core::daemon::server::WorktreeIndexer;
 use grafr_core::iri::GraphKind;
-use grafr_core::rdf::validate_quad_no_blank_nodes;
 use grafr_core::store::{GrafrStore, StoreError};
 use oxrdf::{GraphNameRef, NamedNodeRef, Quad};
 use rayon::prelude::*;
@@ -190,7 +189,6 @@ impl PolyglotIndexer {
             .map_err(StoreError::from)?
             .is_some();
 
-        let mut incremental_actual_count: Option<usize> = None;
         {
             let mut prev_guard = self
                 .prev_actual_quads
@@ -204,7 +202,7 @@ impl PolyglotIndexer {
                 && !prev_quads.is_empty()
             {
                 if *prev_quads == quads {
-                    incremental_actual_count = Some(quads.len());
+                    store.apply_incremental_actual_diff(&[], &[], quads.len())?;
                     true
                 } else {
                     let prev_set: HashSet<&Quad> = prev_quads.iter().collect();
@@ -213,22 +211,11 @@ impl PolyglotIndexer {
                     let to_insert: Vec<&Quad> = next_set.difference(&prev_set).copied().collect();
                     let delta = to_remove.len() + to_insert.len();
                     if delta * 4 < prev_set.len() {
-                        for q in &to_insert {
-                            validate_quad_no_blank_nodes(q, GraphKind::Actual.iri())
-                                .map_err(StoreError::from)?;
-                        }
-                        let mut tx = store
-                            .raw_store()
-                            .start_transaction()
-                            .map_err(StoreError::from)?;
-                        for q in to_remove {
-                            tx.remove(q.as_ref());
-                        }
-                        for q in to_insert {
-                            tx.insert(q.as_ref());
-                        }
-                        tx.commit().map_err(StoreError::from)?;
-                        incremental_actual_count = Some(next_set.len());
+                        store.apply_incremental_actual_diff(
+                            &to_remove,
+                            &to_insert,
+                            next_set.len(),
+                        )?;
                         true
                     } else {
                         false
@@ -249,10 +236,7 @@ impl PolyglotIndexer {
             }
         }
 
-        let mut graphs = store.quad_counts()?;
-        if let Some(exact_actual) = incremental_actual_count {
-            graphs.actual = exact_actual;
-        }
+        let graphs = store.quad_counts()?;
 
         Ok((
             IndexSummary {
@@ -478,6 +462,10 @@ mod tests {
             .expect("small delta incremental reindex");
         let small_raw = actual_quad_strings(&store);
         assert_eq!(small.graphs.actual, small_raw.len());
+        assert_eq!(
+            store.quad_counts().expect("cached quad counts after small diff").actual,
+            small_raw.len()
+        );
         assert!(
             small_raw.iter().any(|q| q.contains("#added_small_delta>")),
             "expected incremental insert for added_small_delta"
@@ -501,6 +489,10 @@ mod tests {
             .expect("large delta bulk replace reindex");
         let large_raw = actual_quad_strings(&store);
         assert_eq!(large.graphs.actual, large_raw.len());
+        assert_eq!(
+            store.quad_counts().expect("cached quad counts after large diff").actual,
+            large_raw.len()
+        );
         assert!(large_raw.iter().any(|q| q.contains("#replaced_10>")));
         assert!(!large_raw.iter().any(|q| q.contains("#fn_b_10>")));
     }

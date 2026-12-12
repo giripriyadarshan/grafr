@@ -80,7 +80,6 @@ impl SemanticIndexer {
         let (mut summary, emitted_digests) = self
             .extractor
             .index_into_store_with_digests(worktree_root, store)?;
-        let extracted_actual_count = summary.graphs.actual;
         let current_entities = build_cached_digests_from_emitted(emitted_digests);
 
         let relocation = relocate_moved_semantic_bindings(store, &pre_cache, &current_entities)?;
@@ -88,7 +87,6 @@ impl SemanticIndexer {
         persist_post_index_digests(worktree_root, pre_cache, &current_entities)?;
 
         summary.graphs = store.quad_counts()?;
-        summary.graphs.actual = extracted_actual_count;
         summary.relocated_entities = relocation.relocated_entities;
         summary.rewritten_bindings = relocation.rewritten_bindings;
         summary.drifted_bindings = drift.drifted_bindings;
