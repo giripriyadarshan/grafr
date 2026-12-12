@@ -2,7 +2,10 @@ pub mod daemon;
 pub mod init;
 pub mod merge_driver;
 pub mod query;
+pub mod shapes;
 pub mod sparql;
+pub mod trust;
+pub mod verify;
 
 use clap::{Parser, Subcommand};
 
@@ -33,6 +36,15 @@ pub enum Commands {
 
     /// Built-in 3-way W3C RDF 1.1 semantic Git merge driver (`%O %A %B [%P]`)
     MergeDriver(merge_driver::MergeDriverArgs),
+
+    /// Run Governance Artifact integrity, SHACL Semantic Gate, and trusted Behavioral Gate checks
+    Verify(verify::VerifyArgs),
+
+    /// Manage per-repository human trust confirmation for Behavioral Gate command execution
+    Trust(trust::TrustArgs),
+
+    /// List SHACL Architectural Invariants or install built-in zero-blank-identifier shape templates
+    Shapes(shapes::ShapesArgs),
 }
 
 pub fn dispatch(cli: Cli) -> anyhow::Result<()> {
@@ -42,5 +54,8 @@ pub fn dispatch(cli: Cli) -> anyhow::Result<()> {
         Commands::Sparql(args) => sparql::run(args),
         Commands::Daemon(args) => daemon::run(args),
         Commands::MergeDriver(args) => merge_driver::run(args),
+        Commands::Verify(args) => verify::run(args),
+        Commands::Trust(args) => trust::run(args),
+        Commands::Shapes(args) => shapes::run(args),
     }
 }
