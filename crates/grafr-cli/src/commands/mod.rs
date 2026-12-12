@@ -1,7 +1,10 @@
 pub mod daemon;
 pub mod init;
 pub mod query;
+pub mod shapes;
 pub mod sparql;
+pub mod trust;
+pub mod verify;
 
 use clap::{Parser, Subcommand};
 
@@ -29,6 +32,15 @@ pub enum Commands {
 
     /// Inspect or stop the isolated per-worktree background daemon
     Daemon(daemon::DaemonArgs),
+
+    /// Run Governance Artifact integrity, SHACL Semantic Gate, and trusted Behavioral Gate checks
+    Verify(verify::VerifyArgs),
+
+    /// Manage per-repository human trust confirmation for Behavioral Gate command execution
+    Trust(trust::TrustArgs),
+
+    /// List SHACL Architectural Invariants or install built-in zero-blank-identifier shape templates
+    Shapes(shapes::ShapesArgs),
 }
 
 pub fn dispatch(cli: Cli) -> anyhow::Result<()> {
@@ -37,5 +49,8 @@ pub fn dispatch(cli: Cli) -> anyhow::Result<()> {
         Commands::Query(args) => query::run(args),
         Commands::Sparql(args) => sparql::run(args),
         Commands::Daemon(args) => daemon::run(args),
+        Commands::Verify(args) => verify::run(args),
+        Commands::Trust(args) => trust::run(args),
+        Commands::Shapes(args) => shapes::run(args),
     }
 }
