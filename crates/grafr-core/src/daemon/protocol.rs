@@ -35,6 +35,8 @@ pub enum IpcRequest {
     UpdateSparql {
         update: String,
     },
+    /// Upgrades an authenticated `.grafr/daemon.sock` connection into a raw MCP `stdio` JSON-RPC stream.
+    McpStdio,
     Shutdown,
 }
 
@@ -77,5 +79,6 @@ pub enum IpcPayload {
     WorktreeIndexed(IndexSummary),
     QueryOutput { output: String },
     UpdateApplied { graphs: GraphQuadCounts },
+    McpStdioReady,
     ShuttingDown,
 }

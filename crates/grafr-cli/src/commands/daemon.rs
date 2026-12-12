@@ -4,8 +4,9 @@ use std::sync::Arc;
 use anyhow::Context;
 use clap::{Args, Subcommand};
 use grafr_core::daemon::client::DaemonClient;
-use grafr_core::daemon::server::run_worktree_daemon_with_indexer;
+use grafr_core::daemon::server::{DaemonServerOptions, run_worktree_daemon_with_options};
 use grafr_core::scaffold::find_worktree_root;
+use grafr_mcp::{build_mcp_http_router, make_mcp_stdio_handler};
 use grafr_semantic::SemanticIndexer;
 
 #[derive(Debug, Args)]
@@ -86,8 +87,12 @@ pub fn run(args: DaemonArgs) -> anyhow::Result<()> {
                 .enable_all()
                 .build()
                 .context("initialize tokio runtime for worktree daemon")?;
-            let indexer = Arc::new(SemanticIndexer::new());
-            rt.block_on(run_worktree_daemon_with_indexer(&worktree, indexer))?;
+            let options = DaemonServerOptions {
+                indexer: Arc::new(SemanticIndexer::new()),
+                http_router_factory: Some(Arc::new(build_mcp_http_router)),
+                mcp_stdio_handler: Some(make_mcp_stdio_handler()),
+            };
+            rt.block_on(run_worktree_daemon_with_options(&worktree, options))?;
             Ok(())
         }
     }

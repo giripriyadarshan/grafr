@@ -248,6 +248,100 @@ impl DaemonClient {
         let child = cmd.spawn()?;
         Ok(Some(child))
     }
+
+    /// Connects to (or auto-spawns) the per-worktree background daemon over `.grafr/daemon.sock`,
+    /// upgrades the authenticated IPC socket into an MCP JSON-RPC byte stream, and bridges
+    /// process `stdin`/`stdout` without ever opening `.grafr/db/` RocksDB in the client process.
+    pub async fn proxy_mcp_stdio(&self, daemon_exe: &Path) -> Result<(), DaemonClientError> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader as TokioBufReader};
+
+        let _ = self.send_or_spawn(daemon_exe, IpcRequest::Status)?;
+
+        let meta_raw = fs::read_to_string(self.metadata_path())?;
+        let meta: DaemonMetadata = serde_json::from_str(&meta_raw)?;
+
+        let std_stream = connect_unix_socket(&self.worktree_root, &meta.socket)?;
+        std_stream.set_read_timeout(None)?;
+        std_stream.set_write_timeout(None)?;
+        std_stream.set_nonblocking(true)?;
+        let stream = tokio::net::UnixStream::from_std(std_stream)?;
+
+        let (read_half, mut write_half) = stream.into_split();
+        let envelope = IpcEnvelope {
+            token: meta.token,
+            request: IpcRequest::McpStdio,
+        };
+        let mut handshake = serde_json::to_vec(&envelope)?;
+        handshake.push(b'\n');
+        write_half.write_all(&handshake).await?;
+        write_half.flush().await?;
+
+        let mut buf_reader = TokioBufReader::new(read_half);
+        let mut line = String::new();
+        let n = buf_reader.read_line(&mut line).await?;
+        if n == 0 {
+            return Err(DaemonClientError::UnexpectedPayload);
+        }
+        match serde_json::from_str::<IpcResponse>(&line)? {
+            IpcResponse::Ok {
+                payload: IpcPayload::McpStdioReady,
+            } => {}
+            IpcResponse::Ok { .. } => return Err(DaemonClientError::UnexpectedPayload),
+            IpcResponse::Error { code, message } => {
+                return Err(DaemonClientError::Remote { code, message });
+            }
+        }
+
+        let stdin_to_daemon = async move {
+            let mut stdin = tokio::io::stdin();
+            let mut buf = [0u8; 16_384];
+            loop {
+                match stdin.read(&mut buf).await {
+                    Ok(0) => {
+                        let _ = write_half.shutdown().await;
+                        break;
+                    }
+                    Ok(count) => {
+                        if write_half.write_all(&buf[..count]).await.is_err() {
+                            break;
+                        }
+                        if write_half.flush().await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        let _ = write_half.shutdown().await;
+                        break;
+                    }
+                }
+            }
+        };
+
+        let daemon_to_stdout = async move {
+            let mut stdout = tokio::io::stdout();
+            let mut buf = [0u8; 16_384];
+            loop {
+                match buf_reader.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        if stdout.write_all(&buf[..count]).await.is_err() {
+                            break;
+                        }
+                        if stdout.flush().await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        };
+
+        tokio::select! {
+            () = stdin_to_daemon => {}
+            () = daemon_to_stdout => {}
+        }
+
+        Ok(())
+    }
 }
 
 fn connect_unix_socket(

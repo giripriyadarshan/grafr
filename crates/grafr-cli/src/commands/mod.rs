@@ -3,7 +3,9 @@ pub mod daemon;
 pub mod enrich;
 pub mod index;
 pub mod init;
+pub mod mcp;
 pub mod merge_driver;
+pub mod plan;
 pub mod query;
 pub mod shapes;
 pub mod sparql;
@@ -57,6 +59,12 @@ pub enum Commands {
 
     /// Promote Inferred proposals to Curated, reject noisy records, or merge duplicate Domain Concepts
     Curate(curate::CurateArgs),
+
+    /// Author, inspect, bind, or complete ephemeral Change Plans in `.grafr/desired.trig`
+    Plan(plan::PlanArgs),
+
+    /// Start an MCP `stdio` proxy session connected to the per-worktree background daemon
+    Mcp(mcp::McpArgs),
 }
 
 pub fn dispatch(cli: Cli) -> anyhow::Result<()> {
@@ -72,5 +80,7 @@ pub fn dispatch(cli: Cli) -> anyhow::Result<()> {
         Commands::Shapes(args) => shapes::run(args),
         Commands::Enrich(args) => enrich::run(args),
         Commands::Curate(args) => curate::run(args),
+        Commands::Plan(args) => plan::run(args),
+        Commands::Mcp(args) => mcp::run(args),
     }
 }

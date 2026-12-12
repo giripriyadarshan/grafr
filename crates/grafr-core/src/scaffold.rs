@@ -422,8 +422,15 @@ pub fn base_ontology_triples() -> Vec<Triple> {
     }
 
     let intent_prompt = gr_node("intentPrompt");
-    push_node(intent_prompt.clone(), &rdf_type, owl_data_prop);
-    push_node(intent_prompt, &rdfs_range, xsd_string);
+    push_node(intent_prompt.clone(), &rdf_type, owl_data_prop.clone());
+    push_node(intent_prompt, &rdfs_range, xsd_string.clone());
+
+    let entity_kind = gr_node("entityKind");
+    push_node(entity_kind.clone(), &rdf_type, owl_data_prop);
+    push_node(entity_kind, &rdfs_range, xsd_string);
+
+    let target_entity = gr_node("targetEntity");
+    push_node(target_entity, &rdf_type, owl_obj_prop.clone());
 
     let realized_by = gr_node("realizedBy");
     push_node(realized_by.clone(), &rdf_type, owl_obj_prop);

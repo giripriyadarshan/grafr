@@ -599,6 +599,7 @@ fn governance_artifact_integrity_blocks_tampering_allows_realized_by_bindings_an
     assert_eq!(override_uncommitted["governance"]["allow_governance_edits"], true);
 
     // Author an active Change Plan in `.grafr/desired.trig` and commit all Governance Artifacts on `main`.
+    repo.write_file("src/billing/refund.rs", "pub struct RefundService;\n");
     repo.run_grafr(&[
         "sparql",
         "update",
@@ -608,6 +609,7 @@ fn governance_artifact_integrity_blocks_tampering_allows_realized_by_bindings_an
         INSERT DATA {
             GRAPH <urn:grafr:graph:desired> {
                 <urn:grafr:plan:require-entity:refund> a gr:RequireEntity ;
+                    gr:targetEntity <urn:grafr:entity:src/billing/refund.rs#RefundService> ;
                     gr:intentPrompt "Implement RefundService::issue_refund" .
                 <urn:grafr:plan:forbid-relation:legacy> a gr:ForbidRelation ;
                     gr:intentPrompt "Remove direct legacy billing call" .
