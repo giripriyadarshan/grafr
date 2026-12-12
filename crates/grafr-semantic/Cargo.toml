@@ -1,0 +1,17 @@
+[package]
+name = "grafr-semantic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+blake3.workspace = true
+grafr-core.workspace = true
+grafr-extract.workspace = true
+keyring.workspace = true
+oxrdf.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

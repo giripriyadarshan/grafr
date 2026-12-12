@@ -1,0 +1,156 @@
+//! Interface Fingerprint Semantic Drift reconciliation across `graph:actual` and `graph:semantic`.
+
+use std::collections::BTreeMap;
+
+use grafr_core::iri::{GR_NAMESPACE, GraphKind, RDF_TYPE_IRI, gr_node};
+use grafr_core::rdf::cmp_quads;
+use grafr_core::store::{GrafrStore, StoreError};
+use oxrdf::{Literal, NamedNode, NamedOrBlankNode, Quad, Term};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DriftSummary {
+    pub bindings_checked: usize,
+    pub drifted_bindings: Vec<String>,
+    pub restored_bindings: Vec<String>,
+}
+
+/// Evaluates every `gr:SemanticBinding` in `urn:grafr:graph:semantic` against the current
+/// `gr:interfaceFingerprint` in `urn:grafr:graph:actual`.
+///
+/// - When `actual_fp != binding_fp`, sets `gr:driftState "drifted"`.
+/// - When `actual_fp == binding_fp` and binding was `"drifted"`, restores `gr:driftState "verified"`.
+/// - When `actual_fp == binding_fp` and binding is not `"drifted"`, performs zero mutations or disk writes.
+pub fn reconcile_semantic_drift(store: &GrafrStore) -> Result<DriftSummary, StoreError> {
+    let actual_quads = store.collect_graph_quads(GraphKind::Actual)?;
+    let semantic_quads = store.collect_graph_quads(GraphKind::Semantic)?;
+    if semantic_quads.is_empty() {
+        return Ok(DriftSummary::default());
+    }
+
+    let fp_pred = format!("{GR_NAMESPACE}interfaceFingerprint");
+    let subject_entity_pred = format!("{GR_NAMESPACE}subjectEntity");
+    let drift_state_pred = format!("{GR_NAMESPACE}driftState");
+    let sem_binding_cls = format!("{GR_NAMESPACE}SemanticBinding");
+
+    let mut actual_fingerprints: BTreeMap<String, String> = BTreeMap::new();
+    for q in &actual_quads {
+        if q.predicate.as_str() == fp_pred
+            && let (NamedOrBlankNode::NamedNode(subj), Term::Literal(lit)) = (&q.subject, &q.object)
+        {
+            actual_fingerprints.insert(subj.as_str().to_string(), lit.value().to_string());
+        }
+    }
+
+    #[derive(Default)]
+    struct BindingState {
+        is_binding: bool,
+        subject_entity: Option<String>,
+        fingerprint: Option<String>,
+        drift_state: Option<String>,
+    }
+
+    let mut bindings: BTreeMap<String, BindingState> = BTreeMap::new();
+    for q in &semantic_quads {
+        let NamedOrBlankNode::NamedNode(subj) = &q.subject else {
+            continue;
+        };
+        let pred = q.predicate.as_str();
+        if pred == RDF_TYPE_IRI {
+            if let Term::NamedNode(obj) = &q.object
+                && obj.as_str() == sem_binding_cls
+            {
+                bindings
+                    .entry(subj.as_str().to_string())
+                    .or_default()
+                    .is_binding = true;
+            }
+        } else if pred == subject_entity_pred {
+            if let Term::NamedNode(obj) = &q.object {
+                bindings
+                    .entry(subj.as_str().to_string())
+                    .or_default()
+                    .subject_entity = Some(obj.as_str().to_string());
+            }
+        } else if pred == fp_pred {
+            if let Term::Literal(lit) = &q.object {
+                bindings
+                    .entry(subj.as_str().to_string())
+                    .or_default()
+                    .fingerprint = Some(lit.value().to_string());
+            }
+        } else if pred == drift_state_pred
+            && let Term::Literal(lit) = &q.object
+        {
+            bindings
+                .entry(subj.as_str().to_string())
+                .or_default()
+                .drift_state = Some(lit.value().to_string());
+        }
+    }
+
+    let mut updates: BTreeMap<String, &'static str> = BTreeMap::new();
+    let mut summary = DriftSummary::default();
+
+    for (binding_iri, st) in &bindings {
+        if !st.is_binding {
+            continue;
+        }
+        let (Some(entity_iri), Some(bound_fp)) = (&st.subject_entity, &st.fingerprint) else {
+            continue;
+        };
+        let Some(actual_fp) = actual_fingerprints.get(entity_iri) else {
+            continue;
+        };
+
+        summary.bindings_checked += 1;
+        if actual_fp != bound_fp {
+            summary.drifted_bindings.push(binding_iri.clone());
+            if st.drift_state.as_deref() != Some("drifted") {
+                updates.insert(binding_iri.clone(), "drifted");
+            }
+        } else if st.drift_state.as_deref() == Some("drifted") {
+            summary.restored_bindings.push(binding_iri.clone());
+            updates.insert(binding_iri.clone(), "verified");
+        }
+    }
+
+    if updates.is_empty() {
+        return Ok(summary);
+    }
+
+    let semantic_graph = GraphKind::Semantic.named_node();
+    let p_drift = gr_node("driftState");
+    let mut updated_quads: Vec<Quad> = semantic_quads
+        .iter()
+        .filter(|q| {
+            if q.predicate.as_str() == drift_state_pred
+                && let NamedOrBlankNode::NamedNode(subj) = &q.subject
+            {
+                !updates.contains_key(subj.as_str())
+            } else {
+                true
+            }
+        })
+        .cloned()
+        .collect();
+
+    for (binding_iri, new_state) in updates {
+        let subj = NamedNode::new(binding_iri).expect("valid existing binding IRI");
+        updated_quads.push(Quad::new(
+            subj,
+            p_drift.clone(),
+            Literal::new_simple_literal(new_state),
+            semantic_graph.clone(),
+        ));
+    }
+    updated_quads.sort_by(cmp_quads);
+    updated_quads.dedup();
+
+    if updated_quads != semantic_quads {
+        store.replace_named_graph(GraphKind::Semantic, &updated_quads)?;
+        store.write_through_semantic(&updated_quads)?;
+    }
+
+    Ok(summary)
+}

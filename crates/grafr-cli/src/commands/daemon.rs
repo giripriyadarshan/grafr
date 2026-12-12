@@ -6,7 +6,7 @@ use clap::{Args, Subcommand};
 use grafr_core::daemon::client::DaemonClient;
 use grafr_core::daemon::server::run_worktree_daemon_with_indexer;
 use grafr_core::scaffold::find_worktree_root;
-use grafr_extract::PolyglotIndexer;
+use grafr_semantic::SemanticIndexer;
 
 #[derive(Debug, Args)]
 pub struct DaemonArgs {
@@ -86,7 +86,7 @@ pub fn run(args: DaemonArgs) -> anyhow::Result<()> {
                 .enable_all()
                 .build()
                 .context("initialize tokio runtime for worktree daemon")?;
-            let indexer = Arc::new(PolyglotIndexer::new());
+            let indexer = Arc::new(SemanticIndexer::new());
             rt.block_on(run_worktree_daemon_with_indexer(&worktree, indexer))?;
             Ok(())
         }

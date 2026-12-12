@@ -151,7 +151,7 @@ pub struct EnrichmentConfig {
     pub provider: String,
     #[serde(default = "default_enrichment_model")]
     pub model: String,
-    #[serde(default = "default_ollama_endpoint")]
+    #[serde(default)]
     pub endpoint: Option<String>,
     #[serde(flatten, default, skip_serializing)]
     extra_fields: BTreeMap<String, toml::Value>,
@@ -215,8 +215,21 @@ impl GrafrConfig {
                 || lower.contains("secret")
                 || lower.contains("token")
                 || lower.contains("password")
+                || lower.contains("credential")
+                || lower.contains("bearer")
+                || lower.contains("auth")
             {
                 return Err(ConfigError::EmbeddedSecretForbidden { key: key.clone() });
+            }
+        }
+        if let Some(ref endpoint) = self.enrichment.endpoint
+            && let Some((_, rest)) = endpoint.split_once("://")
+        {
+            let authority = rest.split('/').next().unwrap_or(rest);
+            if authority.contains('@') {
+                return Err(ConfigError::EmbeddedSecretForbidden {
+                    key: "enrichment.endpoint (embedded URL userinfo credentials)".to_string(),
+                });
             }
         }
         Ok(())

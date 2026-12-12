@@ -10,8 +10,10 @@ pub mod resolve;
 pub mod tier2;
 pub mod walk;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Mutex;
 
 use grafr_core::config::{ConfigError, GrafrConfig};
 use grafr_core::daemon::protocol::IndexSummary;
@@ -68,13 +70,18 @@ pub fn compute_interface_fingerprint(
     format!("blake3:{}", &hex[..32])
 }
 
-/// Production two-pass polyglot structural extractor and Tier-2 materializer.
-#[derive(Debug, Clone, Default)]
-pub struct PolyglotIndexer;
+/// Production two-pass polyglot structural extractor and Tier-2 materializer with
+/// content-addressed incremental Pass-1 AST caching across live watcher updates.
+#[derive(Debug, Default)]
+pub struct PolyglotIndexer {
+    file_cache: Mutex<BTreeMap<String, (blake3::Hash, ExtractedFile)>>,
+}
 
 impl PolyglotIndexer {
     pub fn new() -> Self {
-        Self
+        Self {
+            file_cache: Mutex::new(BTreeMap::new()),
+        }
     }
 
     pub fn index_into_store(
@@ -89,12 +96,42 @@ impl PolyglotIndexer {
             GrafrConfig::default()
         };
 
-        // Pass 1: Parallel (`rayon`) polyglot syntax, manifest, and SQL extraction.
+        // Pass 1: Parallel (`rayon`) incremental polyglot syntax, manifest, and SQL extraction.
+        // Unchanged files reuse their cached Pass-1 AST extraction by BLAKE3 content digest.
         let discovered = discover_worktree_files(worktree_root, &config);
-        let mut extracted_files: Vec<ExtractedFile> = discovered
+        let prev_cache = self
+            .file_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+
+        let parsed_entries: Vec<(String, blake3::Hash, ExtractedFile)> = discovered
             .par_iter()
-            .filter_map(extract_discovered_file)
+            .filter_map(|file| {
+                let bytes = fs::read(&file.abs_path).ok()?;
+                let content_hash = blake3::hash(&bytes);
+                if let Some((cached_hash, cached_extracted)) = prev_cache.get(&file.repo_rel_path)
+                    && *cached_hash == content_hash
+                {
+                    return Some((
+                        file.repo_rel_path.clone(),
+                        content_hash,
+                        cached_extracted.clone(),
+                    ));
+                }
+                let source = String::from_utf8(bytes).ok()?;
+                let extracted = extract_source_file(file, &source);
+                Some((file.repo_rel_path.clone(), content_hash, extracted))
+            })
             .collect();
+
+        let mut next_cache = BTreeMap::new();
+        let mut extracted_files = Vec::with_capacity(parsed_entries.len());
+        for (rel_path, hash, extracted) in parsed_entries {
+            next_cache.insert(rel_path, (hash, extracted.clone()));
+            extracted_files.push(extracted);
+        }
+        *self.file_cache.lock().unwrap_or_else(|p| p.into_inner()) = next_cache;
         extracted_files.sort_by(|a, b| a.repo_rel_path.cmp(&b.repo_rel_path));
 
         let files_indexed = extracted_files.len();
@@ -135,19 +172,16 @@ impl WorktreeIndexer for PolyglotIndexer {
     }
 }
 
-fn extract_discovered_file(file: &DiscoveredFile) -> Option<ExtractedFile> {
-    let bytes = fs::read(&file.abs_path).ok()?;
-    let source = String::from_utf8(bytes).ok()?;
-    let extracted = match file.kind {
-        FileKind::Rust => extract_rust(&file.repo_rel_path, &source),
+fn extract_source_file(file: &DiscoveredFile, source: &str) -> ExtractedFile {
+    match file.kind {
+        FileKind::Rust => extract_rust(&file.repo_rel_path, source),
         FileKind::TypeScript | FileKind::Tsx | FileKind::JavaScript => {
-            extract_ts_or_js(&file.repo_rel_path, file.kind, &source)
+            extract_ts_or_js(&file.repo_rel_path, file.kind, source)
         }
-        FileKind::Python => extract_python(&file.repo_rel_path, &source),
-        FileKind::Sql => extract_sql(&file.repo_rel_path, &source),
+        FileKind::Python => extract_python(&file.repo_rel_path, source),
+        FileKind::Sql => extract_sql(&file.repo_rel_path, source),
         FileKind::CargoToml | FileKind::PackageJson | FileKind::PyprojectToml => {
-            extract_manifest(&file.repo_rel_path, file.kind, &source)
+            extract_manifest(&file.repo_rel_path, file.kind, source)
         }
-    };
-    Some(extracted)
+    }
 }
