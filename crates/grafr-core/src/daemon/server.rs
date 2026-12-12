@@ -2,8 +2,9 @@
 //! `0600` `.grafr/daemon.json`, loopback `127.0.0.1:<port>` listener, and inactivity shutdown.
 
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -22,14 +23,16 @@ use notify::RecursiveMode;
 use notify_debouncer_mini::{DebouncedEvent, DebouncedEventBatch, Debouncer, new_debouncer};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, UnixListener, UnixStream};
+use tokio::net::TcpListener;
+#[cfg(unix)]
+use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 
 use crate::adapters::BoxFuture;
 use crate::config::{ConfigError, GrafrConfig};
 use crate::daemon::protocol::{
     CachedVerificationSummary, ControlPlaneEvent, DaemonMetadata, DaemonStatusReport, IndexSummary,
-    IpcEnvelope, IpcPayload, IpcRequest, IpcResponse,
+    IpcEnvelope, IpcPayload, IpcRequest, IpcResponse, default_ipc_endpoint,
 };
 use crate::store::{GrafrStore, StoreError};
 
@@ -43,22 +46,6 @@ pub trait WorktreeIndexer: Send + Sync {
         worktree_root: &Path,
         store: &GrafrStore,
     ) -> Result<IndexSummary, String>;
-}
-
-struct NoopWorktreeIndexer;
-
-impl WorktreeIndexer for NoopWorktreeIndexer {
-    fn index_worktree(
-        &self,
-        _worktree_root: &Path,
-        store: &GrafrStore,
-    ) -> Result<IndexSummary, String> {
-        let graphs = store.quad_counts().map_err(|err| err.to_string())?;
-        Ok(IndexSummary {
-            graphs,
-            ..IndexSummary::default()
-        })
-    }
 }
 
 #[derive(Debug, Error)]
@@ -175,16 +162,6 @@ pub struct DaemonServerOptions {
     pub mcp_stdio_handler: Option<McpStdioHandler>,
 }
 
-impl Default for DaemonServerOptions {
-    fn default() -> Self {
-        Self {
-            indexer: Arc::new(NoopWorktreeIndexer),
-            http_router_factory: None,
-            mcp_stdio_handler: None,
-        }
-    }
-}
-
 struct SharedDaemonState {
     worktree_root: PathBuf,
     socket_path: PathBuf,
@@ -277,22 +254,33 @@ impl DaemonHandle {
     }
 
     /// Acquires exclusive in-process access to the daemon's `GrafrStore`, optionally running
+    /// initial/branch-reload indexing first, using a caller-specified error type `E`.
+    pub fn with_store_typed<R, E>(
+        &self,
+        ensure_indexed: bool,
+        map_daemon_err: impl FnOnce(String) -> E,
+        f: impl FnOnce(&GrafrStore) -> Result<R, E>,
+    ) -> Result<R, E> {
+        self.state.activity.touch();
+        let store = self.state.store.lock().expect("lock GrafrStore");
+        if ensure_indexed {
+            ensure_initial_index(&self.state, &store).map_err(map_daemon_err)?;
+        } else if store.canonical_files_changed_on_disk() {
+            store
+                .reload_canonical_graphs()
+                .map_err(|err| map_daemon_err(err.to_string()))?;
+        }
+        f(&store)
+    }
+
+    /// Acquires exclusive in-process access to the daemon's `GrafrStore`, optionally running
     /// initial/branch-reload indexing first.
     pub fn with_store<R>(
         &self,
         ensure_indexed: bool,
         f: impl FnOnce(&GrafrStore) -> Result<R, String>,
     ) -> Result<R, String> {
-        self.state.activity.touch();
-        let store = self.state.store.lock().expect("lock GrafrStore");
-        if ensure_indexed {
-            ensure_initial_index(&self.state, &store)?;
-        } else if store.canonical_files_changed_on_disk() {
-            store
-                .reload_canonical_graphs()
-                .map_err(|err| err.to_string())?;
-        }
-        f(&store)
+        self.with_store_typed(ensure_indexed, |err| err, f)
     }
 }
 
@@ -339,30 +327,6 @@ fn emit_index_lifecycle_events(state: &SharedDaemonState, summary: &IndexSummary
     }
 }
 
-/// Runs the per-worktree daemon with a no-op structural indexer.
-pub async fn run_worktree_daemon(worktree_root: &Path) -> Result<(), DaemonServerError> {
-    run_worktree_daemon_with_options(worktree_root, DaemonServerOptions::default()).await
-}
-
-/// Runs the per-worktree daemon until explicit `Shutdown` or inactivity timeout elapses.
-///
-/// If another daemon process already holds `.grafr/daemon.lock` for `worktree_root`,
-/// exits cleanly (`Ok(())`) without touching RocksDB or socket files.
-pub async fn run_worktree_daemon_with_indexer(
-    worktree_root: &Path,
-    indexer: Arc<dyn WorktreeIndexer>,
-) -> Result<(), DaemonServerError> {
-    run_worktree_daemon_with_options(
-        worktree_root,
-        DaemonServerOptions {
-            indexer,
-            http_router_factory: None,
-            mcp_stdio_handler: None,
-        },
-    )
-    .await
-}
-
 /// Runs the per-worktree daemon with custom indexer, HTTP router (`/mcp`, `/api/v1`), and
 /// `stdio` MCP stream handler.
 pub async fn run_worktree_daemon_with_options(
@@ -381,13 +345,7 @@ pub async fn run_worktree_daemon_with_options(
 
     // 1. Acquire exclusive per-worktree OS advisory lock before opening RocksDB or sockets.
     let lock_path = grafr_dir.join("daemon.lock");
-    let lock_file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(&lock_path)?;
+    let lock_file = open_0600_lock_file(&lock_path)?;
     match lock_file.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
@@ -417,13 +375,10 @@ pub async fn run_worktree_daemon_with_options(
     };
     let bound_port = tcp_listener.local_addr()?.port();
 
-    // 5. Bind per-worktree local IPC socket (`.grafr/daemon.sock`) with `0600` permissions.
-    let socket_path = grafr_dir.join("daemon.sock");
-    if socket_path.exists() {
-        let _ = fs::remove_file(&socket_path);
-    }
-    let unix_listener = bind_unix_socket(&canonical_root, &socket_path)?;
-    fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))?;
+    // 5. Bind per-worktree local IPC endpoint (Unix socket `.grafr/daemon.sock` with `0600`
+    // permissions, or per-worktree Named Pipe on Windows).
+    let socket_path = default_ipc_endpoint(&canonical_root, &grafr_dir);
+    let mut ipc_listener = bind_ipc_listener(&canonical_root, &socket_path)?;
 
     // 6. Generate 256-bit cryptographic session token and atomically publish `0600` `.grafr/daemon.json`.
     let token = generate_cryptographic_token()?;
@@ -490,8 +445,8 @@ pub async fn run_worktree_daemon_with_options(
                 }
             }
 
-            accept_res = unix_listener.accept() => {
-                if let Ok((stream, _addr)) = accept_res {
+            accept_res = accept_ipc_connection(&mut ipc_listener) => {
+                if let Ok(stream) = accept_res {
                     let st = Arc::clone(&state);
                     let guard = st.activity.enter_session();
                     active_tasks.spawn(async move {
@@ -530,7 +485,7 @@ pub async fn run_worktree_daemon_with_options(
 
     // Drain in-flight responses, close HTTP & IPC listeners, close RocksDB completely,
     // then unlink socket/metadata and release lock.
-    drop(unix_listener);
+    drop(ipc_listener);
     let _ = http_stop_tx.send(());
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
         let _ = http_server_task.await;
@@ -539,17 +494,21 @@ pub async fn run_worktree_daemon_with_options(
     .await;
 
     drop(state);
+    #[cfg(unix)]
     let _ = fs::remove_file(&socket_path);
     let _ = fs::remove_file(&daemon_json_path);
     drop(lock_file);
     Ok(())
 }
 
-async fn handle_ipc_connection(
-    stream: UnixStream,
+async fn handle_ipc_connection<S>(
+    stream: S,
     state: Arc<SharedDaemonState>,
-) -> Result<(), std::io::Error> {
-    let (reader, mut writer) = stream.into_split();
+) -> Result<(), std::io::Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (reader, mut writer) = tokio::io::split(stream);
     let mut buf_reader = BufReader::new(reader);
     let mut line = String::new();
 
@@ -1201,43 +1160,116 @@ fn is_loopback_authority(authority: &str) -> bool {
     }
 }
 
-fn bind_unix_socket(worktree_root: &Path, socket_path: &Path) -> Result<UnixListener, std::io::Error> {
-    if socket_path.as_os_str().len() < 100 {
-        return UnixListener::bind(socket_path);
+#[cfg(unix)]
+type PlatformIpcListener = UnixListener;
+
+#[cfg(unix)]
+type PlatformIpcStream = UnixStream;
+
+#[cfg(windows)]
+struct PlatformIpcListener {
+    pipe_name: PathBuf,
+    current: tokio::net::windows::named_pipe::NamedPipeServer,
+}
+
+#[cfg(windows)]
+type PlatformIpcStream = tokio::net::windows::named_pipe::NamedPipeServer;
+
+#[cfg(unix)]
+fn bind_ipc_listener(
+    worktree_root: &Path,
+    socket_path: &Path,
+) -> Result<PlatformIpcListener, std::io::Error> {
+    if socket_path.exists() {
+        let _ = fs::remove_file(socket_path);
     }
-    // Fallback for deeply nested filesystem paths near OS `SUN_LEN` (~104-108 bytes).
-    let prev_dir = std::env::current_dir().ok();
-    std::env::set_current_dir(worktree_root)?;
-    let bind_res = UnixListener::bind(".grafr/daemon.sock");
-    if let Some(prev) = prev_dir {
-        let _ = std::env::set_current_dir(prev);
-    }
-    bind_res
+    let listener = if socket_path.as_os_str().len() < 100 {
+        UnixListener::bind(socket_path)?
+    } else {
+        // Fallback for deeply nested filesystem paths near OS `SUN_LEN` (~104-108 bytes).
+        let prev_dir = std::env::current_dir().ok();
+        std::env::set_current_dir(worktree_root)?;
+        let bind_res = UnixListener::bind(".grafr/daemon.sock");
+        if let Some(prev) = prev_dir {
+            let _ = std::env::set_current_dir(prev);
+        }
+        bind_res?
+    };
+    fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+#[cfg(windows)]
+fn bind_ipc_listener(
+    _worktree_root: &Path,
+    pipe_name: &Path,
+) -> Result<PlatformIpcListener, std::io::Error> {
+    let current = tokio::net::windows::named_pipe::ServerOptions::new()
+        .first_pipe_instance(true)
+        .create(pipe_name)?;
+    Ok(PlatformIpcListener {
+        pipe_name: pipe_name.to_path_buf(),
+        current,
+    })
+}
+
+#[cfg(unix)]
+async fn accept_ipc_connection(
+    listener: &mut PlatformIpcListener,
+) -> Result<PlatformIpcStream, std::io::Error> {
+    let (stream, _addr) = listener.accept().await?;
+    Ok(stream)
+}
+
+#[cfg(windows)]
+async fn accept_ipc_connection(
+    listener: &mut PlatformIpcListener,
+) -> Result<PlatformIpcStream, std::io::Error> {
+    listener.current.connect().await?;
+    let next = tokio::net::windows::named_pipe::ServerOptions::new().create(&listener.pipe_name)?;
+    Ok(std::mem::replace(&mut listener.current, next))
+}
+
+fn open_0600_lock_file(path: &Path) -> Result<File, std::io::Error> {
+    let mut opts = OpenOptions::new();
+    opts.create(true).read(true).write(true).truncate(false);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    opts.open(path)
 }
 
 fn write_0600_daemon_json(path: &Path, metadata: &DaemonMetadata) -> Result<(), DaemonServerError> {
     let tmp_path = path.with_extension("json.tmp");
     let _ = fs::remove_file(&tmp_path);
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&tmp_path)?;
-    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+    let mut opts = OpenOptions::new();
+    opts.create_new(true).write(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut file = opts.open(&tmp_path)?;
+    set_0600_permissions(&tmp_path)?;
     let mut encoded = serde_json::to_vec_pretty(metadata)?;
     encoded.push(b'\n');
     file.write_all(&encoded)?;
     file.sync_all()?;
     drop(file);
     fs::rename(&tmp_path, path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    set_0600_permissions(path)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_0600_permissions(path: &Path) -> Result<(), std::io::Error> {
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn set_0600_permissions(_path: &Path) -> Result<(), std::io::Error> {
     Ok(())
 }
 
 fn generate_cryptographic_token() -> Result<String, std::io::Error> {
     let mut raw = [0u8; 32];
-    let mut urandom = fs::File::open("/dev/urandom")?;
-    urandom.read_exact(&mut raw)?;
+    getrandom::fill(&mut raw).map_err(|err| std::io::Error::other(err.to_string()))?;
     let mut hex = String::with_capacity(64);
     for b in raw {
         hex.push_str(&format!("{b:02x}"));

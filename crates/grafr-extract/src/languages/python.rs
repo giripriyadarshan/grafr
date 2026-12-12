@@ -1,8 +1,11 @@
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::{Language, Node, Parser, Query};
 
 use crate::contracts::{
     extract_embedded_sql_contracts, first_quoted_literal, normalize_http_route_template,
     normalize_rpc_or_topic_key,
+};
+use crate::languages::queries::{
+    apply_custom_scm_queries, bundled_python_query, run_bundled_query,
 };
 use crate::languages::{
     blake3_digest, find_next_top_level_decl_offset, node_text, normalize_code_fragment,
@@ -12,7 +15,20 @@ use crate::model::{
     RawImport, RawReference, RoleSignal, Visibility,
 };
 
+struct PyEntityItem {
+    entity: ExtractedEntity,
+    span: (usize, usize),
+}
+
 pub fn extract_python(repo_rel_path: &str, source: &str) -> ExtractedFile {
+    extract_python_with_queries(repo_rel_path, source, &[])
+}
+
+pub fn extract_python_with_queries(
+    repo_rel_path: &str,
+    source: &str,
+    custom_queries: &[Query],
+) -> ExtractedFile {
     let lang: Language = tree_sitter_python::LANGUAGE.into();
     let mut parser = Parser::new();
     let _ = parser.set_language(&lang);
@@ -32,14 +48,23 @@ pub fn extract_python(repo_rel_path: &str, source: &str) -> ExtractedFile {
 
     let root = tree.root_node();
     let has_parse_error = root.has_error();
+    let _ = run_bundled_query(bundled_python_query(), root, source);
     let mut imports = Vec::new();
-    let mut entities = Vec::new();
-    collect_python_items(root, source, None, &mut imports, &mut entities);
+    let mut items = Vec::new();
+    collect_python_items(root, source, 0, None, &mut imports, &mut items);
     if has_parse_error {
-        resync_python_errored_siblings(root, source, &lang, &mut imports, &mut entities);
+        resync_python_errored_siblings(root, source, 0, &lang, &mut imports, &mut items);
     }
     let mut seen = std::collections::BTreeSet::new();
-    entities.retain(|e| seen.insert(e.qualified_name.clone()));
+    items.retain(|item| seen.insert(item.entity.qualified_name.clone()));
+
+    let mut spans = Vec::with_capacity(items.len());
+    let mut entities = Vec::with_capacity(items.len());
+    for item in items {
+        spans.push(item.span);
+        entities.push(item.entity);
+    }
+    apply_custom_scm_queries(custom_queries, root, source, &spans, &mut entities);
 
     ExtractedFile {
         repo_rel_path: repo_rel_path.to_string(),
@@ -56,9 +81,10 @@ pub fn extract_python(repo_rel_path: &str, source: &str) -> ExtractedFile {
 fn collect_python_items(
     parent: Node<'_>,
     source: &str,
+    base_offset: usize,
     class_scope: Option<&str>,
     imports: &mut Vec<RawImport>,
-    out: &mut Vec<ExtractedEntity>,
+    out: &mut Vec<PyEntityItem>,
 ) {
     let mut cursor = parent.walk();
     for child in parent.children(&mut cursor) {
@@ -71,25 +97,48 @@ fn collect_python_items(
             }
             "decorated_definition" => {
                 if let Some(def_node) = child.child_by_field_name("definition") {
-                    extract_python_definition(def_node, Some(child), source, class_scope, imports, out);
+                    extract_python_definition(
+                        def_node,
+                        Some(child),
+                        source,
+                        base_offset,
+                        class_scope,
+                        imports,
+                        out,
+                    );
                 }
             }
             "class_definition" | "function_definition" => {
                 let body_node = child.child_by_field_name("body");
                 if !(child.has_error() && body_node.is_none()) {
-                    extract_python_definition(child, None, source, class_scope, imports, out);
+                    extract_python_definition(
+                        child,
+                        None,
+                        source,
+                        base_offset,
+                        class_scope,
+                        imports,
+                        out,
+                    );
                 }
                 if child.kind() == "function_definition" && child.has_error() {
                     let mut sub_cursor = child.walk();
                     for sub in child.children(&mut sub_cursor) {
                         if sub.has_error() {
-                            collect_python_items(sub, source, class_scope, imports, out);
+                            collect_python_items(
+                                sub,
+                                source,
+                                base_offset,
+                                class_scope,
+                                imports,
+                                out,
+                            );
                         }
                     }
                 }
             }
             _ if child.has_error() => {
-                collect_python_items(child, source, class_scope, imports, out);
+                collect_python_items(child, source, base_offset, class_scope, imports, out);
             }
             _ => {}
         }
@@ -162,9 +211,10 @@ fn extract_python_definition(
     def_node: Node<'_>,
     decorated_outer: Option<Node<'_>>,
     source: &str,
+    base_offset: usize,
     class_scope: Option<&str>,
     imports: &mut Vec<RawImport>,
-    out: &mut Vec<ExtractedEntity>,
+    out: &mut Vec<PyEntityItem>,
 ) {
     let outer = decorated_outer.unwrap_or(def_node);
     match def_node.kind() {
@@ -205,22 +255,28 @@ fn extract_python_definition(
                 }
             }
 
-            out.push(ExtractedEntity {
-                qualified_name: qualified.clone(),
-                visibility: python_visibility(&class_name),
-                short_name: class_name,
-                enclosing_type: class_scope.map(ToOwned::to_owned),
-                kind: EntityKind::TypeDefinition,
-                signature: sig,
-                body_digest: blake3_digest(&body_norm),
-                references: class_refs,
-                local_var_types: Vec::new(),
-                role_signals: Vec::new(),
-                contracts: Vec::new(),
+            out.push(PyEntityItem {
+                entity: ExtractedEntity {
+                    qualified_name: qualified.clone(),
+                    visibility: python_visibility(&class_name),
+                    short_name: class_name,
+                    enclosing_type: class_scope.map(ToOwned::to_owned),
+                    kind: EntityKind::TypeDefinition,
+                    signature: sig,
+                    body_digest: blake3_digest(&body_norm),
+                    references: class_refs,
+                    local_var_types: Vec::new(),
+                    role_signals: Vec::new(),
+                    contracts: Vec::new(),
+                },
+                span: (
+                    base_offset + outer.start_byte(),
+                    base_offset + outer.end_byte(),
+                ),
             });
 
             if let Some(body) = body_node {
-                collect_python_items(body, source, Some(&qualified), imports, out);
+                collect_python_items(body, source, base_offset, Some(&qualified), imports, out);
             }
         }
         "function_definition" => {
@@ -334,22 +390,28 @@ fn extract_python_definition(
             contracts.sort();
             contracts.dedup();
 
-            out.push(ExtractedEntity {
-                qualified_name: qualified,
-                visibility: python_visibility(&fn_name),
-                short_name: fn_name,
-                enclosing_type: class_scope.map(ToOwned::to_owned),
-                kind: if is_endpoint {
-                    EntityKind::Endpoint
-                } else {
-                    EntityKind::Callable
+            out.push(PyEntityItem {
+                entity: ExtractedEntity {
+                    qualified_name: qualified,
+                    visibility: python_visibility(&fn_name),
+                    short_name: fn_name,
+                    enclosing_type: class_scope.map(ToOwned::to_owned),
+                    kind: if is_endpoint {
+                        EntityKind::Endpoint
+                    } else {
+                        EntityKind::Callable
+                    },
+                    signature: sig,
+                    body_digest: blake3_digest(&body_norm),
+                    references,
+                    local_var_types,
+                    role_signals,
+                    contracts,
                 },
-                signature: sig,
-                body_digest: blake3_digest(&body_norm),
-                references,
-                local_var_types,
-                role_signals,
-                contracts,
+                span: (
+                    base_offset + outer.start_byte(),
+                    base_offset + outer.end_byte(),
+                ),
             });
         }
         _ => {}
@@ -606,9 +668,10 @@ fn python_visibility(name: &str) -> Visibility {
 fn resync_python_errored_siblings(
     root: Node<'_>,
     source: &str,
+    base_offset: usize,
     lang: &Language,
     imports: &mut Vec<RawImport>,
-    entities: &mut Vec<ExtractedEntity>,
+    entities: &mut Vec<PyEntityItem>,
 ) {
     let mut cursor = root.walk();
     for child in root.children(&mut cursor) {
@@ -618,13 +681,21 @@ fn resync_python_errored_siblings(
         let slice = node_text(child, source);
         if let Some(rel_off) = find_next_top_level_decl_offset(slice, FileKind::Python) {
             let suffix = &slice[rel_off..];
+            let next_base = base_offset + child.start_byte() + rel_off;
             let mut parser = Parser::new();
             let _ = parser.set_language(lang);
             if let Some(sub_tree) = parser.parse(suffix, None) {
                 let sub_root = sub_tree.root_node();
-                collect_python_items(sub_root, suffix, None, imports, entities);
+                collect_python_items(sub_root, suffix, next_base, None, imports, entities);
                 if sub_root.has_error() {
-                    resync_python_errored_siblings(sub_root, suffix, lang, imports, entities);
+                    resync_python_errored_siblings(
+                        sub_root,
+                        suffix,
+                        next_base,
+                        lang,
+                        imports,
+                        entities,
+                    );
                 }
             }
         }

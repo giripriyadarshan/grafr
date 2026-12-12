@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator};
 
+use crate::languages::queries::{apply_custom_scm_queries, bundled_sql_query};
 use crate::languages::{blake3_digest, normalize_code_fragment};
 use crate::model::{
     ContractPolarity, ContractRecord, EntityKind, ExtractedEntity, ExtractedFile, FileKind,
@@ -9,28 +10,33 @@ use crate::model::{
 };
 
 pub fn extract_sql(repo_rel_path: &str, source: &str) -> ExtractedFile {
+    extract_sql_with_queries(repo_rel_path, source, &[])
+}
+
+pub fn extract_sql_with_queries(
+    repo_rel_path: &str,
+    source: &str,
+    custom_queries: &[Query],
+) -> ExtractedFile {
     let lang: Language = tree_sitter_sequel::LANGUAGE.into();
     let mut parser = Parser::new();
     let _ = parser.set_language(&lang);
 
     let mut ts_tables = BTreeSet::new();
-    let has_parse_error = match parser.parse(source, None) {
+    let parsed_tree = parser.parse(source, None);
+    let has_parse_error = match parsed_tree.as_ref() {
         Some(tree) => {
-            if let Ok(query) = Query::new(
-                &lang,
-                "[(create_table (object_reference name: (identifier) @tbl)) (create_view (object_reference name: (identifier) @tbl))]",
-            ) {
-                let capture_names = query.capture_names();
-                let mut cursor = QueryCursor::new();
-                let mut matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
-                while let Some(m) = matches.next() {
-                    for cap in m.captures() {
-                        if capture_names[cap.index as usize] == "tbl"
-                            && let Ok(txt) = cap.node.utf8_text(source.as_bytes())
-                            && let Some(clean) = clean_sql_table_identifier(txt)
-                        {
-                            ts_tables.insert(clean);
-                        }
+            let query = bundled_sql_query();
+            let capture_names = query.capture_names();
+            let mut cursor = QueryCursor::new();
+            let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
+            while let Some(m) = matches.next() {
+                for cap in m.captures() {
+                    if capture_names[cap.index as usize] == "tbl"
+                        && let Ok(txt) = cap.node.utf8_text(source.as_bytes())
+                        && let Some(clean) = clean_sql_table_identifier(txt)
+                    {
+                        ts_tables.insert(clean);
                     }
                 }
             }
@@ -61,6 +67,13 @@ pub fn extract_sql(repo_rel_path: &str, source: &str) -> ExtractedFile {
                 }],
             });
         }
+    }
+
+    if let Some(ref tree) = parsed_tree
+        && !custom_queries.is_empty()
+    {
+        let spans = vec![(0, source.len()); entities.len()];
+        apply_custom_scm_queries(custom_queries, tree.root_node(), source, &spans, &mut entities);
     }
 
     ExtractedFile {

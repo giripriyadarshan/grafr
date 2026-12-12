@@ -1,7 +1,7 @@
 //! Per-worktree `.grafr/daemon.json` metadata and local IPC wire protocol.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,22 @@ pub struct DaemonMetadata {
     pub port: u16,
     pub socket: PathBuf,
     pub token: String,
+}
+
+/// Returns the platform-appropriate local IPC endpoint for a worktree daemon:
+/// `.grafr/daemon.sock` on Unix, or a deterministic per-worktree Named Pipe on Windows.
+pub fn default_ipc_endpoint(worktree_root: &Path, grafr_dir: &Path) -> PathBuf {
+    #[cfg(unix)]
+    {
+        let _ = worktree_root;
+        grafr_dir.join("daemon.sock")
+    }
+    #[cfg(windows)]
+    {
+        let _ = grafr_dir;
+        let hash = blake3::hash(worktree_root.to_string_lossy().as_bytes()).to_hex();
+        PathBuf::from(format!(r"\\.\pipe\grafr-daemon-{}", &hash[..32]))
+    }
 }
 
 /// Authenticated IPC request envelope sent over `.grafr/daemon.sock` (newline-delimited JSON).

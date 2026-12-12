@@ -182,14 +182,26 @@ fn try_open_browser_nonblocking(url: &str) {
         return;
     }
 
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", "", url]);
+        c
     };
 
-    let _ = Command::new(opener)
-        .arg(url)
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let mut c = Command::new(opener);
+        c.arg(url);
+        c
+    };
+
+    let _ = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

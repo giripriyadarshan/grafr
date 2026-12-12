@@ -1,10 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use tree_sitter::{Language, Node, Parser};
+use grafr_core::iri::disambiguated_qualified_symbol;
+use tree_sitter::{Language, Node, Parser, Query};
 
 use crate::contracts::{
     extract_embedded_sql_contracts, first_quoted_literal, normalize_http_route_template,
     normalize_rpc_or_topic_key,
+};
+use crate::languages::queries::{
+    apply_custom_scm_queries, bundled_rust_query, run_bundled_query,
 };
 use crate::languages::{
     blake3_digest, find_next_top_level_decl_offset, node_text, normalize_code_fragment,
@@ -14,7 +18,28 @@ use crate::model::{
     RawImport, RawReference, RoleSignal, Visibility,
 };
 
+#[derive(Default)]
+struct RustCollectAcc {
+    route_handlers: BTreeMap<String, Vec<String>>,
+    imports: Vec<RawImport>,
+    items: Vec<RustEntityItem>,
+}
+
+struct RustEntityItem {
+    entity: ExtractedEntity,
+    span: (usize, usize),
+    impl_trait: Option<String>,
+}
+
 pub fn extract_rust(repo_rel_path: &str, source: &str) -> ExtractedFile {
+    extract_rust_with_queries(repo_rel_path, source, &[])
+}
+
+pub fn extract_rust_with_queries(
+    repo_rel_path: &str,
+    source: &str,
+    custom_queries: &[Query],
+) -> ExtractedFile {
     let lang: Language = tree_sitter_rust::LANGUAGE.into();
     let mut parser = Parser::new();
     let _ = parser.set_language(&lang);
@@ -34,31 +59,20 @@ pub fn extract_rust(repo_rel_path: &str, source: &str) -> ExtractedFile {
 
     let root = tree.root_node();
     let has_parse_error = root.has_error();
-    let mut imports = Vec::new();
-    let mut entities = Vec::new();
+    let _ = run_bundled_query(bundled_rust_query(), root, source);
+    let mut acc = RustCollectAcc::default();
     let mut pending_attrs: Vec<String> = Vec::new();
-    let mut route_handlers: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    collect_rust_items(
-        root,
-        source,
-        "",
-        &mut pending_attrs,
-        &mut route_handlers,
-        &mut imports,
-        &mut entities,
-    );
+    collect_rust_items(root, source, 0, "", &mut pending_attrs, &mut acc);
     if has_parse_error {
-        resync_rust_errored_siblings(
-            root,
-            source,
-            &lang,
-            &mut route_handlers,
-            &mut imports,
-            &mut entities,
-        );
+        resync_rust_errored_siblings(root, source, 0, &lang, &mut acc);
     }
-    let mut seen = BTreeSet::new();
-    entities.retain(|e| seen.insert(e.qualified_name.clone()));
+
+    let RustCollectAcc {
+        route_handlers,
+        imports,
+        items,
+    } = acc;
+    let (mut entities, spans) = finalize_rust_entities(items);
 
     for ent in &mut entities {
         if matches!(ent.kind, EntityKind::Callable | EntityKind::Endpoint) {
@@ -86,6 +100,7 @@ pub fn extract_rust(repo_rel_path: &str, source: &str) -> ExtractedFile {
             }
         }
     }
+    apply_custom_scm_queries(custom_queries, root, source, &spans, &mut entities);
 
     ExtractedFile {
         repo_rel_path: repo_rel_path.to_string(),
@@ -102,11 +117,10 @@ pub fn extract_rust(repo_rel_path: &str, source: &str) -> ExtractedFile {
 fn collect_rust_items(
     parent: Node<'_>,
     source: &str,
+    base_offset: usize,
     scope_prefix: &str,
     pending_attrs: &mut Vec<String>,
-    route_handlers: &mut BTreeMap<String, Vec<String>>,
-    imports: &mut Vec<RawImport>,
-    out: &mut Vec<ExtractedEntity>,
+    acc: &mut RustCollectAcc,
 ) {
     let mut cursor = parent.walk();
     for child in parent.children(&mut cursor) {
@@ -118,7 +132,7 @@ fn collect_rust_items(
             "use_declaration" => {
                 pending_attrs.clear();
                 if let Some(arg) = child.child_by_field_name("argument") {
-                    parse_rust_use_tree(node_text(arg, source), "", imports);
+                    parse_rust_use_tree(node_text(arg, source), "", &mut acc.imports);
                 }
             }
             "struct_item" | "enum_item" | "trait_item" | "type_item" => {
@@ -141,18 +155,25 @@ fn collect_rust_items(
                     let mut refs = Vec::new();
                     collect_rust_type_refs(child, source, &generics, &short_name, &mut refs);
 
-                    out.push(ExtractedEntity {
-                        qualified_name: qualified_name.clone(),
-                        short_name,
-                        enclosing_type: None,
-                        kind: EntityKind::TypeDefinition,
-                        visibility,
-                        signature: full_norm,
-                        body_digest: blake3_digest(&body_norm),
-                        references: refs,
-                        local_var_types: Vec::new(),
-                        role_signals: Vec::new(),
-                        contracts: Vec::new(),
+                    acc.items.push(RustEntityItem {
+                        entity: ExtractedEntity {
+                            qualified_name: qualified_name.clone(),
+                            short_name,
+                            enclosing_type: None,
+                            kind: EntityKind::TypeDefinition,
+                            visibility,
+                            signature: full_norm,
+                            body_digest: blake3_digest(&body_norm),
+                            references: refs,
+                            local_var_types: Vec::new(),
+                            role_signals: Vec::new(),
+                            contracts: Vec::new(),
+                        },
+                        span: (
+                            base_offset + child.start_byte(),
+                            base_offset + child.end_byte(),
+                        ),
+                        impl_trait: None,
                     });
 
                     if child.kind() == "trait_item"
@@ -161,10 +182,11 @@ fn collect_rust_items(
                         collect_rust_trait_methods(
                             body,
                             source,
+                            base_offset,
                             &qualified_name,
                             visibility,
-                            route_handlers,
-                            out,
+                            &mut acc.route_handlers,
+                            &mut acc.items,
                         );
                     }
                 }
@@ -180,10 +202,17 @@ fn collect_rust_items(
                         None,
                         None,
                         &attrs,
-                        route_handlers,
+                        &mut acc.route_handlers,
                     )
                 {
-                    out.push(entity);
+                    acc.items.push(RustEntityItem {
+                        entity,
+                        span: (
+                            base_offset + child.start_byte(),
+                            base_offset + child.end_byte(),
+                        ),
+                        impl_trait: None,
+                    });
                 }
                 if child.has_error() {
                     let mut sub_cursor = child.walk();
@@ -193,11 +222,10 @@ fn collect_rust_items(
                             collect_rust_items(
                                 sub,
                                 source,
+                                base_offset,
                                 scope_prefix,
                                 &mut sub_attrs,
-                                route_handlers,
-                                imports,
-                                out,
+                                acc,
                             );
                         }
                     }
@@ -205,6 +233,9 @@ fn collect_rust_items(
             }
             "impl_item" => {
                 pending_attrs.clear();
+                let impl_trait = child
+                    .child_by_field_name("trait")
+                    .map(|t| normalize_code_fragment(node_text(t, source), FileKind::Rust));
                 if let Some(type_node) = child.child_by_field_name("type") {
                     let impl_type = clean_rust_type_name(node_text(type_node, source));
                     let impl_generics = collect_generic_type_params(child, source);
@@ -228,12 +259,19 @@ fn collect_rust_items(
                                     Some(&impl_type),
                                     None,
                                     &attrs,
-                                    route_handlers,
+                                    &mut acc.route_handlers,
                                 ) {
                                     entity
                                         .local_var_types
                                         .retain(|(_, ty)| !impl_generics.contains(ty));
-                                    out.push(entity);
+                                    acc.items.push(RustEntityItem {
+                                        entity,
+                                        span: (
+                                            base_offset + member.start_byte(),
+                                            base_offset + member.end_byte(),
+                                        ),
+                                        impl_trait: impl_trait.clone(),
+                                    });
                                 }
                             } else {
                                 member_attrs.clear();
@@ -253,14 +291,13 @@ fn collect_rust_items(
                             collect_rust_items(
                                 body,
                                 source,
+                                base_offset,
                                 &next_scope,
                                 &mut mod_attrs,
-                                route_handlers,
-                                imports,
-                                out,
+                                acc,
                             );
                         } else if scope_prefix.is_empty() {
-                            imports.push(RawImport {
+                            acc.imports.push(RawImport {
                                 module_spec: format!("self::{mod_name}"),
                                 relative_level: 0,
                                 imported_symbol: None,
@@ -273,15 +310,7 @@ fn collect_rust_items(
             _ if child.has_error() => {
                 pending_attrs.clear();
                 let mut err_attrs = Vec::new();
-                collect_rust_items(
-                    child,
-                    source,
-                    scope_prefix,
-                    &mut err_attrs,
-                    route_handlers,
-                    imports,
-                    out,
-                );
+                collect_rust_items(child, source, base_offset, scope_prefix, &mut err_attrs, acc);
             }
             _ => {
                 if !child.kind().contains("comment") {
@@ -393,10 +422,11 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
 fn collect_rust_trait_methods(
     body: Node<'_>,
     source: &str,
+    base_offset: usize,
     trait_qualified: &str,
     trait_vis: Visibility,
     route_handlers: &mut BTreeMap<String, Vec<String>>,
-    out: &mut Vec<ExtractedEntity>,
+    out: &mut Vec<RustEntityItem>,
 ) {
     let mut cursor = body.walk();
     for member in body.children(&mut cursor) {
@@ -411,7 +441,14 @@ fn collect_rust_trait_methods(
                     &[],
                     route_handlers,
                 ) {
-                    out.push(entity);
+                    out.push(RustEntityItem {
+                        entity,
+                        span: (
+                            base_offset + member.start_byte(),
+                            base_offset + member.end_byte(),
+                        ),
+                        impl_trait: None,
+                    });
                 }
             }
             "function_signature_item" => {
@@ -422,18 +459,25 @@ fn collect_rust_trait_methods(
                             node_text(member, source).trim_end_matches(';'),
                             FileKind::Rust,
                         );
-                        out.push(ExtractedEntity {
-                            qualified_name: qualify(trait_qualified, &short_name),
-                            short_name,
-                            enclosing_type: Some(trait_qualified.to_string()),
-                            kind: EntityKind::Callable,
-                            visibility: trait_vis,
-                            body_digest: blake3_digest(&sig),
-                            signature: sig,
-                            references: Vec::new(),
-                            local_var_types: Vec::new(),
-                            role_signals: Vec::new(),
-                            contracts: Vec::new(),
+                        out.push(RustEntityItem {
+                            entity: ExtractedEntity {
+                                qualified_name: qualify(trait_qualified, &short_name),
+                                short_name,
+                                enclosing_type: Some(trait_qualified.to_string()),
+                                kind: EntityKind::Callable,
+                                visibility: trait_vis,
+                                body_digest: blake3_digest(&sig),
+                                signature: sig,
+                                references: Vec::new(),
+                                local_var_types: Vec::new(),
+                                role_signals: Vec::new(),
+                                contracts: Vec::new(),
+                            },
+                            span: (
+                                base_offset + member.start_byte(),
+                                base_offset + member.end_byte(),
+                            ),
+                            impl_trait: None,
                         });
                     }
                 }
@@ -957,13 +1001,147 @@ fn qualify(prefix: &str, name: &str) -> String {
     }
 }
 
+fn finalize_rust_entities(items: Vec<RustEntityItem>) -> (Vec<ExtractedEntity>, Vec<(usize, usize)>) {
+    let mut exact_seen = BTreeSet::new();
+    let mut deduped = Vec::with_capacity(items.len());
+    for item in items {
+        let key = (
+            item.entity.qualified_name.clone(),
+            item.entity.signature.clone(),
+            item.entity.body_digest.clone(),
+        );
+        if exact_seen.insert(key) {
+            deduped.push(item);
+        }
+    }
+
+    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (idx, item) in deduped.iter().enumerate() {
+        groups
+            .entry(item.entity.qualified_name.clone())
+            .or_default()
+            .push(idx);
+    }
+
+    for (base_qname, indices) in groups {
+        if indices.len() <= 1 {
+            continue;
+        }
+        let param_keys: Vec<String> = indices
+            .iter()
+            .map(|&idx| extract_rust_sig_param_disambiguator(&deduped[idx].entity.signature))
+            .collect();
+        let params_unique = {
+            let set: BTreeSet<&str> = param_keys.iter().map(String::as_str).collect();
+            set.len() == param_keys.len()
+        };
+
+        let mut used_names = BTreeSet::new();
+        for (pos, &idx) in indices.iter().enumerate() {
+            let disambig = if params_unique {
+                param_keys[pos].clone()
+            } else if let Some(ref trait_name) = deduped[idx].impl_trait {
+                let p = &param_keys[pos];
+                if p.is_empty() || p == "void" {
+                    trait_name.replace(' ', "")
+                } else {
+                    format!("{}:{p}", trait_name.replace(' ', ""))
+                }
+            } else {
+                param_keys[pos].clone()
+            };
+
+            let mut candidate = disambiguated_qualified_symbol(&base_qname, Some(&disambig));
+            if !used_names.insert(candidate.clone()) {
+                candidate = disambiguated_qualified_symbol(
+                    &base_qname,
+                    Some(&format!("{disambig}#{pos}")),
+                );
+                used_names.insert(candidate.clone());
+            }
+            deduped[idx].entity.qualified_name = candidate;
+        }
+    }
+
+    let mut entities = Vec::with_capacity(deduped.len());
+    let mut spans = Vec::with_capacity(deduped.len());
+    for item in deduped {
+        spans.push(item.span);
+        entities.push(item.entity);
+    }
+    (entities, spans)
+}
+
+fn extract_rust_sig_param_disambiguator(signature: &str) -> String {
+    let Some(open) = signature.find('(') else {
+        return String::new();
+    };
+    let rest = &signature[open + 1..];
+    let mut depth = 1usize;
+    let mut close_rel = None;
+    for (idx, ch) in rest.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close_rel = Some(idx);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(close) = close_rel else {
+        return String::new();
+    };
+    let inner = rest[..close].trim();
+    if inner.is_empty() {
+        return "void".to_string();
+    }
+
+    let mut params = Vec::new();
+    let mut start = 0usize;
+    let mut p_depth = 0usize;
+    for (idx, ch) in inner.char_indices() {
+        match ch {
+            '(' | '<' | '[' | '{' => p_depth += 1,
+            ')' | '>' | ']' | '}' => p_depth = p_depth.saturating_sub(1),
+            ',' if p_depth == 0 => {
+                params.push(inner[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < inner.len() {
+        params.push(inner[start..].trim());
+    }
+
+    let types: Vec<String> = params
+        .into_iter()
+        .filter(|p| {
+            !p.is_empty() && !matches!(*p, "self" | "&self" | "&mut self" | "mut self")
+        })
+        .map(|p| {
+            let ty = p.split_once(':').map(|(_, t)| t).unwrap_or(p).trim();
+            ty.chars().filter(|c| !c.is_whitespace()).collect()
+        })
+        .collect();
+
+    if types.is_empty() {
+        "void".to_string()
+    } else {
+        types.join(",")
+    }
+}
+
 fn resync_rust_errored_siblings(
     root: Node<'_>,
     source: &str,
+    base_offset: usize,
     lang: &Language,
-    route_handlers: &mut BTreeMap<String, Vec<String>>,
-    imports: &mut Vec<RawImport>,
-    entities: &mut Vec<ExtractedEntity>,
+    acc: &mut RustCollectAcc,
 ) {
     let mut cursor = root.walk();
     for child in root.children(&mut cursor) {
@@ -973,29 +1151,15 @@ fn resync_rust_errored_siblings(
         let slice = node_text(child, source);
         if let Some(rel_off) = find_next_top_level_decl_offset(slice, FileKind::Rust) {
             let suffix = &slice[rel_off..];
+            let next_base = base_offset + child.start_byte() + rel_off;
             let mut parser = Parser::new();
             let _ = parser.set_language(lang);
             if let Some(sub_tree) = parser.parse(suffix, None) {
                 let sub_root = sub_tree.root_node();
                 let mut attrs = Vec::new();
-                collect_rust_items(
-                    sub_root,
-                    suffix,
-                    "",
-                    &mut attrs,
-                    route_handlers,
-                    imports,
-                    entities,
-                );
+                collect_rust_items(sub_root, suffix, next_base, "", &mut attrs, acc);
                 if sub_root.has_error() {
-                    resync_rust_errored_siblings(
-                        sub_root,
-                        suffix,
-                        lang,
-                        route_handlers,
-                        imports,
-                        entities,
-                    );
+                    resync_rust_errored_siblings(sub_root, suffix, next_base, lang, acc);
                 }
             }
         }

@@ -229,7 +229,7 @@ pub async fn run_enrichment(
 /// Reusable entry point for external MCP agents (Ticket 06 `propose_semantic_annotations`)
 /// and HTTP REST clients (Ticket 07) to register `"inferred"` SKOS `DomainConcept`s and
 /// `SemanticBinding`s with caller provenance while strictly protecting `"curated"` records.
-pub fn propose_inferred_annotations(
+pub fn propose_inferred_semantic_bindings(
     worktree_root: &Path,
     backend: &SemanticBackend<'_>,
     proposed_concepts: &[DomainConceptProposal],

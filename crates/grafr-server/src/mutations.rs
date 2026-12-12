@@ -5,7 +5,6 @@
 //! - `GET /api/v1/shapes` & `POST /api/v1/shapes/template`
 //! - `POST /api/v1/verify/run`
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::{
@@ -14,7 +13,6 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use grafr_core::daemon::protocol::CachedVerificationSummary;
 use grafr_mcp::context::{ReconciliationPlanReport, get_reconciliation_plan_in_store};
 use grafr_semantic::SemanticError;
 use grafr_semantic::backend::SemanticBackend;
@@ -26,7 +24,9 @@ use grafr_verify::plan::{
     ForbidRelationSpec, IntentSpecInput, PlanBackend, PlanMutation, PlanMutationOutcome,
     RequireEntitySpec, RequireRelationSpec, apply_plan_mutation,
 };
-use grafr_verify::report::{VerificationOptions, VerificationReport, VerifyError};
+use grafr_verify::report::{
+    VerificationOptions, VerificationReport, VerifyError, cache_and_broadcast_verification,
+};
 use grafr_verify::shacl_gate::{execute_prepared_semantic_gate, prepare_semantic_gate_inputs};
 use grafr_verify::shapes::{
     ForbiddenDependencyTarget, ShapeTemplate, install_shape_template, list_worktree_shapes,
@@ -215,28 +215,27 @@ pub async fn mutate_plan(
     let res = tokio::task::spawn_blocking(move || {
         let root = handle.worktree_root().to_path_buf();
         let indexer = Arc::clone(handle.indexer());
-        let (outcome, plan) = handle
-            .with_store(false, |store| {
+        let (outcome, plan) = handle.with_store_typed(
+            false,
+            |e| (StatusCode::INTERNAL_SERVER_ERROR, e),
+            |store| {
                 let backend = PlanBackend::Store {
                     store,
                     indexer: indexer.as_ref(),
                 };
                 let outcome = apply_plan_mutation(&root, &backend, mutation)
-                    .map_err(|e| format!("__verify_err__:{e}"))?;
+                    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
                 store
                     .reload_canonical_graphs()
-                    .map_err(|e| e.to_string())?;
-                indexer.index_worktree(&root, store)?;
-                let plan = get_reconciliation_plan_in_store(&root, store, false)?;
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                indexer
+                    .index_worktree(&root, store)
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                let plan = get_reconciliation_plan_in_store(&root, store, false)
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
                 Ok((outcome, plan))
-            })
-            .map_err(|e| {
-                if let Some(rest) = e.strip_prefix("__verify_err__:") {
-                    (StatusCode::BAD_REQUEST, rest.to_string())
-                } else {
-                    (StatusCode::INTERNAL_SERVER_ERROR, e)
-                }
-            })?;
+            },
+        )?;
 
         handle.broadcast_event(
             "plan_updated",
@@ -604,7 +603,7 @@ pub async fn run_verify(
             }
         };
 
-        cache_and_broadcast_verification_report(&handle, &report);
+        cache_and_broadcast_verification(&handle, &report);
         Ok::<VerificationReport, VerifyError>(report)
     })
     .await;
@@ -614,58 +613,6 @@ pub async fn run_verify(
         Ok(Err(err)) => verify_error_to_response(err),
         Err(join_err) => internal_error(&join_err.to_string()),
     }
-}
-
-fn cache_and_broadcast_verification_report(
-    handle: &grafr_core::daemon::server::DaemonHandle,
-    report: &VerificationReport,
-) {
-    let mut failed_focus_nodes = BTreeSet::new();
-    for v in &report.semantic_gate.violations {
-        failed_focus_nodes.insert(v.focus_node.clone());
-    }
-    for op in &report.semantic_gate.unsatisfied_plan_operations {
-        failed_focus_nodes.insert(op.operation_iri.clone());
-        for ep in [
-            op.target_entity.as_deref(),
-            op.realized_by.as_deref(),
-            op.resolved_entity_iri.as_deref(),
-            op.relation_source.as_deref(),
-            op.resolved_source_iri.as_deref(),
-            op.relation_target.as_deref(),
-            op.resolved_target_iri.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            failed_focus_nodes.insert(ep.to_string());
-        }
-        for vr in &op.violating_relations {
-            failed_focus_nodes.insert(vr.source_iri.clone());
-            failed_focus_nodes.insert(vr.target_iri.clone());
-        }
-    }
-
-    handle.set_cached_verification(CachedVerificationSummary {
-        ran: true,
-        passed: report.passed,
-        governance_passed: report.governance.passed,
-        semantic_passed: report.semantic_gate.passed,
-        behavioral_passed: report.behavioral_gate.passed,
-        failed_focus_nodes,
-    });
-
-    handle.broadcast_event(
-        "verification_completed",
-        serde_json::json!({
-            "passed": report.passed,
-            "governance_passed": report.governance.passed,
-            "semantic_passed": report.semantic_gate.passed,
-            "behavioral_passed": report.behavioral_gate.passed,
-            "shacl_violation_count": report.semantic_gate.violations.len(),
-            "unsatisfied_plan_count": report.semantic_gate.unsatisfied_plan_operations.len(),
-        }),
-    );
 }
 
 fn verify_error_to_response(err: VerifyError) -> Response {

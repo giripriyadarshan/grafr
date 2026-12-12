@@ -112,6 +112,9 @@ pub enum RoleSignal {
     MessagingConsumeCall,
     ConsumerDecorator,
     EmbeddedSqlQuery,
+    CustomRepository,
+    CustomEventPublisher,
+    CustomEventConsumer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

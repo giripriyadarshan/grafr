@@ -1468,7 +1468,7 @@ fn curate_promotes_inferred_and_drifted_records_rejects_noisy_suggestions_protec
     use grafr_core::adapters::{DomainConceptProposal, SemanticBindingProposal};
     use grafr_core::daemon::client::DaemonClient;
     use grafr_semantic::backend::{SemanticBackend, provenance_agent_iri};
-    use grafr_semantic::enrich::propose_inferred_annotations;
+    use grafr_semantic::enrich::propose_inferred_semantic_bindings;
 
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
@@ -1514,14 +1514,14 @@ pub fn post_payment(amount_cents: i64) -> bool {
     let noise_iri = "urn:grafr:entity:src/util/noise.rs#format_log";
 
     // Seed three `inferred` DomainConcepts (`payments`, duplicate `payment-processing`, and `noisy-logging`)
-    // plus `inferred` SemanticBindings via the public `propose_inferred_annotations` seam.
+    // plus `inferred` SemanticBindings via the public `propose_inferred_semantic_bindings` seam.
     let client = DaemonClient::for_worktree(repo.path());
     let backend = SemanticBackend::Daemon {
         client: &client,
         daemon_exe: ws.grafr_bin(),
     };
     let agent = provenance_agent_iri("ollama", "qwen2.5-coder:7b");
-    propose_inferred_annotations(
+    propose_inferred_semantic_bindings(
         repo.path(),
         &backend,
         &[

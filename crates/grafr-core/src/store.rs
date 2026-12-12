@@ -712,7 +712,7 @@ fn format_results_json(results: QueryResults<'_>) -> Result<String, StoreError> 
     Ok(out)
 }
 
-fn term_to_sparql_json(term: &Term) -> serde_json::Value {
+pub fn term_to_sparql_json(term: &Term) -> serde_json::Value {
     match term {
         Term::NamedNode(node) => serde_json::json!({
             "type": "uri",

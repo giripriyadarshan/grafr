@@ -1,5 +1,6 @@
 //! Structured machine- and human-readable verification, trust, and SHACL shape reports.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -7,6 +8,8 @@ use thiserror::Error;
 
 use grafr_core::config::ConfigError;
 use grafr_core::daemon::client::DaemonClientError;
+use grafr_core::daemon::protocol::CachedVerificationSummary;
+use grafr_core::daemon::server::DaemonHandle;
 use grafr_core::rdf::RdfError;
 use grafr_core::scaffold::ScaffoldError;
 use grafr_core::store::StoreError;
@@ -160,4 +163,55 @@ pub struct BehavioralGateReport {
     pub configured_commands: usize,
     pub results: Vec<BehavioralCommandResult>,
     pub error: Option<String>,
+}
+
+/// Caches the latest verification summary on the active daemon handle and broadcasts
+/// a `verification_completed` WebSocket event to subscribed studio clients.
+pub fn cache_and_broadcast_verification(handle: &DaemonHandle, report: &VerificationReport) {
+    let mut failed_focus_nodes = BTreeSet::new();
+    for v in &report.semantic_gate.violations {
+        failed_focus_nodes.insert(v.focus_node.clone());
+    }
+    for op in &report.semantic_gate.unsatisfied_plan_operations {
+        failed_focus_nodes.insert(op.operation_iri.clone());
+        for ep in [
+            op.target_entity.as_deref(),
+            op.realized_by.as_deref(),
+            op.resolved_entity_iri.as_deref(),
+            op.relation_source.as_deref(),
+            op.resolved_source_iri.as_deref(),
+            op.relation_target.as_deref(),
+            op.resolved_target_iri.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            failed_focus_nodes.insert(ep.to_string());
+        }
+        for vr in &op.violating_relations {
+            failed_focus_nodes.insert(vr.source_iri.clone());
+            failed_focus_nodes.insert(vr.target_iri.clone());
+        }
+    }
+
+    handle.set_cached_verification(CachedVerificationSummary {
+        ran: true,
+        passed: report.passed,
+        governance_passed: report.governance.passed,
+        semantic_passed: report.semantic_gate.passed,
+        behavioral_passed: report.behavioral_gate.passed,
+        failed_focus_nodes,
+    });
+
+    handle.broadcast_event(
+        "verification_completed",
+        serde_json::json!({
+            "passed": report.passed,
+            "governance_passed": report.governance.passed,
+            "semantic_passed": report.semantic_gate.passed,
+            "behavioral_passed": report.behavioral_gate.passed,
+            "shacl_violation_count": report.semantic_gate.violations.len(),
+            "unsatisfied_plan_count": report.semantic_gate.unsatisfied_plan_operations.len(),
+        }),
+    );
 }

@@ -804,6 +804,7 @@ fn governance_artifact_integrity_blocks_tampering_allows_realized_by_bindings_an
 
 #[test]
 fn behavioral_gate_refuses_untrusted_commands_stores_trust_outside_repo_invalidates_on_config_change_and_reports_failures() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     let ws = TestWorkspace::new().expect("create test workspace");
@@ -875,15 +876,18 @@ fn behavioral_gate_refuses_untrusted_commands_stores_trust_outside_repo_invalida
         !trust_store_path.starts_with(repo.path()),
         "trust ledger must never reside inside the repository tree"
     );
-    let ledger_mode = std::fs::metadata(&trust_store_path)
-        .expect("stat trust ledger")
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(
-        ledger_mode, 0o600,
-        "trust ledger outside repo must use 0600 permissions"
-    );
+    #[cfg(unix)]
+    {
+        let ledger_mode = std::fs::metadata(&trust_store_path)
+            .expect("stat trust ledger")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            ledger_mode, 0o600,
+            "trust ledger outside repo must use 0600 permissions"
+        );
+    }
 
     // 3. Trusted `grafr verify --ci` runs `typecheck` -> `lint` -> `test` in deterministic order and passes.
     let trusted_verify = repo

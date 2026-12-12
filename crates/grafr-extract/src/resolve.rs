@@ -55,7 +55,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
     let mut files_by_path: BTreeMap<String, &ExtractedFile> = BTreeMap::new();
     let mut entities_by_file_qname: QualifiedEntityMap = BTreeMap::new();
     let mut entities_by_file_short: ShortEntityMap = BTreeMap::new();
-    let mut methods_by_type_iri: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut methods_by_type_iri: BTreeMap<String, BTreeMap<String, (String, bool)>> = BTreeMap::new();
     let mut callables_by_family_short: BTreeMap<(&'static str, String), Vec<(String, String)>> =
         BTreeMap::new();
 
@@ -165,10 +165,18 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                 let type_iri = code_entity_iri(&file.repo_rel_path, enc_type)
                     .as_str()
                     .to_string();
-                methods_by_type_iri
-                    .entry(type_iri)
-                    .or_default()
-                    .insert(ent.short_name.clone(), ent_iri.clone());
+                let has_concrete_body = !ent.references.is_empty()
+                    || !ent.contracts.is_empty()
+                    || !ent.local_var_types.is_empty()
+                    || !ent.signature.trim_end().ends_with(';');
+                let type_methods = methods_by_type_iri.entry(type_iri).or_default();
+                let replace = match type_methods.get(&ent.short_name) {
+                    None => true,
+                    Some((_, existing_concrete)) => !*existing_concrete && has_concrete_body,
+                };
+                if replace {
+                    type_methods.insert(ent.short_name.clone(), (ent_iri.clone(), has_concrete_body));
+                }
             }
 
             if matches!(ent.kind, EntityKind::Callable | EntityKind::Endpoint) {
@@ -675,7 +683,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                                 &entities_by_file_qname,
                                 &entities_by_file_short,
                             ) {
-                                if let Some(method_iri) = methods_by_type_iri
+                                if let Some((method_iri, _)) = methods_by_type_iri
                                     .get(&in_file_type_iri)
                                     .and_then(|m| m.get(member))
                                 {
@@ -694,7 +702,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                                         entity_iri: type_iri,
                                         ..
                                     } => {
-                                        if let Some(method_iri) = methods_by_type_iri
+                                        if let Some((method_iri, _)) = methods_by_type_iri
                                             .get(type_iri)
                                             .and_then(|m| m.get(member))
                                         {
@@ -779,7 +787,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                                     entity_iri: type_iri,
                                     ..
                                 } => {
-                                    if let Some(method_iri) = methods_by_type_iri
+                                    if let Some((method_iri, _)) = methods_by_type_iri
                                         .get(type_iri)
                                         .and_then(|m| m.get(member))
                                     {

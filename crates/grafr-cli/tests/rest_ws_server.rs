@@ -968,7 +968,6 @@ async fn mutation_and_verification_endpoints_write_through_zero_blank_node_rdf_a
     let adapters = ServerAdapters {
         llm_provider: Some(Arc::new(fake_llm.clone())),
         secret_store: Arc::new(InMemorySecretStore::new()),
-        ..ServerAdapters::default()
     };
     let wt_path = repo.path().to_path_buf();
     let daemon_task = tokio::spawn(async move {

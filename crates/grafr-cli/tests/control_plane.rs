@@ -385,6 +385,7 @@ fn write_through_mutations_enforce_zero_blank_nodes_canonical_sharding_and_cache
 fn parallel_git_worktrees_isolate_caches_0600_metadata_and_auto_fallback_on_occupied_port() {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     let ws = TestWorkspace::new().expect("create test workspace");
@@ -413,18 +414,26 @@ fn parallel_git_worktrees_isolate_caches_0600_metadata_and_auto_fallback_on_occu
     // Inspect `.grafr/daemon.json` permissions (`0600`) and distinct runtime metadata across worktrees.
     let meta_a_path = wt_a.grafr_dir().join("daemon.json");
     let meta_b_path = wt_b.grafr_dir().join("daemon.json");
-    let mode_a = std::fs::metadata(&meta_a_path)
-        .expect("stat alpha daemon.json")
-        .permissions()
-        .mode()
-        & 0o777;
-    let mode_b = std::fs::metadata(&meta_b_path)
-        .expect("stat beta daemon.json")
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(mode_a, 0o600, "alpha daemon.json must have 0600 permissions");
-    assert_eq!(mode_b, 0o600, "beta daemon.json must have 0600 permissions");
+    #[cfg(unix)]
+    {
+        let mode_a = std::fs::metadata(&meta_a_path)
+            .expect("stat alpha daemon.json")
+            .permissions()
+            .mode()
+            & 0o777;
+        let mode_b = std::fs::metadata(&meta_b_path)
+            .expect("stat beta daemon.json")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode_a, 0o600, "alpha daemon.json must have 0600 permissions");
+        assert_eq!(mode_b, 0o600, "beta daemon.json must have 0600 permissions");
+    }
+    #[cfg(not(unix))]
+    {
+        assert!(meta_a_path.is_file());
+        assert!(meta_b_path.is_file());
+    }
 
     let meta_a: serde_json::Value =
         serde_json::from_str(&wt_a.read_file(".grafr/daemon.json")).expect("parse alpha daemon.json");
@@ -518,6 +527,7 @@ fn parallel_git_worktrees_isolate_caches_0600_metadata_and_auto_fallback_on_occu
 
 #[test]
 fn daemon_stays_alive_while_ipc_session_is_open_and_shuts_down_after_inactivity_via_env_or_config() {
+    #[cfg(unix)]
     use std::os::unix::net::UnixStream;
     use std::thread;
     use std::time::{Duration, Instant};
@@ -531,10 +541,20 @@ fn daemon_stays_alive_while_ipc_session_is_open_and_shuts_down_after_inactivity_
         .assert_success()
         .stdout_json();
     let pid = status["pid"].as_u64().expect("daemon pid") as u32;
-    let socket_path = repo.grafr_dir().join("daemon.sock");
+    let socket_path = status["socket"]
+        .as_str()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| repo.grafr_dir().join("daemon.sock"));
 
     // Hold an active IPC client stream open longer than the 250ms idle timeout.
+    #[cfg(unix)]
     let held_client = UnixStream::connect(&socket_path).expect("connect active IPC client");
+    #[cfg(windows)]
+    let held_client = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&socket_path)
+        .expect("connect active Named Pipe IPC client");
     thread::sleep(Duration::from_millis(420));
     assert!(
         grafr_test_support::is_grafr_process_alive(pid),

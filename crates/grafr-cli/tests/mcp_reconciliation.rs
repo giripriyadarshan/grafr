@@ -997,7 +997,7 @@ async fn mcp_end_to_end_agent_reconciliation_workflow_converges_across_all_three
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mcp_semantic_context_domain_concepts_propose_annotations_and_readonly_sparql_tools() {
+async fn mcp_semantic_context_domain_concepts_propose_semantic_bindings_and_readonly_sparql_tools() {
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -1281,6 +1281,34 @@ pub async fn admin_dashboard() {
         Some(true),
         "query_sparql MUST reject SPARQL Update mutations"
     );
+
+    // 5. `grafr://ontology` exposes both closed `gr:*` ontology triples and `.grafr/vocabulary.ttl` SKOS DomainConcept triples.
+    let ont_and_vocab_read = mcp
+        .read_resource(ReadResourceRequestParams::new("grafr://ontology"))
+        .await
+        .expect("read grafr://ontology with vocabulary");
+    match &ont_and_vocab_read.contents[0] {
+        ResourceContents::TextResourceContents {
+            uri,
+            mime_type,
+            text,
+            ..
+        } => {
+            assert_eq!(uri, "grafr://ontology");
+            assert_eq!(mime_type.as_deref(), Some("text/turtle"));
+            assert_zero_blank_nodes_in_turtle("grafr://ontology", text);
+            assert!(
+                text.contains("urn:grafr:concept:order-fulfillment")
+                    && text.contains("urn:grafr:concept:storefront-ui"),
+                "grafr://ontology must include SKOS vocabulary concepts alongside core ontology:\n{text}"
+            );
+            assert!(
+                text.contains("CodeEntity") || text.contains("https://grafr.dev/ontology/core#CodeEntity"),
+                "grafr://ontology must include closed core ontology terms:\n{text}"
+            );
+        }
+        other => panic!("expected TextResourceContents, got {other:?}"),
+    }
 
     let _ = mcp.cancel().await;
 }

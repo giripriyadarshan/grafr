@@ -111,6 +111,18 @@ pub fn code_entity_iri(repo_rel_path: &str, qualified_symbol: &str) -> NamedNode
         .expect("valid code entity IRI")
 }
 
+/// Appends a deterministic overload/trait disambiguator suffix `(disambiguator)` to a
+/// qualified symbol name when `disambiguator` is present and non-empty.
+pub fn disambiguated_qualified_symbol(
+    qualified_symbol: &str,
+    disambiguator: Option<&str>,
+) -> String {
+    match disambiguator.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(d) => format!("{qualified_symbol}({d})"),
+        None => qualified_symbol.to_string(),
+    }
+}
+
 /// Deterministic IRI for an `ExternalSymbol`:
 /// `urn:grafr:ext:<ecosystem>:<package>#<symbol>`.
 pub fn external_symbol_iri(ecosystem: &str, package: &str, symbol: Option<&str>) -> NamedNode {

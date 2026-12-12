@@ -22,10 +22,11 @@ use grafr_core::store::{GrafrStore, StoreError};
 use rayon::prelude::*;
 use thiserror::Error;
 
-use crate::languages::python::extract_python;
-use crate::languages::rust::extract_rust;
-use crate::languages::sql::extract_sql;
-use crate::languages::typescript::extract_ts_or_js;
+use crate::languages::python::extract_python_with_queries;
+use crate::languages::queries::{CustomScmQueries, load_custom_scm_queries};
+use crate::languages::rust::extract_rust_with_queries;
+use crate::languages::sql::extract_sql_with_queries;
+use crate::languages::typescript::extract_ts_or_js_with_queries;
 use crate::manifests::extract_manifest;
 use crate::model::{ExtractedFile, FileKind};
 use crate::rdf_emit::{EmittedEntityDigest, emit_actual_quads};
@@ -45,6 +46,9 @@ pub enum ExtractError {
 
     #[error("I/O error during structural extraction: {0}")]
     Io(#[from] std::io::Error),
+
+    #[error("tree-sitter query error: {0}")]
+    Query(String),
 }
 
 /// Computes a deterministic BLAKE3 **Interface Fingerprint** (`blake3:<32-hex>`) from an entity's
@@ -75,12 +79,14 @@ pub fn compute_interface_fingerprint(
 #[derive(Debug, Default)]
 pub struct PolyglotIndexer {
     file_cache: Mutex<BTreeMap<String, (blake3::Hash, ExtractedFile)>>,
+    custom_scm_digest: Mutex<String>,
 }
 
 impl PolyglotIndexer {
     pub fn new() -> Self {
         Self {
             file_cache: Mutex::new(BTreeMap::new()),
+            custom_scm_digest: Mutex::new(String::new()),
         }
     }
 
@@ -105,14 +111,26 @@ impl PolyglotIndexer {
             GrafrConfig::default()
         };
 
+        let custom_scm = load_custom_scm_queries(worktree_root)?;
+        let prev_cache = {
+            let mut prev_digest = self
+                .custom_scm_digest
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if *prev_digest != custom_scm.digest {
+                *prev_digest = custom_scm.digest.clone();
+                BTreeMap::new()
+            } else {
+                self.file_cache
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone()
+            }
+        };
+
         // Pass 1: Parallel (`rayon`) incremental polyglot syntax, manifest, and SQL extraction.
         // Unchanged files reuse their cached Pass-1 AST extraction by BLAKE3 content digest.
         let discovered = discover_worktree_files(worktree_root, &config);
-        let prev_cache = self
-            .file_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
 
         let parsed_entries: Vec<(String, blake3::Hash, ExtractedFile)> = discovered
             .par_iter()
@@ -129,7 +147,7 @@ impl PolyglotIndexer {
                     ));
                 }
                 let source = String::from_utf8(bytes).ok()?;
-                let extracted = extract_source_file(file, &source);
+                let extracted = extract_source_file(file, &source, &custom_scm);
                 Some((file.repo_rel_path.clone(), content_hash, extracted))
             })
             .collect();
@@ -185,14 +203,19 @@ impl WorktreeIndexer for PolyglotIndexer {
     }
 }
 
-fn extract_source_file(file: &DiscoveredFile, source: &str) -> ExtractedFile {
+fn extract_source_file(
+    file: &DiscoveredFile,
+    source: &str,
+    custom_scm: &CustomScmQueries,
+) -> ExtractedFile {
+    let custom = custom_scm.queries_for(file.kind);
     match file.kind {
-        FileKind::Rust => extract_rust(&file.repo_rel_path, source),
+        FileKind::Rust => extract_rust_with_queries(&file.repo_rel_path, source, custom),
         FileKind::TypeScript | FileKind::Tsx | FileKind::JavaScript => {
-            extract_ts_or_js(&file.repo_rel_path, file.kind, source)
+            extract_ts_or_js_with_queries(&file.repo_rel_path, file.kind, source, custom)
         }
-        FileKind::Python => extract_python(&file.repo_rel_path, source),
-        FileKind::Sql => extract_sql(&file.repo_rel_path, source),
+        FileKind::Python => extract_python_with_queries(&file.repo_rel_path, source, custom),
+        FileKind::Sql => extract_sql_with_queries(&file.repo_rel_path, source, custom),
         FileKind::CargoToml | FileKind::PackageJson | FileKind::PyprojectToml => {
             extract_manifest(&file.repo_rel_path, file.kind, source)
         }

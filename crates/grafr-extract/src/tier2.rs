@@ -198,6 +198,7 @@ pub fn compute_tier2_role_quads(files: &[ExtractedFile], pass2: &Pass2Output) ->
             // Repository
             if uses_db_pkg
                 || ent.role_signals.contains(&RoleSignal::EmbeddedSqlQuery)
+                || ent.role_signals.contains(&RoleSignal::CustomRepository)
                 || (ent.kind == EntityKind::TypeDefinition
                     && (ent.short_name.ends_with("Repository") || ent.short_name.ends_with("Dao")))
             {
@@ -212,13 +213,14 @@ pub fn compute_tier2_role_quads(files: &[ExtractedFile], pass2: &Pass2Output) ->
                 let lower = sym.to_ascii_lowercase();
                 lower.contains("producer") || lower.contains("publisher")
             });
-            if uses_msg_pkg
-                && (ent.role_signals.contains(&RoleSignal::MessagingPublishCall)
-                    || has_producer_ext
-                    || ent.short_name.starts_with("publish")
-                    || ent.short_name.starts_with("emit")
-                    || ent.short_name.ends_with("Publisher")
-                    || ent.short_name.ends_with("Producer"))
+            if ent.role_signals.contains(&RoleSignal::CustomEventPublisher)
+                || (uses_msg_pkg
+                    && (ent.role_signals.contains(&RoleSignal::MessagingPublishCall)
+                        || has_producer_ext
+                        || ent.short_name.starts_with("publish")
+                        || ent.short_name.starts_with("emit")
+                        || ent.short_name.ends_with("Publisher")
+                        || ent.short_name.ends_with("Producer")))
             {
                 roles_to_emit.insert((ent_iri.clone(), "EventPublisher"));
             }
@@ -232,6 +234,7 @@ pub fn compute_tier2_role_quads(files: &[ExtractedFile], pass2: &Pass2Output) ->
                     || lower == "task"
             });
             if ent.role_signals.contains(&RoleSignal::ConsumerDecorator)
+                || ent.role_signals.contains(&RoleSignal::CustomEventConsumer)
                 || (uses_msg_pkg
                     && (ent.role_signals.contains(&RoleSignal::MessagingConsumeCall)
                         || has_consumer_ext

@@ -1274,3 +1274,191 @@ CREATE TABLE audit_logs (
         "unrelated SQL tables must not cross-link"
     );
 }
+
+#[test]
+fn compiled_scm_queries_custom_scm_role_overrides_and_overload_trait_disambiguation() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"overloads-scm\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file(
+        "package.json",
+        "{\n  \"name\": \"overloads-web\",\n  \"version\": \"0.1.0\"\n}\n",
+    );
+    repo.write_file(
+        "src/lib.rs",
+        r#"pub struct Order {
+    pub id: u64,
+}
+
+pub struct Draft {
+    pub label: String,
+}
+
+pub struct Invoice {
+    pub summary: String,
+}
+
+impl From<Order> for Invoice {
+    fn from(order: Order) -> Self {
+        Self {
+            summary: format!("order-{}", order.id),
+        }
+    }
+}
+
+impl From<Draft> for Invoice {
+    fn from(draft: Draft) -> Self {
+        Self {
+            summary: draft.label,
+        }
+    }
+}
+
+pub fn publish_invoice_event(inv: &Invoice) -> usize {
+    inv.summary.len()
+}
+
+pub fn store_invoice_record(inv: &Invoice) -> usize {
+    inv.summary.len()
+}
+"#,
+    );
+    repo.write_file(
+        "web/src/billing.ts",
+        r#"export function helperNormalize(raw: string): string {
+    return raw.trim();
+}
+
+export class BillingClient {
+    charge(amount: number): string;
+    charge(amount: string): string;
+    charge(amount: number | string): string {
+        return helperNormalize(String(amount));
+    }
+}
+"#,
+    );
+    repo.write_file(
+        "worker/events.py",
+        r#"def emit_audit(name: str) -> str:
+    return name
+"#,
+    );
+
+    // Custom `.grafr/queries/rust.scm` attaches Tier-2 roles via `@role.*` captures.
+    repo.write_file(
+        ".grafr/queries/rust.scm",
+        r#"
+(function_item
+  name: (identifier) @fn_name
+  (#match? @fn_name "^publish_")) @role.event_publisher
+
+(function_item
+  name: (identifier) @fn_name
+  (#match? @fn_name "^store_")) @role.repository
+"#,
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    // 1. Both Rust `impl From<Order> for Invoice` and `impl From<Draft> for Invoice` survive
+    // with distinct parameter-disambiguated CodeEntity IRIs.
+    let rust_from_rows = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?ent WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?ent a gr:Callable .
+                FILTER(STRSTARTS(STR(?ent), "urn:grafr:entity:src/lib.rs#Invoice::from%28"))
+            }
+        }
+        ORDER BY ?ent
+        "#,
+    );
+    let rust_from_iris: Vec<&str> = rust_from_rows
+        .iter()
+        .map(|r| r["ent"].as_str())
+        .collect();
+    assert_eq!(
+        rust_from_iris.len(),
+        2,
+        "expected both `impl From<Order>` and `impl From<Draft>` to mint distinct IRIs, got {rust_from_iris:?}"
+    );
+    assert!(
+        rust_from_iris.iter().any(|iri| iri.contains("Order"))
+            && rust_from_iris.iter().any(|iri| iri.contains("Draft")),
+        "expected parameter disambiguators Order and Draft in IRIs: {rust_from_iris:?}"
+    );
+
+    // 2. TypeScript class method overloads preserve all overload IRIs AND keep the concrete
+    // implementation's resolved outbound `gr:calls` relation to `helperNormalize`!
+    let ts_overload_rows = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?ent WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?ent a gr:Callable .
+                FILTER(STRSTARTS(STR(?ent), "urn:grafr:entity:web/src/billing.ts#BillingClient::charge%28"))
+            }
+        }
+        ORDER BY ?ent
+        "#,
+    );
+    assert_eq!(
+        ts_overload_rows.len(),
+        3,
+        "expected 2 overload signatures + 1 concrete impl for BillingClient::charge, got {ts_overload_rows:?}"
+    );
+
+    let ts_calls_rows = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?caller WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?caller gr:calls <urn:grafr:entity:web/src/billing.ts#helperNormalize> .
+            }
+        }
+        "#,
+    );
+    assert!(
+        ts_calls_rows
+            .iter()
+            .any(|r| r["caller"].contains("BillingClient::charge%28")),
+        "expected concrete overloaded TS method implementation to preserve gr:calls -> helperNormalize, got {ts_calls_rows:?}"
+    );
+
+    // 3. Custom `.grafr/queries/rust.scm` `@role.event_publisher` & `@role.repository` attach Tier-2 roles.
+    let role_rows = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?ent ?role WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?ent gr:hasRole ?role .
+            }
+        }
+        ORDER BY ?ent ?role
+        "#,
+    );
+    assert!(
+        role_rows.iter().any(|r| {
+            r["ent"] == "urn:grafr:entity:src/lib.rs#publish_invoice_event"
+                && r["role"] == "https://grafr.dev/ontology/core#EventPublisher"
+        }),
+        "expected custom rust.scm @role.event_publisher on publish_invoice_event, got {role_rows:?}"
+    );
+    assert!(
+        role_rows.iter().any(|r| {
+            r["ent"] == "urn:grafr:entity:src/lib.rs#store_invoice_record"
+                && r["role"] == "https://grafr.dev/ontology/core#Repository"
+        }),
+        "expected custom rust.scm @role.repository on store_invoice_record, got {role_rows:?}"
+    );
+}

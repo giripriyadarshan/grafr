@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -275,29 +276,35 @@ fn shutdown_worktree_daemon(worktree_path: &Path, grafr_bin: &Path) {
         .ok()
         .and_then(|raw| serde_json::from_str::<MinimalDaemonJson>(&raw).ok());
 
-    // 1. Try direct graceful shutdown frame over the local Unix socket if metadata is readable.
-    if let Some(ref m) = meta
-        && let Ok(mut stream) = UnixStream::connect(&m.socket)
-    {
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    // 1. Try direct graceful shutdown frame over the local IPC endpoint if metadata is readable.
+    if let Some(ref m) = meta {
         let payload = serde_json::json!({
             "token": m.token,
             "request": { "type": "Shutdown" }
         });
-        let _ = writeln!(stream, "{payload}");
-        let _ = stream.flush();
+        #[cfg(unix)]
+        if let Ok(mut stream) = UnixStream::connect(&m.socket) {
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let _ = writeln!(stream, "{payload}");
+            let _ = stream.flush();
+        }
+        #[cfg(windows)]
+        if let Ok(mut stream) = fs::OpenOptions::new().read(true).write(true).open(&m.socket) {
+            let _ = writeln!(stream, "{payload}");
+            let _ = stream.flush();
+        }
     }
 
-    // 2. Also invoke `grafr daemon stop` if the socket still exists and binary is available.
-    if grafr_dir.join("daemon.sock").exists() && grafr_bin.exists() {
+    // 2. Also invoke `grafr daemon stop` if the metadata/socket still exists and binary is available.
+    if (daemon_json_path.exists() || grafr_dir.join("daemon.sock").exists()) && grafr_bin.exists() {
         let _ = Command::new(grafr_bin)
             .current_dir(worktree_path)
             .args(["daemon", "stop"])
             .output();
     }
 
-    // 3. Wait for recorded daemon PID to exit cleanly, escalating to SIGTERM/SIGKILL if wedged.
+    // 3. Wait for recorded daemon PID to exit cleanly, escalating to SIGTERM/SIGKILL (or taskkill) if wedged.
     if let Some(m) = meta
         && m.pid != std::process::id()
     {
@@ -311,16 +318,25 @@ fn shutdown_worktree_daemon(worktree_path: &Path, grafr_bin: &Path) {
 
         if is_grafr_process_alive(m.pid) {
             let pid_str = m.pid.to_string();
-            let _ = Command::new("kill").args(["-TERM", &pid_str]).output();
-            let term_deadline = Instant::now() + Duration::from_millis(500);
-            while Instant::now() < term_deadline {
-                if !is_grafr_process_alive(m.pid) {
-                    return;
+            #[cfg(unix)]
+            {
+                let _ = Command::new("kill").args(["-TERM", &pid_str]).output();
+                let term_deadline = Instant::now() + Duration::from_millis(500);
+                while Instant::now() < term_deadline {
+                    if !is_grafr_process_alive(m.pid) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(15));
                 }
-                thread::sleep(Duration::from_millis(15));
+                if is_grafr_process_alive(m.pid) {
+                    let _ = Command::new("kill").args(["-KILL", &pid_str]).output();
+                }
             }
-            if is_grafr_process_alive(m.pid) {
-                let _ = Command::new("kill").args(["-KILL", &pid_str]).output();
+            #[cfg(windows)]
+            {
+                let _ = Command::new("taskkill")
+                    .args(["/PID", &pid_str, "/F"])
+                    .output();
             }
         }
     }
@@ -328,26 +344,48 @@ fn shutdown_worktree_daemon(worktree_path: &Path, grafr_bin: &Path) {
 
 /// Checks whether a given PID belongs to a live (non-zombie) `grafr` process.
 pub fn is_grafr_process_alive(pid: u32) -> bool {
-    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
-    if !proc_dir.exists() {
-        return false;
-    }
-
-    // Ignore zombie processes whose parent hasn't reaped yet.
-    if let Ok(stat) = fs::read_to_string(proc_dir.join("stat"))
-        && let Some(rparen) = stat.rfind(')')
-        && let Some(state_char) = stat[rparen + 1..].trim_start().chars().next()
-        && state_char == 'Z'
+    #[cfg(target_os = "linux")]
     {
-        return false;
-    }
+        let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+        if !proc_dir.exists() {
+            return false;
+        }
 
-    if let Ok(cmdline) = fs::read(proc_dir.join("cmdline")) {
-        let text = String::from_utf8_lossy(&cmdline);
-        return text.contains("grafr");
-    }
+        // Ignore zombie processes whose parent hasn't reaped yet.
+        if let Ok(stat) = fs::read_to_string(proc_dir.join("stat"))
+            && let Some(rparen) = stat.rfind(')')
+            && let Some(state_char) = stat[rparen + 1..].trim_start().chars().next()
+            && state_char == 'Z'
+        {
+            return false;
+        }
 
-    false
+        if let Ok(cmdline) = fs::read(proc_dir.join("cmdline")) {
+            let text = String::from_utf8_lossy(&cmdline);
+            return text.contains("grafr");
+        }
+
+        false
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        // SAFETY: `kill(pid, 0)` only probes process existence without sending a signal.
+        unsafe {
+            libc::kill(pid as libc::pid_t, 0) == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        }
+    }
+    #[cfg(windows)]
+    {
+        let Ok(out) = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+        else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.contains(&format!("\"{pid}\"")) && text.to_ascii_lowercase().contains("grafr")
+    }
 }
 
 /// Locates the workspace `grafr` binary across Cargo integration tests and unit tests.

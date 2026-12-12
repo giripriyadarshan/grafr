@@ -14,11 +14,11 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use grafr_core::iri::{ACTUAL_GRAPH_IRI, ONTOLOGY_GRAPH_IRI, XSD_NAMESPACE, canonical_prefixes};
+use grafr_core::iri::{ACTUAL_GRAPH_IRI, ONTOLOGY_GRAPH_IRI, canonical_prefixes};
 use grafr_core::rdf::serialize_canonical_turtle;
-use grafr_core::store::{GrafrStore, StoreError};
+use grafr_core::store::{GrafrStore, StoreError, term_to_sparql_json};
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
-use oxrdf::{Literal, NamedOrBlankNode, Term};
+use oxrdf::{NamedOrBlankNode, Term};
 use serde::Deserialize;
 
 use crate::ServerState;
@@ -31,6 +31,38 @@ pub struct SparqlWorkbenchRequest {
     pub confirm_update: bool,
     #[serde(default)]
     pub mode: Option<String>,
+}
+
+enum SparqlApiError {
+    BadRequest(String),
+    Forbidden(String),
+    Internal(String),
+}
+
+impl From<StoreError> for SparqlApiError {
+    fn from(err: StoreError) -> Self {
+        match err {
+            StoreError::ProtectedGraphMutation(_) => Self::Forbidden(err.to_string()),
+            StoreError::Rdf(_) | StoreError::SparqlParse(_) | StoreError::SparqlEval(_) => {
+                Self::BadRequest(err.to_string())
+            }
+            other => Self::Internal(other.to_string()),
+        }
+    }
+}
+
+impl IntoResponse for SparqlApiError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::BadRequest(msg) => bad_request(&msg),
+            Self::Forbidden(msg) => (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": msg })),
+            )
+                .into_response(),
+            Self::Internal(msg) => internal_error(&msg),
+        }
+    }
 }
 
 pub async fn execute_sparql_workbench(
@@ -73,32 +105,25 @@ pub async fn execute_sparql_workbench(
 
     if is_update {
         if !confirm {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({
-                    "error": "SPARQL Update requires explicit confirmation (`confirm_update: true`)"
-                })),
+            return SparqlApiError::Forbidden(
+                "SPARQL Update requires explicit confirmation (`confirm_update: true`)"
+                    .to_string(),
             )
-                .into_response();
+            .into_response();
         }
 
         if let Some(protected_graph) = references_protected_update_target(&trimmed) {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({
-                    "error": format!(
-                        "mutations to protected graph '{protected_graph}' are strictly forbidden"
-                    )
-                })),
-            )
-                .into_response();
+            return SparqlApiError::Forbidden(format!(
+                "mutations to protected graph '{protected_graph}' are strictly forbidden"
+            ))
+            .into_response();
         }
 
         let res = tokio::task::spawn_blocking(move || {
-            let counts = handle.with_store(true, |store| {
+            let counts = handle.with_store_typed(true, SparqlApiError::Internal, |store| {
                 store
                     .execute_confirmed_update(&trimmed)
-                    .map_err(encode_store_error)
+                    .map_err(SparqlApiError::from)
             })?;
             handle.broadcast_event(
                 "graph_updated",
@@ -106,7 +131,7 @@ pub async fn execute_sparql_workbench(
                     "graphs": counts,
                 }),
             );
-            Ok::<_, String>(serde_json::json!({
+            Ok::<_, SparqlApiError>(serde_json::json!({
                 "kind": "update",
                 "applied": true,
                 "graphs": counts,
@@ -117,19 +142,21 @@ pub async fn execute_sparql_workbench(
 
         return match res {
             Ok(Ok(payload)) => (StatusCode::OK, Json(payload)).into_response(),
-            Ok(Err(encoded)) => decode_store_error_response(&encoded),
+            Ok(Err(err)) => err.into_response(),
             Err(join_err) => internal_error(&join_err.to_string()),
         };
     }
 
     let res = tokio::task::spawn_blocking(move || {
-        handle.with_store(true, |store| evaluate_read_query_with_matches(store, &trimmed))
+        handle.with_store_typed(true, SparqlApiError::Internal, |store| {
+            evaluate_read_query_with_matches(store, &trimmed)
+        })
     })
     .await;
 
     match res {
         Ok(Ok(payload)) => (StatusCode::OK, Json(payload)).into_response(),
-        Ok(Err(encoded)) => decode_store_error_response(&encoded),
+        Ok(Err(err)) => err.into_response(),
         Err(join_err) => internal_error(&join_err.to_string()),
     }
 }
@@ -152,14 +179,14 @@ fn references_protected_update_target(sparql_update: &str) -> Option<&'static st
 fn evaluate_read_query_with_matches(
     store: &GrafrStore,
     sparql: &str,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, SparqlApiError> {
     let prepared = SparqlEvaluator::new()
         .parse_query(sparql)
-        .map_err(|e| format!("__bad_req__:SPARQL syntax error: {e}"))?;
+        .map_err(|e| SparqlApiError::BadRequest(format!("SPARQL syntax error: {e}")))?;
     let results = prepared
         .on_store(store.raw_store())
         .execute()
-        .map_err(|e| format!("__bad_req__:SPARQL evaluation error: {e}"))?;
+        .map_err(|e| SparqlApiError::BadRequest(format!("SPARQL evaluation error: {e}")))?;
 
     let mut matched_set = BTreeSet::new();
     let collect_iri = |candidate: &str, set: &mut BTreeSet<String>| {
@@ -183,7 +210,9 @@ fn evaluate_read_query_with_matches(
                 .collect();
             let mut bindings = Vec::new();
             for row in solutions {
-                let sol = row.map_err(|e| format!("__bad_req__:SPARQL evaluation error: {e}"))?;
+                let sol = row.map_err(|e| {
+                    SparqlApiError::BadRequest(format!("SPARQL evaluation error: {e}"))
+                })?;
                 let mut row_map = serde_json::Map::new();
                 for var in &vars {
                     if let Some(term) = sol.get(var.as_str()) {
@@ -192,7 +221,7 @@ fn evaluate_read_query_with_matches(
                             Term::Literal(lit) => collect_iri(lit.value(), &mut matched_set),
                             _ => {}
                         }
-                        row_map.insert(var.clone(), term_to_json(term));
+                        row_map.insert(var.clone(), term_to_sparql_json(term));
                     }
                 }
                 bindings.push(serde_json::Value::Object(row_map));
@@ -209,8 +238,9 @@ fn evaluate_read_query_with_matches(
             let mut triples = Vec::new();
             let mut json_triples = Vec::new();
             for item in graph_iter {
-                let triple =
-                    item.map_err(|e| format!("__bad_req__:SPARQL evaluation error: {e}"))?;
+                let triple = item.map_err(|e| {
+                    SparqlApiError::BadRequest(format!("SPARQL evaluation error: {e}"))
+                })?;
                 if let NamedOrBlankNode::NamedNode(ref s) = triple.subject {
                     collect_iri(s.as_str(), &mut matched_set);
                 }
@@ -240,72 +270,4 @@ fn evaluate_read_query_with_matches(
     };
 
     Ok(payload)
-}
-
-fn term_to_json(term: &Term) -> serde_json::Value {
-    match term {
-        Term::NamedNode(node) => serde_json::json!({
-            "type": "uri",
-            "value": node.as_str(),
-        }),
-        Term::BlankNode(bnode) => serde_json::json!({
-            "type": "bnode",
-            "value": bnode.as_str(),
-        }),
-        Term::Literal(lit) => literal_to_json(lit),
-        Term::Triple(triple) => serde_json::json!({
-            "type": "triple",
-            "value": {
-                "subject": triple.subject.to_string(),
-                "predicate": triple.predicate.to_string(),
-                "object": triple.object.to_string(),
-            },
-        }),
-    }
-}
-
-fn literal_to_json(lit: &Literal) -> serde_json::Value {
-    let xsd_string = format!("{XSD_NAMESPACE}string");
-    if let Some(lang) = lit.language() {
-        serde_json::json!({
-            "type": "literal",
-            "value": lit.value(),
-            "xml:lang": lang,
-        })
-    } else if lit.datatype().as_str() == xsd_string {
-        serde_json::json!({
-            "type": "literal",
-            "value": lit.value(),
-        })
-    } else {
-        serde_json::json!({
-            "type": "literal",
-            "value": lit.value(),
-            "datatype": lit.datatype().as_str(),
-        })
-    }
-}
-
-fn encode_store_error(err: StoreError) -> String {
-    match err {
-        StoreError::ProtectedGraphMutation(_) => format!("__forbidden__:{err}"),
-        StoreError::Rdf(_) | StoreError::SparqlParse(_) | StoreError::SparqlEval(_) => {
-            format!("__bad_req__:{err}")
-        }
-        other => other.to_string(),
-    }
-}
-
-fn decode_store_error_response(encoded: &str) -> Response {
-    if let Some(msg) = encoded.strip_prefix("__forbidden__:") {
-        (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": msg })),
-        )
-            .into_response()
-    } else if let Some(msg) = encoded.strip_prefix("__bad_req__:") {
-        bad_request(msg)
-    } else {
-        internal_error(encoded)
-    }
 }

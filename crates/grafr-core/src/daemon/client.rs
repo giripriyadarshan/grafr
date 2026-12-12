@@ -2,8 +2,12 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -13,6 +17,7 @@ use thiserror::Error;
 
 use crate::daemon::protocol::{
     DaemonMetadata, DaemonStatusReport, IpcEnvelope, IpcPayload, IpcRequest, IpcResponse,
+    default_ipc_endpoint,
 };
 
 const SPAWN_READY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -60,7 +65,7 @@ impl DaemonClient {
     }
 
     pub fn socket_path(&self) -> PathBuf {
-        self.grafr_dir.join("daemon.sock")
+        default_ipc_endpoint(&self.worktree_root, &self.grafr_dir)
     }
 
     pub fn metadata_path(&self) -> PathBuf {
@@ -141,6 +146,7 @@ impl DaemonClient {
             Some(_) => return Err(DaemonClientError::UnexpectedPayload),
             None => {
                 // Clean up stale socket/metadata files if left behind by an external SIGKILL.
+                #[cfg(unix)]
                 let _ = fs::remove_file(self.socket_path());
                 let _ = fs::remove_file(self.metadata_path());
                 return Ok(false);
@@ -150,7 +156,10 @@ impl DaemonClient {
         let lock_path = self.grafr_dir.join("daemon.lock");
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
+            #[cfg(unix)]
             let files_gone = !self.socket_path().exists() && !self.metadata_path().exists();
+            #[cfg(not(unix))]
+            let files_gone = !self.metadata_path().exists();
             let lock_free = match fs::OpenOptions::new().read(true).write(true).open(&lock_path) {
                 Ok(f) => f.try_lock().is_ok(),
                 Err(_) => true,
@@ -180,23 +189,17 @@ impl DaemonClient {
             Err(_) => return Ok(None),
         };
 
-        let mut stream = match connect_unix_socket(&self.worktree_root, &meta.socket) {
-            Ok(s) => s,
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::NotFound
-                        | std::io::ErrorKind::ConnectionRefused
-                        | std::io::ErrorKind::ConnectionReset
-                ) =>
-            {
-                return Ok(None);
-            }
+        let mut stream = match connect_blocking_ipc(&self.worktree_root, &meta.socket) {
+            Ok(Some(s)) => s,
+            Ok(None) => return Ok(None),
             Err(err) => return Err(DaemonClientError::Io(err)),
         };
 
-        stream.set_write_timeout(Some(IPC_IO_TIMEOUT))?;
-        stream.set_read_timeout(Some(IPC_IO_TIMEOUT))?;
+        #[cfg(unix)]
+        {
+            stream.set_write_timeout(Some(IPC_IO_TIMEOUT))?;
+            stream.set_read_timeout(Some(IPC_IO_TIMEOUT))?;
+        }
 
         let envelope = IpcEnvelope {
             token: meta.token,
@@ -243,8 +246,12 @@ impl DaemonClient {
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0);
+            .stderr(Stdio::null());
+
+        #[cfg(unix)]
+        cmd.process_group(0);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0000_0200 | 0x0000_0008);
 
         let child = cmd.spawn()?;
         Ok(Some(child))
@@ -261,13 +268,8 @@ impl DaemonClient {
         let meta_raw = fs::read_to_string(self.metadata_path())?;
         let meta: DaemonMetadata = serde_json::from_str(&meta_raw)?;
 
-        let std_stream = connect_unix_socket(&self.worktree_root, &meta.socket)?;
-        std_stream.set_read_timeout(None)?;
-        std_stream.set_write_timeout(None)?;
-        std_stream.set_nonblocking(true)?;
-        let stream = tokio::net::UnixStream::from_std(std_stream)?;
-
-        let (read_half, mut write_half) = stream.into_split();
+        let stream = connect_async_ipc(&self.worktree_root, &meta.socket).await?;
+        let (read_half, mut write_half) = tokio::io::split(stream);
         let envelope = IpcEnvelope {
             token: meta.token,
             request: IpcRequest::McpStdio,
@@ -345,6 +347,92 @@ impl DaemonClient {
     }
 }
 
+#[cfg(unix)]
+type BlockingIpcStream = UnixStream;
+
+#[cfg(windows)]
+type BlockingIpcStream = fs::File;
+
+#[cfg(unix)]
+fn connect_blocking_ipc(
+    worktree_root: &Path,
+    socket_path: &Path,
+) -> Result<Option<BlockingIpcStream>, std::io::Error> {
+    match connect_unix_socket(worktree_root, socket_path) {
+        Ok(s) => Ok(Some(s)),
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::ConnectionReset
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(windows)]
+fn connect_blocking_ipc(
+    _worktree_root: &Path,
+    pipe_name: &Path,
+) -> Result<Option<BlockingIpcStream>, std::io::Error> {
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        match fs::OpenOptions::new().read(true).write(true).open(pipe_name) {
+            Ok(file) => return Ok(Some(file)),
+            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound
+                        | std::io::ErrorKind::ConnectionRefused
+                        | std::io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn connect_async_ipc(
+    worktree_root: &Path,
+    socket_path: &Path,
+) -> Result<tokio::net::UnixStream, std::io::Error> {
+    let std_stream = connect_unix_socket(worktree_root, socket_path)?;
+    std_stream.set_read_timeout(None)?;
+    std_stream.set_write_timeout(None)?;
+    std_stream.set_nonblocking(true)?;
+    tokio::net::UnixStream::from_std(std_stream)
+}
+
+#[cfg(windows)]
+async fn connect_async_ipc(
+    _worktree_root: &Path,
+    pipe_name: &Path,
+) -> Result<tokio::net::windows::named_pipe::NamedPipeClient, std::io::Error> {
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        match tokio::net::windows::named_pipe::ClientOptions::new().open(pipe_name) {
+            Ok(client) => return Ok(client),
+            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+#[cfg(unix)]
 fn connect_unix_socket(
     worktree_root: &Path,
     socket_path: &Path,
@@ -362,16 +450,38 @@ fn connect_unix_socket(
 }
 
 fn is_pid_running(pid: u32) -> bool {
-    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
-    if !proc_dir.exists() {
-        return false;
-    }
-    if let Ok(stat) = fs::read_to_string(proc_dir.join("stat"))
-        && let Some(rparen) = stat.rfind(')')
-        && let Some(state_char) = stat[rparen + 1..].trim_start().chars().next()
-        && state_char == 'Z'
+    #[cfg(target_os = "linux")]
     {
-        return false;
+        let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+        if !proc_dir.exists() {
+            return false;
+        }
+        if let Ok(stat) = fs::read_to_string(proc_dir.join("stat"))
+            && let Some(rparen) = stat.rfind(')')
+            && let Some(state_char) = stat[rparen + 1..].trim_start().chars().next()
+            && state_char == 'Z'
+        {
+            return false;
+        }
+        true
     }
-    true
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        // SAFETY: `kill(pid, 0)` only probes process existence without sending a signal.
+        unsafe {
+            libc::kill(pid as libc::pid_t, 0) == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        }
+    }
+    #[cfg(windows)]
+    {
+        let Ok(out) = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+        else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.contains(&format!("\"{pid}\""))
+    }
 }
