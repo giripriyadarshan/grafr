@@ -28,7 +28,7 @@ use crate::languages::sql::extract_sql;
 use crate::languages::typescript::extract_ts_or_js;
 use crate::manifests::extract_manifest;
 use crate::model::{ExtractedFile, FileKind};
-use crate::rdf_emit::emit_actual_quads;
+use crate::rdf_emit::{EmittedEntityDigest, emit_actual_quads};
 use crate::resolve::resolve_cross_file_graph;
 use crate::tier2::{
     compute_tier2_contract_link_quads, compute_tier2_role_quads, run_tier2_sparql_materialization,
@@ -89,6 +89,15 @@ impl PolyglotIndexer {
         worktree_root: &Path,
         store: &GrafrStore,
     ) -> Result<IndexSummary, ExtractError> {
+        let (summary, _digests) = self.index_into_store_with_digests(worktree_root, store)?;
+        Ok(summary)
+    }
+
+    pub fn index_into_store_with_digests(
+        &self,
+        worktree_root: &Path,
+        store: &GrafrStore,
+    ) -> Result<(IndexSummary, Vec<EmittedEntityDigest>), ExtractError> {
         let config_path = worktree_root.join(".grafr/config.toml");
         let config = if config_path.is_file() {
             GrafrConfig::load(&config_path)?
@@ -138,27 +147,30 @@ impl PolyglotIndexer {
 
         // Pass 2: Cross-file import & symbol resolution (`resolved` vs `heuristic`) + ExternalSymbol minting.
         let pass2 = resolve_cross_file_graph(&extracted_files);
-        let (mut quads, entities_extracted, parse_error_modules) =
-            emit_actual_quads(&extracted_files, &pass2);
+        let emitted = emit_actual_quads(&extracted_files, &pass2);
+        let mut quads = emitted.quads;
 
         // Tier 2: Deterministic ArchitecturalRole & cross-boundary ContractLink materialization
         // plus custom `.grafr/queries/*.rq` SPARQL overrides.
         quads.extend(compute_tier2_role_quads(&extracted_files, &pass2));
         quads.extend(compute_tier2_contract_link_quads(&extracted_files));
-        store.bulk_replace_actual_graph(&quads)?;
+        store.bulk_replace_unique_actual_graph(&quads)?;
         run_tier2_sparql_materialization(worktree_root, store)?;
         let graphs = store.quad_counts()?;
 
-        Ok(IndexSummary {
-            files_indexed,
-            entities_extracted,
-            external_symbols: pass2.external_symbols.len(),
-            relations_resolved: pass2.resolved_count,
-            relations_heuristic: pass2.heuristic_count,
-            parse_error_modules,
-            graphs,
-            ..IndexSummary::default()
-        })
+        Ok((
+            IndexSummary {
+                files_indexed,
+                entities_extracted: emitted.entities_count,
+                external_symbols: pass2.external_symbols.len(),
+                relations_resolved: pass2.resolved_count,
+                relations_heuristic: pass2.heuristic_count,
+                parse_error_modules: emitted.parse_error_modules,
+                graphs,
+                ..IndexSummary::default()
+            },
+            emitted.entity_digests,
+        ))
     }
 }
 

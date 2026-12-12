@@ -795,6 +795,12 @@ fn handle_watched_filesystem_batch(state: &SharedDaemonState, changed_paths: &[P
         let _ = reload_daemon_config(state);
     }
 
+    // Avoid racing pre-emptive background indexing against an incoming cold `grafr init` / `grafr index`
+    // IPC request before the daemon has served its initial index pass.
+    if state.needs_initial_index.load(Ordering::SeqCst) {
+        return;
+    }
+
     let store = state.store.lock().expect("lock GrafrStore");
     let canonical_changed = store.canonical_files_changed_on_disk();
     if !canonical_changed && !touches_source_or_queries {

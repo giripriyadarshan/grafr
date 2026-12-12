@@ -16,7 +16,7 @@ use crate::daemon::protocol::{
 };
 
 const SPAWN_READY_TIMEOUT: Duration = Duration::from_secs(10);
-const IPC_IO_TIMEOUT: Duration = Duration::from_secs(30);
+const IPC_IO_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Error)]
 pub enum DaemonClientError {

@@ -1,0 +1,177 @@
+# Cross-platform v0.1.0+ release workflow for `grafr` (cargo-dist 0.34.0 + SLSA build provenance attestations)
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_DIST_VERSION: "0.34.0"
+
+jobs:
+  plan:
+    name: Plan cargo-dist Release
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      manifest: ${{ steps.plan.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install cargo-dist 0.34.0
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -LsSf \
+            "https://github.com/axodotdev/cargo-dist/releases/download/v${CARGO_DIST_VERSION}/cargo-dist-installer.sh" | sh
+
+      - name: Plan release artifacts and installers (shell, powershell, homebrew)
+        id: plan
+        shell: bash
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME:-v0.1.0}"
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          dist plan --tag="${TAG_NAME}" --output-format=json > dist-manifest.json
+          echo "manifest<<EOF" >> "$GITHUB_OUTPUT"
+          cat dist-manifest.json >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+
+      - name: Upload dist plan manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-plan-manifest
+          path: dist-manifest.json
+
+  build-local-artifacts:
+    name: Build Standalone Binary (${{ matrix.target }})
+    needs: plan
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            dist_args: "--artifacts=local --target=x86_64-unknown-linux-gnu"
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            dist_args: "--artifacts=local --target=aarch64-unknown-linux-gnu"
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+            dist_args: "--artifacts=local --target=x86_64-apple-darwin"
+          - target: aarch64-apple-darwin
+            os: macos-15
+            dist_args: "--artifacts=local --target=aarch64-apple-darwin"
+          - target: x86_64-pc-windows-msvc
+            os: windows-2022
+            dist_args: "--artifacts=local --target=x86_64-pc-windows-msvc"
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22 for embedded Visual Graph Studio (`web/`)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build `web/` frontend bundle before Cargo embeds assets
+        shell: bash
+        run: |
+          if [ -f web/package.json ]; then
+            if [ -f web/package-lock.json ]; then
+              npm --prefix web ci
+            else
+              npm --prefix web install
+            fi
+            npm --prefix web run build
+          fi
+
+      - name: Install Rust stable toolchain for ${{ matrix.target }}
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install cargo-dist 0.34.0
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            powershell -ExecutionPolicy ByPass -c "irm https://github.com/axodotdev/cargo-dist/releases/download/v$env:CARGO_DIST_VERSION/cargo-dist-installer.ps1 | iex"
+          else
+            curl --proto '=https' --tlsv1.2 -LsSf \
+              "https://github.com/axodotdev/cargo-dist/releases/download/v${CARGO_DIST_VERSION}/cargo-dist-installer.sh" | sh
+          fi
+
+      - name: Build and package `grafr` with `[profile.dist]`
+        shell: bash
+        run: |
+          dist build --tag="${{ needs.plan.outputs.tag }}" --output-format=json ${{ matrix.dist_args }} > dist-local-manifest.json
+
+      - name: Attest SLSA build provenance for ${{ matrix.target }} archives
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "target/distrib/*"
+
+      - name: Upload platform release archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-${{ matrix.target }}
+          path: target/distrib/*
+
+  build-global-installers-and-publish:
+    name: Package Installers, Attest & Publish GitHub Release
+    needs:
+      - plan
+      - build-local-artifacts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install cargo-dist 0.34.0
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -LsSf \
+            "https://github.com/axodotdev/cargo-dist/releases/download/v${CARGO_DIST_VERSION}/cargo-dist-installer.sh" | sh
+
+      - name: Download all 5 platform archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: artifacts-*
+          path: target/distrib
+          merge-multiple: true
+
+      - name: Generate global installers (shell, powershell, homebrew) and checksums
+        shell: bash
+        run: |
+          dist build --tag="${{ needs.plan.outputs.tag }}" --artifacts=global --output-format=json > target/distrib/dist-manifest.json
+
+      - name: Generate SLSA build provenance attestations for release archives & installers
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "target/distrib/*"
+
+      - name: Publish GitHub Release artifacts and installers
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.plan.outputs.tag }}
+          generate_release_notes: true
+          files: target/distrib/*

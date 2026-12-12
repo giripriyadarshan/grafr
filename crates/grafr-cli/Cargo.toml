@@ -4,6 +4,13 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "Single-binary CLI, per-worktree daemon, MCP server, and embedded visual studio for Grafr"
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["architecture", "code-graph", "mcp", "rdf", "shacl"]
+categories = ["command-line-utilities", "development-tools"]
+default-run = "grafr"
 
 [[bin]]
 name = "grafr"
@@ -29,3 +36,4 @@ oxttl.workspace = true
 reqwest.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 tokio-tungstenite.workspace = true
+toml.workspace = true

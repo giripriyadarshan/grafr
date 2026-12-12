@@ -72,6 +72,7 @@ pub struct GrafrStore {
     grafr_dir: PathBuf,
     store: Store,
     last_canonical_digests: Mutex<BTreeMap<PathBuf, blake3::Hash>>,
+    cached_actual_quad_count: Mutex<Option<usize>>,
 }
 
 impl GrafrStore {
@@ -87,6 +88,7 @@ impl GrafrStore {
             grafr_dir,
             store,
             last_canonical_digests: Mutex::new(BTreeMap::new()),
+            cached_actual_quad_count: Mutex::new(None),
         };
         this.reload_canonical_graphs()?;
         Ok(this)
@@ -187,15 +189,39 @@ impl GrafrStore {
         self.quad_counts()
     }
 
-    /// Counts quads currently loaded in each of the five Named Graphs.
+    /// Counts quads currently loaded in each of the five Named Graphs without allocating or sorting vectors.
     pub fn quad_counts(&self) -> Result<GraphQuadCounts, StoreError> {
         Ok(GraphQuadCounts {
-            ontology: self.collect_graph_quads(GraphKind::Ontology)?.len(),
-            vocabulary: self.collect_graph_quads(GraphKind::Vocabulary)?.len(),
-            actual: self.collect_graph_quads(GraphKind::Actual)?.len(),
-            semantic: self.collect_graph_quads(GraphKind::Semantic)?.len(),
-            desired: self.collect_graph_quads(GraphKind::Desired)?.len(),
+            ontology: self.count_graph_quads(GraphKind::Ontology)?,
+            vocabulary: self.count_graph_quads(GraphKind::Vocabulary)?,
+            actual: self.count_graph_quads(GraphKind::Actual)?,
+            semantic: self.count_graph_quads(GraphKind::Semantic)?,
+            desired: self.count_graph_quads(GraphKind::Desired)?,
         })
+    }
+
+    pub fn count_graph_quads(&self, kind: GraphKind) -> Result<usize, StoreError> {
+        if kind == GraphKind::Actual
+            && let Some(cached) = *self
+                .cached_actual_quad_count
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+        {
+            return Ok(cached);
+        }
+        let graph_ref = GraphNameRef::NamedNode(NamedNodeRef::new_unchecked(kind.iri()));
+        let mut count = 0usize;
+        for item in self.store.quads_for_pattern(None, None, None, Some(graph_ref)) {
+            let _ = item?;
+            count += 1;
+        }
+        if kind == GraphKind::Actual {
+            *self
+                .cached_actual_quad_count
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(count);
+        }
+        Ok(count)
     }
 
     /// Executes a strictly read-only SPARQL 1.1 query (`SELECT`, `ASK`, `CONSTRUCT`, `DESCRIBE`)
@@ -335,6 +361,12 @@ impl GrafrStore {
     }
 
     pub fn replace_named_graph(&self, kind: GraphKind, quads: &[Quad]) -> Result<(), StoreError> {
+        if kind == GraphKind::Actual {
+            *self
+                .cached_actual_quad_count
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+        }
         for q in quads {
             validate_quad_no_blank_nodes(q, kind.iri())?;
         }
@@ -356,17 +388,57 @@ impl GrafrStore {
     /// Replaces `urn:grafr:graph:actual` using Oxigraph's batched `BulkLoader` for fast cold
     /// and full-worktree two-pass structural indexing while enforcing zero blank nodes.
     pub fn bulk_replace_actual_graph(&self, quads: &[Quad]) -> Result<(), StoreError> {
+        self.bulk_replace_actual_graph_inner(quads, false)
+    }
+
+    /// Replaces `urn:grafr:graph:actual` when `quads` are already guaranteed unique in
+    /// `urn:grafr:graph:actual`, recording the exact quad count without re-scanning RocksDB.
+    pub fn bulk_replace_unique_actual_graph(&self, quads: &[Quad]) -> Result<(), StoreError> {
+        self.bulk_replace_actual_graph_inner(quads, true)
+    }
+
+    fn bulk_replace_actual_graph_inner(
+        &self,
+        quads: &[Quad],
+        known_unique_in_actual: bool,
+    ) -> Result<(), StoreError> {
+        *self
+            .cached_actual_quad_count
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
         for q in quads {
             validate_quad_no_blank_nodes(q, GraphKind::Actual.iri())?;
         }
-        let normalized = normalize_quads_into_graph(quads, GraphKind::Actual);
         let graph_ref =
             GraphNameRef::NamedNode(NamedNodeRef::new_unchecked(GraphKind::Actual.iri()));
-        self.store.clear_graph(graph_ref)?;
-        if !normalized.is_empty() {
+        if self
+            .store
+            .quads_for_pattern(None, None, None, Some(graph_ref))
+            .next()
+            .is_some()
+        {
+            self.store.clear_graph(graph_ref)?;
+        }
+        if !quads.is_empty() {
+            let actual_graph = GraphKind::Actual.named_node();
+            let actual_iri = GraphKind::Actual.iri();
             let mut loader = self.store.bulk_loader();
-            loader.load_quads(normalized)?;
+            loader.load_quads(quads.iter().map(|q| match &q.graph_name {
+                GraphName::NamedNode(n) if n.as_str() == actual_iri => q.clone(),
+                _ => Quad::new(
+                    q.subject.clone(),
+                    q.predicate.clone(),
+                    q.object.clone(),
+                    actual_graph.clone(),
+                ),
+            }))?;
             loader.commit()?;
+        }
+        if known_unique_in_actual || quads.is_empty() {
+            *self
+                .cached_actual_quad_count
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(quads.len());
         }
         Ok(())
     }
@@ -377,6 +449,10 @@ impl GrafrStore {
         &self,
         sparql_update: &str,
     ) -> Result<(), StoreError> {
+        *self
+            .cached_actual_quad_count
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
         let snap_ontology = self.collect_graph_quads(GraphKind::Ontology)?;
         let snap_vocabulary = self.collect_graph_quads(GraphKind::Vocabulary)?;
         let snap_actual = self.collect_graph_quads(GraphKind::Actual)?;

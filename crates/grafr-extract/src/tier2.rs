@@ -409,16 +409,14 @@ pub fn compute_tier2_contract_link_quads(files: &[ExtractedFile]) -> Vec<Quad> {
     quads
 }
 
-/// Executes built-in deterministic Tier-2 SPARQL `INSERT` rules and any optional project-specific
-/// `.grafr/queries/*.rq` SPARQL `INSERT` overrides against `urn:grafr:graph:actual`.
+/// Executes any optional project-specific `.grafr/queries/*.rq` SPARQL `INSERT` overrides
+/// (followed by built-in consistency rules if custom overrides added endpoints or datastore links)
+/// against `urn:grafr:graph:actual`. When no custom `.rq` files exist, built-in Tier-2 roles and
+/// contract links are already materialized directly into the `BulkLoader` batch.
 pub fn run_tier2_sparql_materialization(
     worktree_root: &Path,
     store: &GrafrStore,
 ) -> Result<(), ExtractError> {
-    for builtin in BUILTIN_TIER2_SPARQL_UPDATES {
-        store.execute_actual_materialization_update(builtin)?;
-    }
-
     let queries_dir = worktree_root.join(".grafr/queries");
     if !queries_dir.is_dir() {
         return Ok(());
@@ -429,8 +427,12 @@ pub fn run_tier2_sparql_materialization(
         .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("rq"))
         .collect();
     rq_files.sort();
+    if rq_files.is_empty() {
+        return Ok(());
+    }
 
     let prefixes = canonical_prefixes();
+    let mut executed_custom = false;
     for rq_path in rq_files {
         let raw = fs::read_to_string(&rq_path)?;
         if raw.trim().is_empty() {
@@ -438,6 +440,13 @@ pub fn run_tier2_sparql_materialization(
         }
         let prepared = inject_missing_prefixes(&raw, &prefixes);
         store.execute_actual_materialization_update(&prepared)?;
+        executed_custom = true;
+    }
+
+    if executed_custom {
+        for builtin in BUILTIN_TIER2_SPARQL_UPDATES {
+            store.execute_actual_materialization_update(builtin)?;
+        }
     }
 
     Ok(())

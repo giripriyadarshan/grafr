@@ -9,6 +9,9 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.91"
 license = "MIT OR Apache-2.0"
+description = "Local-first W3C semantic codebase graph, architectural control plane, and verification oracle"
+repository = "https://github.com/grafr-dev/grafr"
+homepage = "https://grafr.dev"
 
 [workspace.dependencies]
 # Internal workspace crates
@@ -66,3 +69,8 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["full"] }
 toml = "1.2.3"
+
+# The profile that 'dist' (cargo-dist) builds release binaries with
+[profile.dist]
+inherits = "release"
+lto = "thin"

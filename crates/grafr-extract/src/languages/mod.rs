@@ -146,13 +146,19 @@ fn strip_comments(raw: &str, kind: FileKind) -> String {
             i += 3;
             while i < bytes.len() {
                 if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    let ch = raw[i..].chars().next().unwrap_or(' ');
-                    out.push(ch);
-                    i += ch.len_utf8();
-                    if i < bytes.len() {
-                        let next_ch = raw[i..].chars().next().unwrap_or(' ');
-                        out.push(next_ch);
-                        i += next_ch.len_utf8();
+                    if bytes[i].is_ascii() && bytes[i + 1].is_ascii() {
+                        out.push(bytes[i] as char);
+                        out.push(bytes[i + 1] as char);
+                        i += 2;
+                    } else {
+                        let ch = raw[i..].chars().next().unwrap_or(' ');
+                        out.push(ch);
+                        i += ch.len_utf8();
+                        if i < bytes.len() {
+                            let next_ch = raw[i..].chars().next().unwrap_or(' ');
+                            out.push(next_ch);
+                            i += next_ch.len_utf8();
+                        }
                     }
                     continue;
                 }
@@ -167,9 +173,14 @@ fn strip_comments(raw: &str, kind: FileKind) -> String {
                     i += 3;
                     break;
                 }
-                let ch = raw[i..].chars().next().unwrap_or(' ');
-                out.push(ch);
-                i += ch.len_utf8();
+                if bytes[i].is_ascii() {
+                    out.push(bytes[i] as char);
+                    i += 1;
+                } else {
+                    let ch = raw[i..].chars().next().unwrap_or(' ');
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
             }
             continue;
         }
@@ -177,7 +188,7 @@ fn strip_comments(raw: &str, kind: FileKind) -> String {
         // Standard single/double/backtick quoted strings
         if matches!(b, b'"' | b'\'' | b'`') {
             // Note: Rust lifetimes `'a` are not string literals!
-            if kind == FileKind::Rust && b == b'\'' && !is_rust_char_literal(bytes, i) {
+            if kind == FileKind::Rust && b == b'\'' && !is_rust_char_literal(raw, bytes, i) {
                 out.push('\'');
                 i += 1;
                 continue;
@@ -187,21 +198,33 @@ fn strip_comments(raw: &str, kind: FileKind) -> String {
             i += 1;
             while i < bytes.len() {
                 if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    let ch = raw[i..].chars().next().unwrap_or(' ');
-                    out.push(ch);
-                    i += ch.len_utf8();
-                    if i < bytes.len() {
-                        let next_ch = raw[i..].chars().next().unwrap_or(' ');
-                        out.push(next_ch);
-                        i += next_ch.len_utf8();
+                    if bytes[i].is_ascii() && bytes[i + 1].is_ascii() {
+                        out.push(bytes[i] as char);
+                        out.push(bytes[i + 1] as char);
+                        i += 2;
+                    } else {
+                        let ch = raw[i..].chars().next().unwrap_or(' ');
+                        out.push(ch);
+                        i += ch.len_utf8();
+                        if i < bytes.len() {
+                            let next_ch = raw[i..].chars().next().unwrap_or(' ');
+                            out.push(next_ch);
+                            i += next_ch.len_utf8();
+                        }
                     }
                     continue;
                 }
-                let ch = raw[i..].chars().next().unwrap_or(' ');
-                out.push(ch);
-                i += ch.len_utf8();
-                if ch as u8 == quote {
-                    break;
+                if bytes[i].is_ascii() {
+                    let cur = bytes[i];
+                    out.push(cur as char);
+                    i += 1;
+                    if cur == quote {
+                        break;
+                    }
+                } else {
+                    let ch = raw[i..].chars().next().unwrap_or(' ');
+                    out.push(ch);
+                    i += ch.len_utf8();
                 }
             }
             continue;
@@ -248,15 +271,20 @@ fn strip_comments(raw: &str, kind: FileKind) -> String {
             continue;
         }
 
-        let ch = raw[i..].chars().next().unwrap_or(' ');
-        out.push(ch);
-        i += ch.len_utf8();
+        if b.is_ascii() {
+            out.push(b as char);
+            i += 1;
+        } else {
+            let ch = raw[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            i += ch.len_utf8();
+        }
     }
 
     out
 }
 
-fn is_rust_char_literal(bytes: &[u8], quote_idx: usize) -> bool {
+fn is_rust_char_literal(raw: &str, bytes: &[u8], quote_idx: usize) -> bool {
     if quote_idx + 2 >= bytes.len() {
         return false;
     }
@@ -265,9 +293,11 @@ fn is_rust_char_literal(bytes: &[u8], quote_idx: usize) -> bool {
         let limit = (quote_idx + 8).min(bytes.len());
         return bytes[quote_idx + 2..limit].contains(&b'\'');
     }
-    // Single UTF-8 char followed immediately by closing `'`
-    let rest = std::str::from_utf8(&bytes[quote_idx + 1..]).unwrap_or("");
-    let mut chars = rest.chars();
+    if bytes[quote_idx + 1].is_ascii() {
+        return bytes[quote_idx + 2] == b'\'';
+    }
+    // Single multi-byte UTF-8 char followed immediately by closing `'`
+    let mut chars = raw[quote_idx + 1..].chars();
     let _first = chars.next();
     chars.next() == Some('\'')
 }
