@@ -5,3 +5,4 @@ node_modules/
 .grafr/db/
 .grafr/daemon.json
 .grafr/daemon.sock
+.grafr/daemon.lock

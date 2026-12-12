@@ -1,0 +1,543 @@
+//! Auto-spawned per-worktree background daemon owning `.grafr/db/`, `.grafr/daemon.sock`,
+//! `0600` `.grafr/daemon.json`, loopback `127.0.0.1:<port>` listener, and inactivity shutdown.
+
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use thiserror::Error;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
+use tokio::sync::{Notify, watch};
+
+use crate::config::{ConfigError, GrafrConfig};
+use crate::daemon::protocol::{
+    DaemonMetadata, DaemonStatusReport, IpcEnvelope, IpcPayload, IpcRequest, IpcResponse,
+};
+use crate::store::{GrafrStore, StoreError};
+
+#[derive(Debug, Error)]
+pub enum DaemonServerError {
+    #[error("I/O error in worktree daemon: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+
+    #[error(transparent)]
+    Store(#[from] StoreError),
+
+    #[error("JSON serialization error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+const INITIAL_SPAWN_GRACE: Duration = Duration::from_secs(2);
+
+struct ActivityTracker {
+    active_sessions: AtomicUsize,
+    has_served_session: AtomicBool,
+    last_activity: Mutex<Instant>,
+    idle_timeout: Mutex<Duration>,
+    wakeup: Notify,
+}
+
+impl ActivityTracker {
+    fn new(initial_idle_timeout: Duration) -> Self {
+        Self {
+            active_sessions: AtomicUsize::new(0),
+            has_served_session: AtomicBool::new(false),
+            last_activity: Mutex::new(Instant::now()),
+            idle_timeout: Mutex::new(initial_idle_timeout),
+            wakeup: Notify::new(),
+        }
+    }
+
+    fn enter_session(self: &Arc<Self>) -> SessionGuard {
+        self.has_served_session.store(true, Ordering::SeqCst);
+        self.active_sessions.fetch_add(1, Ordering::SeqCst);
+        *self.last_activity.lock().expect("lock last_activity") = Instant::now();
+        SessionGuard {
+            tracker: Arc::clone(self),
+        }
+    }
+
+    fn touch(&self) {
+        *self.last_activity.lock().expect("lock last_activity") = Instant::now();
+    }
+
+    fn set_idle_timeout(&self, updated: Duration) {
+        *self.idle_timeout.lock().expect("lock idle_timeout") = updated;
+        *self.last_activity.lock().expect("lock last_activity") = Instant::now();
+        self.wakeup.notify_waiters();
+    }
+
+    fn idle_remaining(&self) -> Option<Duration> {
+        let configured = *self.idle_timeout.lock().expect("lock idle_timeout");
+        let effective = if self.has_served_session.load(Ordering::SeqCst) {
+            configured
+        } else {
+            configured.max(INITIAL_SPAWN_GRACE)
+        };
+
+        if self.active_sessions.load(Ordering::SeqCst) > 0 {
+            return Some(effective);
+        }
+        let elapsed = self
+            .last_activity
+            .lock()
+            .expect("lock last_activity")
+            .elapsed();
+        if elapsed >= effective {
+            None
+        } else {
+            Some(effective - elapsed)
+        }
+    }
+}
+
+struct SessionGuard {
+    tracker: Arc<ActivityTracker>,
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        *self
+            .tracker
+            .last_activity
+            .lock()
+            .expect("lock last_activity") = Instant::now();
+        self.tracker.active_sessions.fetch_sub(1, Ordering::SeqCst);
+        self.tracker.wakeup.notify_waiters();
+    }
+}
+
+struct SharedDaemonState {
+    worktree_root: PathBuf,
+    socket_path: PathBuf,
+    pid: u32,
+    port: u16,
+    token: String,
+    started_at: Instant,
+    store: Mutex<GrafrStore>,
+    activity: Arc<ActivityTracker>,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+/// Runs the per-worktree daemon until explicit `Shutdown` or inactivity timeout elapses.
+///
+/// If another daemon process already holds `.grafr/daemon.lock` for `worktree_root`,
+/// exits cleanly (`Ok(())`) without touching RocksDB or socket files.
+pub async fn run_worktree_daemon(worktree_root: &Path) -> Result<(), DaemonServerError> {
+    let canonical_root =
+        fs::canonicalize(worktree_root).unwrap_or_else(|_| worktree_root.to_path_buf());
+    let grafr_dir = canonical_root.join(".grafr");
+    fs::create_dir_all(&grafr_dir)?;
+
+    // 1. Acquire exclusive per-worktree OS advisory lock before opening RocksDB or sockets.
+    let lock_path = grafr_dir.join("daemon.lock");
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&lock_path)?;
+    match lock_file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            // Another daemon won the startup race for this worktree.
+            return Ok(());
+        }
+        Err(std::fs::TryLockError::Error(io_err)) => return Err(DaemonServerError::Io(io_err)),
+    }
+
+    // 2. Load `.grafr/config.toml` (falling back to defaults if absent).
+    let config_path = grafr_dir.join("config.toml");
+    let config = if config_path.is_file() {
+        GrafrConfig::load(&config_path)?
+    } else {
+        GrafrConfig::default()
+    };
+    let preferred_port = config.daemon.effective_preferred_port();
+    let idle_timeout = config.daemon.effective_idle_timeout();
+
+    // 3. Exclusively open the worktree's RocksDB-backed Oxigraph cache.
+    let store = GrafrStore::open_worktree(&canonical_root)?;
+
+    // 4. Bind `127.0.0.1:<preferred_port>`, automatically falling back to a free loopback port if occupied.
+    let tcp_listener = match TcpListener::bind(("127.0.0.1", preferred_port)).await {
+        Ok(listener) => listener,
+        Err(_) => TcpListener::bind(("127.0.0.1", 0)).await?,
+    };
+    let bound_port = tcp_listener.local_addr()?.port();
+
+    // 5. Bind per-worktree local IPC socket (`.grafr/daemon.sock`) with `0600` permissions.
+    let socket_path = grafr_dir.join("daemon.sock");
+    if socket_path.exists() {
+        let _ = fs::remove_file(&socket_path);
+    }
+    let unix_listener = bind_unix_socket(&canonical_root, &socket_path)?;
+    fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))?;
+
+    // 6. Generate 256-bit cryptographic session token and atomically publish `0600` `.grafr/daemon.json`.
+    let token = generate_cryptographic_token()?;
+    let pid = std::process::id();
+    let metadata = DaemonMetadata {
+        pid,
+        port: bound_port,
+        socket: socket_path.clone(),
+        token: token.clone(),
+    };
+    let daemon_json_path = grafr_dir.join("daemon.json");
+    write_0600_daemon_json(&daemon_json_path, &metadata)?;
+
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let activity = Arc::new(ActivityTracker::new(idle_timeout));
+    let state = Arc::new(SharedDaemonState {
+        worktree_root: canonical_root,
+        socket_path: socket_path.clone(),
+        pid,
+        port: bound_port,
+        token,
+        started_at: Instant::now(),
+        store: Mutex::new(store),
+        activity: Arc::clone(&activity),
+        shutdown_tx,
+    });
+
+    // 7. Accept IPC clients, loopback HTTP probes, shutdown notifications, and idle expiration.
+    let mut active_tasks = tokio::task::JoinSet::new();
+    while let Some(rem) = activity.idle_remaining() {
+        let sleep_dur = rem.max(Duration::from_millis(5));
+
+        tokio::select! {
+            biased;
+
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+
+            accept_res = unix_listener.accept() => {
+                if let Ok((stream, _addr)) = accept_res {
+                    let st = Arc::clone(&state);
+                    let guard = st.activity.enter_session();
+                    active_tasks.spawn(async move {
+                        let _guard = guard;
+                        let _ = handle_ipc_connection(stream, st).await;
+                    });
+                }
+            }
+
+            tcp_res = tcp_listener.accept() => {
+                if let Ok((stream, _addr)) = tcp_res {
+                    let st = Arc::clone(&state);
+                    let guard = st.activity.enter_session();
+                    active_tasks.spawn(async move {
+                        let _guard = guard;
+                        let _ = handle_http_probe(stream, st).await;
+                    });
+                }
+            }
+
+            () = activity.wakeup.notified() => {
+                if activity.idle_remaining().is_none() {
+                    break;
+                }
+            }
+
+            () = tokio::time::sleep(sleep_dur) => {
+                if activity.idle_remaining().is_none() {
+                    break;
+                }
+            }
+        }
+
+        while active_tasks.try_join_next().is_some() {}
+    }
+
+    // Drain in-flight responses, close RocksDB completely, then unlink socket/metadata and release lock.
+    drop(unix_listener);
+    drop(tcp_listener);
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while active_tasks.join_next().await.is_some() {}
+    })
+    .await;
+
+    drop(state);
+    let _ = fs::remove_file(&socket_path);
+    let _ = fs::remove_file(&daemon_json_path);
+    drop(lock_file);
+    Ok(())
+}
+
+async fn handle_ipc_connection(
+    stream: UnixStream,
+    state: Arc<SharedDaemonState>,
+) -> Result<(), std::io::Error> {
+    let (reader, mut writer) = stream.into_split();
+    let mut lines = BufReader::new(reader).lines();
+
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        state.activity.touch();
+
+        let (response, trigger_shutdown) = match serde_json::from_str::<IpcEnvelope>(&line) {
+            Ok(envelope) => {
+                if !constant_time_token_eq(&envelope.token, &state.token) {
+                    (
+                        IpcResponse::Error {
+                            code: "unauthorized".to_string(),
+                            message: "invalid daemon session token".to_string(),
+                        },
+                        false,
+                    )
+                } else {
+                    dispatch_ipc_request(&state, envelope.request)
+                }
+            }
+            Err(err) => (
+                IpcResponse::Error {
+                    code: "bad_request".to_string(),
+                    message: format!("malformed IPC request JSON: {err}"),
+                },
+                false,
+            ),
+        };
+
+        let mut encoded = serde_json::to_vec(&response).unwrap_or_else(|_| {
+            b"{\"status\":\"error\",\"code\":\"internal\",\"message\":\"serialization error\"}"
+                .to_vec()
+        });
+        encoded.push(b'\n');
+        writer.write_all(&encoded).await?;
+        writer.flush().await?;
+
+        if trigger_shutdown {
+            let _ = state.shutdown_tx.send(true);
+            break;
+        }
+    }
+
+    Ok(())
+}
+
+fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcResponse, bool) {
+    match request {
+        IpcRequest::Status => {
+            let store = state.store.lock().expect("lock GrafrStore");
+            match store.quad_counts() {
+                Ok(counts) => (
+                    IpcResponse::Ok {
+                        payload: IpcPayload::DaemonStatus(DaemonStatusReport {
+                            running: true,
+                            worktree: state.worktree_root.clone(),
+                            pid: Some(state.pid),
+                            port: Some(state.port),
+                            socket: state.socket_path.clone(),
+                            uptime_ms: Some(state.started_at.elapsed().as_millis() as u64),
+                            graphs: Some(counts),
+                        }),
+                    },
+                    false,
+                ),
+                Err(err) => (
+                    IpcResponse::Error {
+                        code: "store_error".to_string(),
+                        message: err.to_string(),
+                    },
+                    false,
+                ),
+            }
+        }
+        IpcRequest::ReloadCanonical => {
+            let config_path = state.worktree_root.join(".grafr/config.toml");
+            if config_path.is_file() {
+                match GrafrConfig::load(&config_path) {
+                    Ok(cfg) => state
+                        .activity
+                        .set_idle_timeout(cfg.daemon.effective_idle_timeout()),
+                    Err(err) => {
+                        return (
+                            IpcResponse::Error {
+                                code: "config_error".to_string(),
+                                message: err.to_string(),
+                            },
+                            false,
+                        );
+                    }
+                }
+            }
+            let store = state.store.lock().expect("lock GrafrStore");
+            match store.reload_canonical_graphs() {
+                Ok(graphs) => (
+                    IpcResponse::Ok {
+                        payload: IpcPayload::GraphsReloaded { graphs },
+                    },
+                    false,
+                ),
+                Err(err) => (
+                    IpcResponse::Error {
+                        code: "reload_failed".to_string(),
+                        message: err.to_string(),
+                    },
+                    false,
+                ),
+            }
+        }
+        IpcRequest::QuerySparql { query, format } => {
+            let store = state.store.lock().expect("lock GrafrStore");
+            match store.execute_query(&query, format) {
+                Ok(output) => (
+                    IpcResponse::Ok {
+                        payload: IpcPayload::QueryOutput { output },
+                    },
+                    false,
+                ),
+                Err(err) => (
+                    IpcResponse::Error {
+                        code: "query_failed".to_string(),
+                        message: err.to_string(),
+                    },
+                    false,
+                ),
+            }
+        }
+        IpcRequest::UpdateSparql { update } => {
+            let store = state.store.lock().expect("lock GrafrStore");
+            match store.execute_confirmed_update(&update) {
+                Ok(graphs) => (
+                    IpcResponse::Ok {
+                        payload: IpcPayload::UpdateApplied { graphs },
+                    },
+                    false,
+                ),
+                Err(err) => (
+                    IpcResponse::Error {
+                        code: "update_failed".to_string(),
+                        message: err.to_string(),
+                    },
+                    false,
+                ),
+            }
+        }
+        IpcRequest::Shutdown => (
+            IpcResponse::Ok {
+                payload: IpcPayload::ShuttingDown,
+            },
+            true,
+        ),
+    }
+}
+
+/// Minimal authenticated HTTP/1.1 loopback listener holding `127.0.0.1:<port>` for worktree
+/// port isolation (extended with full `/api/v1` and `/mcp` routes in downstream tickets).
+async fn handle_http_probe(
+    mut stream: TcpStream,
+    state: Arc<SharedDaemonState>,
+) -> Result<(), std::io::Error> {
+    let mut buf = [0u8; 4096];
+    let n = match tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await {
+        Ok(Ok(n)) if n > 0 => n,
+        _ => return Ok(()),
+    };
+    let req_text = String::from_utf8_lossy(&buf[..n]);
+    let expected_auth = format!("Bearer {}", state.token);
+    let authorized = req_text.lines().any(|line| {
+        if let Some((name, val)) = line.split_once(':') {
+            name.trim().eq_ignore_ascii_case("authorization")
+                && constant_time_token_eq(val.trim(), &expected_auth)
+        } else {
+            false
+        }
+    });
+
+    let (status_line, body) = if authorized {
+        (
+            "HTTP/1.1 200 OK",
+            serde_json::json!({
+                "status": "ok",
+                "pid": state.pid,
+                "port": state.port,
+            })
+            .to_string(),
+        )
+    } else {
+        (
+            "HTTP/1.1 401 Unauthorized",
+            "{\"error\":\"unauthorized\"}".to_string(),
+        )
+    };
+
+    let resp = format!(
+        "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(resp.as_bytes()).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+fn bind_unix_socket(worktree_root: &Path, socket_path: &Path) -> Result<UnixListener, std::io::Error> {
+    if socket_path.as_os_str().len() < 100 {
+        return UnixListener::bind(socket_path);
+    }
+    // Fallback for deeply nested filesystem paths near OS `SUN_LEN` (~104-108 bytes).
+    let prev_dir = std::env::current_dir().ok();
+    std::env::set_current_dir(worktree_root)?;
+    let bind_res = UnixListener::bind(".grafr/daemon.sock");
+    if let Some(prev) = prev_dir {
+        let _ = std::env::set_current_dir(prev);
+    }
+    bind_res
+}
+
+fn write_0600_daemon_json(path: &Path, metadata: &DaemonMetadata) -> Result<(), DaemonServerError> {
+    let tmp_path = path.with_extension("json.tmp");
+    let _ = fs::remove_file(&tmp_path);
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp_path)?;
+    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+    let mut encoded = serde_json::to_vec_pretty(metadata)?;
+    encoded.push(b'\n');
+    file.write_all(&encoded)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp_path, path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+fn generate_cryptographic_token() -> Result<String, std::io::Error> {
+    let mut raw = [0u8; 32];
+    let mut urandom = fs::File::open("/dev/urandom")?;
+    urandom.read_exact(&mut raw)?;
+    let mut hex = String::with_capacity(64);
+    for b in raw {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    Ok(hex)
+}
+
+fn constant_time_token_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}

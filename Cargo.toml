@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/*",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# Internal workspace crates
+grafr-core = { path = "crates/grafr-core" }
+grafr-test-support = { path = "crates/grafr-test-support" }
+
+# RDF 1.1 Quadstore, SPARQL 1.1 & Turtle/TriG Serialization (strict W3C RDF 1.1, no rdf-12)
+oxigraph = "0.5.14"
+oxrdf = "0.3.6"
+oxttl = "0.2.6"
+
+# Async Runtime, CLI, Serialization, Hashing & Utilities
+anyhow = "1.0.105"
+blake3 = "1.8.9"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["full"] }
+toml = "1.2.3"
