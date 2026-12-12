@@ -1,0 +1,9 @@
+{
+  "name": "commerce-frontend",
+  "version": "0.1.0",
+  "dependencies": {
+    "@tanstack/react-query": "^5.62.0",
+    "axios": "^1.7.0",
+    "react": "^19.0.0"
+  }
+}

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grafr_core::iri::{
     GraphKind, RDF_TYPE_IRI, code_entity_iri, external_symbol_iri, gr_node, module_iri,
@@ -10,7 +10,27 @@ use crate::compute_interface_fingerprint;
 use crate::model::{EntityKind, ExtractedFile, ResolutionConfidence};
 use crate::resolve::Pass2Output;
 
-pub fn emit_actual_quads(files: &[ExtractedFile], pass2: &Pass2Output) -> (Vec<Quad>, usize, usize) {
+#[derive(Debug, Clone)]
+pub struct EmittedEntityDigest {
+    pub entity_iri: String,
+    pub repo_path: String,
+    pub qualified_name: String,
+    pub short_name: String,
+    pub kind_group: &'static str,
+    pub signature: String,
+    pub body_digest: String,
+    pub interface_fingerprint: String,
+    pub outbound_resolved_relations: Vec<String>,
+}
+
+pub struct EmitActualOutput {
+    pub quads: Vec<Quad>,
+    pub entities_count: usize,
+    pub parse_error_modules: usize,
+    pub entity_digests: Vec<EmittedEntityDigest>,
+}
+
+pub fn emit_actual_quads(files: &[ExtractedFile], pass2: &Pass2Output) -> EmitActualOutput {
     let actual_graph = GraphKind::Actual.named_node();
     let rdf_type = NamedNode::new_unchecked(RDF_TYPE_IRI);
 
@@ -45,6 +65,7 @@ pub fn emit_actual_quads(files: &[ExtractedFile], pass2: &Pass2Output) -> (Vec<Q
     let mut quads = Vec::new();
     let mut entities_count = 0usize;
     let mut parse_error_modules = 0usize;
+    let mut entity_digests = Vec::new();
 
     let mut outbound_resolved_by_source: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for rel in &pass2.relations {
@@ -54,6 +75,10 @@ pub fn emit_actual_quads(files: &[ExtractedFile], pass2: &Pass2Output) -> (Vec<Q
                 .or_default()
                 .push(format!("{}:{}", rel.kind, rel.target_iri));
         }
+    }
+    for list in outbound_resolved_by_source.values_mut() {
+        list.sort();
+        list.dedup();
     }
 
     let push_node = |out: &mut Vec<Quad>, s: &NamedNode, p: &NamedNode, o: NamedNode| {
@@ -107,15 +132,26 @@ pub fn emit_actual_quads(files: &[ExtractedFile], pass2: &Pass2Output) -> (Vec<Q
         );
         let mod_resolved = outbound_resolved_by_source
             .get(mod_iri.as_str())
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let mod_fp = compute_interface_fingerprint(&file.module_signature, mod_resolved);
+            .cloned()
+            .unwrap_or_default();
+        let mod_fp = compute_interface_fingerprint(&file.module_signature, &mod_resolved);
         push_lit(
             &mut quads,
             &mod_iri,
             &p_interface_fp,
             Literal::new_simple_literal(&mod_fp),
         );
+        entity_digests.push(EmittedEntityDigest {
+            entity_iri: mod_iri.as_str().to_string(),
+            repo_path: file.repo_rel_path.clone(),
+            qualified_name: file.repo_rel_path.clone(),
+            short_name: file.repo_rel_path.clone(),
+            kind_group: "module",
+            signature: file.module_signature.clone(),
+            body_digest: file.module_body_digest.clone(),
+            interface_fingerprint: mod_fp,
+            outbound_resolved_relations: mod_resolved,
+        });
 
         if file.has_parse_error {
             parse_error_modules += 1;
@@ -191,23 +227,49 @@ pub fn emit_actual_quads(files: &[ExtractedFile], pass2: &Pass2Output) -> (Vec<Q
             );
             let ent_resolved = outbound_resolved_by_source
                 .get(ent_iri.as_str())
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let ent_fp = compute_interface_fingerprint(&entity.signature, ent_resolved);
+                .cloned()
+                .unwrap_or_default();
+            let ent_fp = compute_interface_fingerprint(&entity.signature, &ent_resolved);
             push_lit(
                 &mut quads,
                 &ent_iri,
                 &p_interface_fp,
                 Literal::new_simple_literal(&ent_fp),
             );
+            let mut seen_contract_keys = BTreeSet::new();
             for contract in &entity.contracts {
-                push_lit(
-                    &mut quads,
-                    &ent_iri,
-                    &p_contract_key,
-                    Literal::new_simple_literal(&contract.key),
-                );
+                if seen_contract_keys.insert(contract.key.as_str()) {
+                    push_lit(
+                        &mut quads,
+                        &ent_iri,
+                        &p_contract_key,
+                        Literal::new_simple_literal(&contract.key),
+                    );
+                }
             }
+            let kind_group = match entity.kind {
+                EntityKind::Module => "module",
+                EntityKind::Callable | EntityKind::Endpoint => "callable",
+                EntityKind::TypeDefinition => "type",
+                EntityKind::DataStore => "datastore",
+            };
+            let short_name = entity
+                .qualified_name
+                .rsplit("::")
+                .next()
+                .unwrap_or(&entity.qualified_name)
+                .to_string();
+            entity_digests.push(EmittedEntityDigest {
+                entity_iri: ent_iri.as_str().to_string(),
+                repo_path: file.repo_rel_path.clone(),
+                qualified_name: entity.qualified_name.clone(),
+                short_name,
+                kind_group,
+                signature: entity.signature.clone(),
+                body_digest: entity.body_digest.clone(),
+                interface_fingerprint: ent_fp,
+                outbound_resolved_relations: ent_resolved,
+            });
         }
     }
 
@@ -271,5 +333,10 @@ pub fn emit_actual_quads(files: &[ExtractedFile], pass2: &Pass2Output) -> (Vec<Q
         }
     }
 
-    (quads, entities_count, parse_error_modules)
+    EmitActualOutput {
+        quads,
+        entities_count,
+        parse_error_modules,
+        entity_digests,
+    }
 }

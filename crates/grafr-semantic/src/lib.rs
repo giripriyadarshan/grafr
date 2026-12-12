@@ -23,7 +23,7 @@ use thiserror::Error;
 
 use crate::drift::reconcile_semantic_drift;
 use crate::relocation::{
-    extract_digests_from_actual_graph, persist_post_index_digests,
+    build_cached_digests_from_emitted, persist_post_index_digests,
     relocate_moved_semantic_bindings, snapshot_pre_index_digests,
 };
 
@@ -77,8 +77,10 @@ impl SemanticIndexer {
         store: &GrafrStore,
     ) -> Result<IndexSummary, SemanticError> {
         let pre_cache = snapshot_pre_index_digests(worktree_root, store)?;
-        let mut summary = self.extractor.index_into_store(worktree_root, store)?;
-        let current_entities = extract_digests_from_actual_graph(store)?;
+        let (mut summary, emitted_digests) = self
+            .extractor
+            .index_into_store_with_digests(worktree_root, store)?;
+        let current_entities = build_cached_digests_from_emitted(emitted_digests);
 
         let relocation = relocate_moved_semantic_bindings(store, &pre_cache, &current_entities)?;
         let drift = reconcile_semantic_drift(store)?;

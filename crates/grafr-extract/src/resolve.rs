@@ -999,13 +999,13 @@ fn resolve_rust_module(
     let crate_src_dir = join_rel_path(&crate_dir, "src");
 
     if first == "crate" {
-        return probe_rust_segments(&crate_src_dir, &segments[1..], ctx.files_by_path)
+        return probe_rust_segments(&crate_src_dir, &segments[1..], ctx.files_by_path, true)
             .unwrap_or(ModuleTarget::StdlibOrIgnored);
     }
 
     if first == "self" {
         let base_dir = rust_submodule_base_dir(current_file);
-        return probe_rust_segments(&base_dir, &segments[1..], ctx.files_by_path)
+        return probe_rust_segments(&base_dir, &segments[1..], ctx.files_by_path, true)
             .unwrap_or(ModuleTarget::StdlibOrIgnored);
     }
 
@@ -1016,27 +1016,34 @@ fn resolve_rust_module(
             base_dir = parent_dir(&base_dir).to_string();
             idx += 1;
         }
-        return probe_rust_segments(&base_dir, &segments[idx..], ctx.files_by_path)
+        return probe_rust_segments(&base_dir, &segments[idx..], ctx.files_by_path, true)
             .unwrap_or(ModuleTarget::StdlibOrIgnored);
     }
 
     if let Some(target_crate_dir) = ctx.cargo_in_repo_crates.get(first) {
         let target_src = join_rel_path(target_crate_dir, "src");
-        if let Some(found) = probe_rust_segments(&target_src, &segments[1..], ctx.files_by_path) {
+        if let Some(found) =
+            probe_rust_segments(&target_src, &segments[1..], ctx.files_by_path, true)
+        {
             return found;
         }
     }
 
-    // Also check sibling submodule inside crate_src_dir (Rust 2018+ local module path)
-    if let Some(found) = probe_rust_segments(&crate_src_dir, &segments, ctx.files_by_path) {
+    if let Some(pkg) = ctx.cargo_external_by_ident.get(first) {
+        let subpath_symbol = (segments.len() > 1).then(|| segments[segments.len() - 1].to_string());
+        return ModuleTarget::External {
+            ecosystem: "cargo".to_string(),
+            package: pkg.clone(),
+            subpath_symbol,
+        };
+    }
+
+    // Also check explicit sibling submodule files inside crate_src_dir without falling back to lib.rs/main.rs
+    if let Some(found) = probe_rust_segments(&crate_src_dir, &segments, ctx.files_by_path, false) {
         return found;
     }
 
-    let pkg = ctx
-        .cargo_external_by_ident
-        .get(first)
-        .cloned()
-        .unwrap_or_else(|| first.to_string());
+    let pkg = first.to_string();
     let subpath_symbol = (segments.len() > 1).then(|| segments[segments.len() - 1].to_string());
     ModuleTarget::External {
         ecosystem: "cargo".to_string(),
@@ -1060,6 +1067,7 @@ fn probe_rust_segments(
     base_dir: &str,
     segments: &[&str],
     files_by_path: &BTreeMap<String, &ExtractedFile>,
+    allow_root_inline: bool,
 ) -> Option<ModuleTarget> {
     if segments.is_empty() {
         for root_name in ["lib.rs", "main.rs", "mod.rs"] {
@@ -1096,14 +1104,16 @@ fn probe_rust_segments(
         }
     }
 
-    // Inline item in crate root (`lib.rs` / `main.rs` / `mod.rs`)
-    for root_name in ["lib.rs", "main.rs", "mod.rs"] {
-        let cand = join_rel_path(base_dir, root_name);
-        if files_by_path.contains_key(&cand) {
-            return Some(ModuleTarget::InRepo {
-                file_path: cand,
-                trailing_symbol: Some(segments.join("::")),
-            });
+    // Inline item in crate root (`lib.rs` / `main.rs` / `mod.rs`) for crate/self/super/in-repo-crate paths
+    if allow_root_inline {
+        for root_name in ["lib.rs", "main.rs", "mod.rs"] {
+            let cand = join_rel_path(base_dir, root_name);
+            if files_by_path.contains_key(&cand) {
+                return Some(ModuleTarget::InRepo {
+                    file_path: cand,
+                    trailing_symbol: Some(segments.join("::")),
+                });
+            }
         }
     }
 

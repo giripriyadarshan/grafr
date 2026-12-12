@@ -1,14 +1,14 @@
 //! Local `.grafr/db/` body/signature digest persistence and automatic `SemanticBinding`
 //! relocation across file moves and renames.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
 use grafr_core::iri::{
     GR_NAMESPACE, GraphKind, RDF_TYPE_IRI, gr_node, semantic_binding_iri,
 };
-use grafr_core::rdf::{RdfError, atomic_write_str, cmp_quads};
+use grafr_core::rdf::{RdfError, cmp_quads};
 use grafr_core::store::{GrafrStore, StoreError};
 use oxrdf::{Literal, NamedNode, NamedOrBlankNode, Quad, Term};
 use serde::{Deserialize, Serialize};
@@ -42,31 +42,63 @@ pub struct RelocationSummary {
 }
 
 /// Loads persisted local entity digests from `<worktree_root>/.grafr/db/entity_digests.json`
-/// and merges in any live `CodeEntity` records currently stored in `urn:grafr:graph:actual`
-/// before `graph:actual` is replaced by a fresh extraction pass.
+/// (falling back to scanning `urn:grafr:graph:actual` only if `entity_digests.json` is absent
+/// while `graph:actual` is non-empty) before `graph:actual` is replaced by a fresh extraction pass.
 pub fn snapshot_pre_index_digests(
     worktree_root: &Path,
     store: &GrafrStore,
 ) -> Result<LocalDigestCache, StoreError> {
     let cache_path = worktree_root.join(".grafr/db").join(DIGEST_CACHE_FILENAME);
-    let mut cache: LocalDigestCache = if cache_path.is_file() {
-        fs::read_to_string(&cache_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
-    } else {
-        LocalDigestCache::default()
-    };
+    if cache_path.is_file()
+        && let Ok(raw) = fs::read_to_string(&cache_path)
+        && let Ok(cache) = serde_json::from_str::<LocalDigestCache>(&raw)
+        && !cache.known_entities.is_empty()
+    {
+        return Ok(cache);
+    }
 
-    let current_actual = extract_digests_from_actual_graph(store)?;
-    if !current_actual.is_empty() {
-        cache.previous_live_iris = current_actual.keys().cloned().collect();
-        for (iri, rec) in current_actual {
-            cache.known_entities.insert(iri, rec);
+    let mut cache = LocalDigestCache::default();
+    if store.count_graph_quads(GraphKind::Actual)? > 0 {
+        let current_actual = extract_digests_from_actual_graph(store)?;
+        if !current_actual.is_empty() {
+            cache.previous_live_iris = current_actual.keys().cloned().collect();
+            for (iri, rec) in current_actual {
+                cache.known_entities.insert(iri, rec);
+            }
         }
     }
 
     Ok(cache)
+}
+
+/// Converts in-memory emitted entity records directly into `CachedEntityDigest` entries without
+/// re-reading `urn:grafr:graph:actual` from RocksDB.
+pub fn build_cached_digests_from_emitted(
+    emitted: Vec<grafr_extract::rdf_emit::EmittedEntityDigest>,
+) -> BTreeMap<String, CachedEntityDigest> {
+    let mut out = BTreeMap::new();
+    for rec in emitted {
+        if rec.body_digest.is_empty() {
+            continue;
+        }
+        let signature_digest = compute_signature_digest(&rec.signature);
+        out.insert(
+            rec.entity_iri.clone(),
+            CachedEntityDigest {
+                entity_iri: rec.entity_iri,
+                repo_path: rec.repo_path,
+                qualified_name: rec.qualified_name,
+                short_name: rec.short_name,
+                kind_group: rec.kind_group.to_string(),
+                signature: rec.signature,
+                signature_digest,
+                body_digest: rec.body_digest,
+                interface_fingerprint: rec.interface_fingerprint,
+                outbound_resolved_relations: rec.outbound_resolved_relations,
+            },
+        );
+    }
+    out
 }
 
 /// Persists updated local entity digests inside `<worktree_root>/.grafr/db/entity_digests.json`
@@ -84,7 +116,10 @@ pub fn persist_post_index_digests(
     if db_dir.is_dir()
         && let Ok(serialized) = serde_json::to_string(&cache)
     {
-        atomic_write_str(&db_dir.join(DIGEST_CACHE_FILENAME), &serialized)?;
+        let target_path = db_dir.join(DIGEST_CACHE_FILENAME);
+        let tmp_path = db_dir.join(".tmp.entity_digests.json");
+        fs::write(&tmp_path, serialized.as_bytes())?;
+        fs::rename(&tmp_path, &target_path)?;
     }
     Ok(())
 }
@@ -93,29 +128,31 @@ pub fn persist_post_index_digests(
 pub fn extract_digests_from_actual_graph(
     store: &GrafrStore,
 ) -> Result<BTreeMap<String, CachedEntityDigest>, StoreError> {
-    let actual_quads = store.collect_graph_quads(GraphKind::Actual)?;
-    let code_entity_cls = format!("{GR_NAMESPACE}CodeEntity");
-    let module_cls = format!("{GR_NAMESPACE}Module");
-    let type_cls = format!("{GR_NAMESPACE}TypeDefinition");
-    let callable_cls = format!("{GR_NAMESPACE}Callable");
-    let endpoint_cls = format!("{GR_NAMESPACE}Endpoint");
-    let datastore_cls = format!("{GR_NAMESPACE}DataStore");
-    let structural_rel_cls = format!("{GR_NAMESPACE}StructuralRelation");
+    const CODE_ENTITY_CLS: &str = "https://grafr.dev/ontology/core#CodeEntity";
+    const MODULE_CLS: &str = "https://grafr.dev/ontology/core#Module";
+    const TYPE_CLS: &str = "https://grafr.dev/ontology/core#TypeDefinition";
+    const CALLABLE_CLS: &str = "https://grafr.dev/ontology/core#Callable";
+    const ENDPOINT_CLS: &str = "https://grafr.dev/ontology/core#Endpoint";
+    const DATASTORE_CLS: &str = "https://grafr.dev/ontology/core#DataStore";
+    const STRUCTURAL_REL_CLS: &str = "https://grafr.dev/ontology/core#StructuralRelation";
 
-    let repo_path_pred = format!("{GR_NAMESPACE}repoPath");
-    let qualified_name_pred = format!("{GR_NAMESPACE}qualifiedName");
-    let signature_pred = format!("{GR_NAMESPACE}signature");
-    let body_digest_pred = format!("{GR_NAMESPACE}bodyDigest");
-    let interface_fp_pred = format!("{GR_NAMESPACE}interfaceFingerprint");
-    let rel_source_pred = format!("{GR_NAMESPACE}relationSource");
-    let rel_target_pred = format!("{GR_NAMESPACE}relationTarget");
-    let rel_kind_pred = format!("{GR_NAMESPACE}relationKind");
-    let res_conf_pred = format!("{GR_NAMESPACE}resolutionConfidence");
+    const REPO_PATH_PRED: &str = "https://grafr.dev/ontology/core#repoPath";
+    const QUALIFIED_NAME_PRED: &str = "https://grafr.dev/ontology/core#qualifiedName";
+    const SIGNATURE_PRED: &str = "https://grafr.dev/ontology/core#signature";
+    const BODY_DIGEST_PRED: &str = "https://grafr.dev/ontology/core#bodyDigest";
+    const INTERFACE_FP_PRED: &str = "https://grafr.dev/ontology/core#interfaceFingerprint";
+    const REL_SOURCE_PRED: &str = "https://grafr.dev/ontology/core#relationSource";
+    const REL_TARGET_PRED: &str = "https://grafr.dev/ontology/core#relationTarget";
+    const REL_KIND_PRED: &str = "https://grafr.dev/ontology/core#relationKind";
+    const RES_CONF_PRED: &str = "https://grafr.dev/ontology/core#resolutionConfidence";
 
     #[derive(Default)]
     struct RawEntity {
         is_code_entity: bool,
-        types: BTreeSet<String>,
+        has_module_type: bool,
+        has_callable_or_endpoint_type: bool,
+        has_type_def: bool,
+        has_datastore_type: bool,
         repo_path: String,
         qualified_name: String,
         signature: String,
@@ -129,13 +166,32 @@ pub fn extract_digests_from_actual_graph(
         source: Option<String>,
         target: Option<String>,
         kind: Option<String>,
-        confidence: Option<String>,
+        is_resolved: bool,
     }
 
-    let mut entities: BTreeMap<String, RawEntity> = BTreeMap::new();
-    let mut relations: BTreeMap<String, RawRel> = BTreeMap::new();
+    let actual_graph_ref =
+        oxrdf::GraphNameRef::NamedNode(oxrdf::NamedNodeRef::new_unchecked(GraphKind::Actual.iri()));
+    let mut entities: HashMap<String, RawEntity> = HashMap::new();
+    let mut relations: HashMap<String, RawRel> = HashMap::new();
 
-    for q in &actual_quads {
+    fn get_ent<'a>(map: &'a mut HashMap<String, RawEntity>, key: &str) -> &'a mut RawEntity {
+        if !map.contains_key(key) {
+            map.insert(key.to_string(), RawEntity::default());
+        }
+        map.get_mut(key).expect("just inserted")
+    }
+    fn get_rel<'a>(map: &'a mut HashMap<String, RawRel>, key: &str) -> &'a mut RawRel {
+        if !map.contains_key(key) {
+            map.insert(key.to_string(), RawRel::default());
+        }
+        map.get_mut(key).expect("just inserted")
+    }
+
+    for item in store
+        .raw_store()
+        .quads_for_pattern(None, None, None, Some(actual_graph_ref))
+    {
+        let q = item?;
         let NamedOrBlankNode::NamedNode(subj) = &q.subject else {
             continue;
         };
@@ -145,65 +201,69 @@ pub fn extract_digests_from_actual_graph(
         if p == RDF_TYPE_IRI {
             if let Term::NamedNode(obj) = &q.object {
                 let o = obj.as_str();
-                if o == structural_rel_cls {
-                    relations.entry(s.to_string()).or_default().is_rel = true;
+                if o == STRUCTURAL_REL_CLS {
+                    get_rel(&mut relations, s).is_rel = true;
                 } else {
-                    let ent = entities.entry(s.to_string()).or_default();
-                    if o == code_entity_cls {
-                        ent.is_code_entity = true;
+                    let ent = get_ent(&mut entities, s);
+                    match o {
+                        CODE_ENTITY_CLS => ent.is_code_entity = true,
+                        MODULE_CLS => ent.has_module_type = true,
+                        CALLABLE_CLS | ENDPOINT_CLS => ent.has_callable_or_endpoint_type = true,
+                        TYPE_CLS => ent.has_type_def = true,
+                        DATASTORE_CLS => ent.has_datastore_type = true,
+                        _ => {}
                     }
-                    ent.types.insert(o.to_string());
                 }
             }
-        } else if p == rel_source_pred {
+        } else if p == REL_SOURCE_PRED {
             if let Term::NamedNode(obj) = &q.object {
-                relations.entry(s.to_string()).or_default().source = Some(obj.as_str().to_string());
+                get_rel(&mut relations, s).source = Some(obj.as_str().to_string());
             }
-        } else if p == rel_target_pred {
+        } else if p == REL_TARGET_PRED {
             if let Term::NamedNode(obj) = &q.object {
-                relations.entry(s.to_string()).or_default().target = Some(obj.as_str().to_string());
+                get_rel(&mut relations, s).target = Some(obj.as_str().to_string());
             }
-        } else if p == rel_kind_pred {
+        } else if p == REL_KIND_PRED {
             if let Term::Literal(lit) = &q.object {
-                relations.entry(s.to_string()).or_default().kind = Some(lit.value().to_string());
+                get_rel(&mut relations, s).kind = Some(lit.value().to_string());
             }
-        } else if p == res_conf_pred {
+        } else if p == RES_CONF_PRED {
+            if let Term::Literal(lit) = &q.object
+                && lit.value() == "resolved"
+            {
+                get_rel(&mut relations, s).is_resolved = true;
+            }
+        } else if p == REPO_PATH_PRED {
             if let Term::Literal(lit) = &q.object {
-                relations.entry(s.to_string()).or_default().confidence =
-                    Some(lit.value().to_string());
+                get_ent(&mut entities, s).repo_path = lit.value().to_string();
             }
-        } else if p == repo_path_pred {
+        } else if p == QUALIFIED_NAME_PRED {
             if let Term::Literal(lit) = &q.object {
-                entities.entry(s.to_string()).or_default().repo_path = lit.value().to_string();
+                get_ent(&mut entities, s).qualified_name = lit.value().to_string();
             }
-        } else if p == qualified_name_pred {
+        } else if p == SIGNATURE_PRED {
             if let Term::Literal(lit) = &q.object {
-                entities.entry(s.to_string()).or_default().qualified_name =
-                    lit.value().to_string();
+                get_ent(&mut entities, s).signature = lit.value().to_string();
             }
-        } else if p == signature_pred {
+        } else if p == BODY_DIGEST_PRED {
             if let Term::Literal(lit) = &q.object {
-                entities.entry(s.to_string()).or_default().signature = lit.value().to_string();
+                get_ent(&mut entities, s).body_digest = lit.value().to_string();
             }
-        } else if p == body_digest_pred {
-            if let Term::Literal(lit) = &q.object {
-                entities.entry(s.to_string()).or_default().body_digest = lit.value().to_string();
-            }
-        } else if p == interface_fp_pred
+        } else if p == INTERFACE_FP_PRED
             && let Term::Literal(lit) = &q.object
         {
-            entities.entry(s.to_string()).or_default().interface_fp = lit.value().to_string();
+            get_ent(&mut entities, s).interface_fp = lit.value().to_string();
         }
     }
 
-    let mut outbound_resolved: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for rel in relations.values() {
+    let mut outbound_resolved: HashMap<String, Vec<String>> = HashMap::new();
+    for rel in relations.into_values() {
         if rel.is_rel
-            && rel.confidence.as_deref() == Some("resolved")
-            && let (Some(src), Some(kind), Some(dst)) = (&rel.source, &rel.kind, &rel.target)
+            && rel.is_resolved
+            && let (Some(src), Some(kind), Some(dst)) = (rel.source, rel.kind, rel.target)
         {
             outbound_resolved
-                .entry(src.clone())
+                .entry(src)
                 .or_default()
                 .push(format!("{kind}:{dst}"));
         }
@@ -218,13 +278,13 @@ pub fn extract_digests_from_actual_graph(
         if !raw.is_code_entity || raw.body_digest.is_empty() {
             continue;
         }
-        let kind_group = if raw.types.contains(&module_cls) {
+        let kind_group = if raw.has_module_type {
             "module"
-        } else if raw.types.contains(&callable_cls) || raw.types.contains(&endpoint_cls) {
+        } else if raw.has_callable_or_endpoint_type {
             "callable"
-        } else if raw.types.contains(&type_cls) {
+        } else if raw.has_type_def {
             "type"
-        } else if raw.types.contains(&datastore_cls) {
+        } else if raw.has_datastore_type {
             "datastore"
         } else {
             "entity"

@@ -23,7 +23,6 @@ pub struct DriftSummary {
 /// - When `actual_fp == binding_fp` and binding was `"drifted"`, restores `gr:driftState "verified"`.
 /// - When `actual_fp == binding_fp` and binding is not `"drifted"`, performs zero mutations or disk writes.
 pub fn reconcile_semantic_drift(store: &GrafrStore) -> Result<DriftSummary, StoreError> {
-    let actual_quads = store.collect_graph_quads(GraphKind::Actual)?;
     let semantic_quads = store.collect_graph_quads(GraphKind::Semantic)?;
     if semantic_quads.is_empty() {
         return Ok(DriftSummary::default());
@@ -33,15 +32,6 @@ pub fn reconcile_semantic_drift(store: &GrafrStore) -> Result<DriftSummary, Stor
     let subject_entity_pred = format!("{GR_NAMESPACE}subjectEntity");
     let drift_state_pred = format!("{GR_NAMESPACE}driftState");
     let sem_binding_cls = format!("{GR_NAMESPACE}SemanticBinding");
-
-    let mut actual_fingerprints: BTreeMap<String, String> = BTreeMap::new();
-    for q in &actual_quads {
-        if q.predicate.as_str() == fp_pred
-            && let (NamedOrBlankNode::NamedNode(subj), Term::Literal(lit)) = (&q.subject, &q.object)
-        {
-            actual_fingerprints.insert(subj.as_str().to_string(), lit.value().to_string());
-        }
-    }
 
     #[derive(Default)]
     struct BindingState {
@@ -87,6 +77,38 @@ pub fn reconcile_semantic_drift(store: &GrafrStore) -> Result<DriftSummary, Stor
                 .entry(subj.as_str().to_string())
                 .or_default()
                 .drift_state = Some(lit.value().to_string());
+        }
+    }
+
+    // Lookup `gr:interfaceFingerprint` in `graph:actual` strictly for bound subject entities.
+    let actual_graph_ref =
+        oxrdf::GraphNameRef::NamedNode(oxrdf::NamedNodeRef::new_unchecked(GraphKind::Actual.iri()));
+    let fp_pred_ref = oxrdf::NamedNodeRef::new_unchecked(&fp_pred);
+    let mut actual_fingerprints: BTreeMap<String, String> = BTreeMap::new();
+    for st in bindings.values() {
+        if !st.is_binding {
+            continue;
+        }
+        let Some(ref entity_iri) = st.subject_entity else {
+            continue;
+        };
+        if actual_fingerprints.contains_key(entity_iri) {
+            continue;
+        }
+        let Ok(subj_ref) = oxrdf::NamedNodeRef::new(entity_iri) else {
+            continue;
+        };
+        for item in store.raw_store().quads_for_pattern(
+            Some(oxrdf::NamedOrBlankNodeRef::NamedNode(subj_ref)),
+            Some(fp_pred_ref),
+            None,
+            Some(actual_graph_ref),
+        ) {
+            let q = item?;
+            if let Term::Literal(lit) = q.object {
+                actual_fingerprints.insert(entity_iri.clone(), lit.value().to_string());
+                break;
+            }
         }
     }
 
