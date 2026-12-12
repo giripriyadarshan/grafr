@@ -443,12 +443,26 @@ async fn handle_http_probe(
     mut stream: TcpStream,
     state: Arc<SharedDaemonState>,
 ) -> Result<(), std::io::Error> {
-    let mut buf = [0u8; 4096];
-    let n = match tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await {
-        Ok(Ok(n)) if n > 0 => n,
-        _ => return Ok(()),
-    };
-    let req_text = String::from_utf8_lossy(&buf[..n]);
+    let mut raw_req = Vec::with_capacity(512);
+    let mut chunk = [0u8; 1024];
+    let read_res = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            raw_req.extend_from_slice(&chunk[..n]);
+            if raw_req.windows(4).any(|w| w == b"\r\n\r\n") || raw_req.len() >= 8192 {
+                break;
+            }
+        }
+        Ok::<(), std::io::Error>(())
+    })
+    .await;
+    if !matches!(read_res, Ok(Ok(()))) || raw_req.is_empty() {
+        return Ok(());
+    }
+    let req_text = String::from_utf8_lossy(&raw_req);
     let expected_auth = format!("Bearer {}", state.token);
     let authorized = req_text.lines().any(|line| {
         if let Some((name, val)) = line.split_once(':') {
@@ -482,6 +496,7 @@ async fn handle_http_probe(
     );
     stream.write_all(resp.as_bytes()).await?;
     stream.flush().await?;
+    let _ = stream.shutdown().await;
     Ok(())
 }
 
