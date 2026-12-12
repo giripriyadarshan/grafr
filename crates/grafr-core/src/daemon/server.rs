@@ -10,13 +10,22 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use axum::{
+    Json, Router,
+    extract::{Request, State},
+    http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
 use notify::RecursiveMode;
 use notify_debouncer_mini::{DebouncedEvent, DebouncedEventBatch, Debouncer, new_debouncer};
 use thiserror::Error;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, UnixListener, UnixStream};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
+use crate::adapters::BoxFuture;
 use crate::config::{ConfigError, GrafrConfig};
 use crate::daemon::protocol::{
     DaemonMetadata, DaemonStatusReport, IndexSummary, IpcEnvelope, IpcPayload, IpcRequest,
@@ -143,6 +152,36 @@ impl Drop for SessionGuard {
     }
 }
 
+/// Active session guard holding the per-worktree daemon alive while an IPC, MCP, or HTTP
+/// request/session is in flight.
+pub struct DaemonSessionGuard {
+    _inner: SessionGuard,
+}
+
+pub type BoxedAsyncRead = Box<dyn AsyncRead + Unpin + Send>;
+pub type BoxedAsyncWrite = Box<dyn AsyncWrite + Unpin + Send>;
+pub type HttpRouterFactory = Arc<dyn Fn(DaemonHandle) -> Router + Send + Sync>;
+pub type McpStdioHandler =
+    Arc<dyn Fn(DaemonHandle, BoxedAsyncRead, BoxedAsyncWrite) -> BoxFuture<'static, ()> + Send + Sync>;
+
+/// Extension hooks allowing higher-level crates (`grafr-mcp`, `grafr-cli`) to mount `/mcp`
+/// Streamable HTTP, `/api/v1` REST routes, and `stdio` MCP stream handlers onto the daemon.
+pub struct DaemonServerOptions {
+    pub indexer: Arc<dyn WorktreeIndexer>,
+    pub http_router_factory: Option<HttpRouterFactory>,
+    pub mcp_stdio_handler: Option<McpStdioHandler>,
+}
+
+impl Default for DaemonServerOptions {
+    fn default() -> Self {
+        Self {
+            indexer: Arc::new(NoopWorktreeIndexer),
+            http_router_factory: None,
+            mcp_stdio_handler: None,
+        }
+    }
+}
+
 struct SharedDaemonState {
     worktree_root: PathBuf,
     socket_path: PathBuf,
@@ -152,14 +191,80 @@ struct SharedDaemonState {
     started_at: Instant,
     store: Mutex<GrafrStore>,
     indexer: Arc<dyn WorktreeIndexer>,
+    mcp_stdio_handler: Option<McpStdioHandler>,
     needs_initial_index: AtomicBool,
     activity: Arc<ActivityTracker>,
     shutdown_tx: watch::Sender<bool>,
 }
 
+/// Thread-safe handle to the running per-worktree daemon state shared with MCP and HTTP handlers.
+#[derive(Clone)]
+pub struct DaemonHandle {
+    state: Arc<SharedDaemonState>,
+}
+
+impl DaemonHandle {
+    pub fn worktree_root(&self) -> &Path {
+        &self.state.worktree_root
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.state.socket_path
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.state.pid
+    }
+
+    pub fn port(&self) -> u16 {
+        self.state.port
+    }
+
+    pub fn token(&self) -> &str {
+        &self.state.token
+    }
+
+    pub fn verify_token(&self, candidate: &str) -> bool {
+        constant_time_token_eq(candidate, &self.state.token)
+    }
+
+    pub fn enter_activity_session(&self) -> DaemonSessionGuard {
+        DaemonSessionGuard {
+            _inner: self.state.activity.enter_session(),
+        }
+    }
+
+    pub fn touch_activity(&self) {
+        self.state.activity.touch();
+    }
+
+    pub fn indexer(&self) -> &Arc<dyn WorktreeIndexer> {
+        &self.state.indexer
+    }
+
+    /// Acquires exclusive in-process access to the daemon's `GrafrStore`, optionally running
+    /// initial/branch-reload indexing first.
+    pub fn with_store<R>(
+        &self,
+        ensure_indexed: bool,
+        f: impl FnOnce(&GrafrStore) -> Result<R, String>,
+    ) -> Result<R, String> {
+        self.state.activity.touch();
+        let store = self.state.store.lock().expect("lock GrafrStore");
+        if ensure_indexed {
+            ensure_initial_index(&self.state, &store)?;
+        } else if store.canonical_files_changed_on_disk() {
+            store
+                .reload_canonical_graphs()
+                .map_err(|err| err.to_string())?;
+        }
+        f(&store)
+    }
+}
+
 /// Runs the per-worktree daemon with a no-op structural indexer.
 pub async fn run_worktree_daemon(worktree_root: &Path) -> Result<(), DaemonServerError> {
-    run_worktree_daemon_with_indexer(worktree_root, Arc::new(NoopWorktreeIndexer)).await
+    run_worktree_daemon_with_options(worktree_root, DaemonServerOptions::default()).await
 }
 
 /// Runs the per-worktree daemon until explicit `Shutdown` or inactivity timeout elapses.
@@ -170,6 +275,28 @@ pub async fn run_worktree_daemon_with_indexer(
     worktree_root: &Path,
     indexer: Arc<dyn WorktreeIndexer>,
 ) -> Result<(), DaemonServerError> {
+    run_worktree_daemon_with_options(
+        worktree_root,
+        DaemonServerOptions {
+            indexer,
+            http_router_factory: None,
+            mcp_stdio_handler: None,
+        },
+    )
+    .await
+}
+
+/// Runs the per-worktree daemon with custom indexer, HTTP router (`/mcp`, `/api/v1`), and
+/// `stdio` MCP stream handler.
+pub async fn run_worktree_daemon_with_options(
+    worktree_root: &Path,
+    options: DaemonServerOptions,
+) -> Result<(), DaemonServerError> {
+    let DaemonServerOptions {
+        indexer,
+        http_router_factory,
+        mcp_stdio_handler,
+    } = options;
     let canonical_root =
         fs::canonicalize(worktree_root).unwrap_or_else(|_| worktree_root.to_path_buf());
     let grafr_dir = canonical_root.join(".grafr");
@@ -246,13 +373,27 @@ pub async fn run_worktree_daemon_with_indexer(
         started_at: Instant::now(),
         store: Mutex::new(store),
         indexer,
+        mcp_stdio_handler,
         needs_initial_index: AtomicBool::new(true),
         activity: Arc::clone(&activity),
         shutdown_tx,
     });
 
-    // 7. Accept IPC clients, loopback HTTP probes, debounced filesystem/Git events,
-    // shutdown notifications, and idle expiration.
+    let daemon_handle = DaemonHandle {
+        state: Arc::clone(&state),
+    };
+    let app = build_loopback_http_router(daemon_handle, http_router_factory);
+    let (http_stop_tx, http_stop_rx) = oneshot::channel::<()>();
+    let http_server_task = tokio::spawn(async move {
+        let _ = axum::serve(tcp_listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = http_stop_rx.await;
+            })
+            .await;
+    });
+
+    // 7. Accept IPC clients, debounced filesystem/Git events, shutdown notifications,
+    // and idle expiration while `axum` serves loopback HTTP (`/health`, `/mcp`, `/api/v1`).
     // Note: filesystem watcher notifications intentionally do NOT enter or touch `activity`,
     // so an active watcher alone never blocks automatic idle daemon shutdown.
     let mut active_tasks = tokio::task::JoinSet::new();
@@ -275,17 +416,6 @@ pub async fn run_worktree_daemon_with_indexer(
                     active_tasks.spawn(async move {
                         let _guard = guard;
                         let _ = handle_ipc_connection(stream, st).await;
-                    });
-                }
-            }
-
-            tcp_res = tcp_listener.accept() => {
-                if let Ok((stream, _addr)) = tcp_res {
-                    let st = Arc::clone(&state);
-                    let guard = st.activity.enter_session();
-                    active_tasks.spawn(async move {
-                        let _guard = guard;
-                        let _ = handle_http_probe(stream, st).await;
                     });
                 }
             }
@@ -317,10 +447,12 @@ pub async fn run_worktree_daemon_with_indexer(
 
     drop(_fs_watcher);
 
-    // Drain in-flight responses, close RocksDB completely, then unlink socket/metadata and release lock.
+    // Drain in-flight responses, close HTTP & IPC listeners, close RocksDB completely,
+    // then unlink socket/metadata and release lock.
     drop(unix_listener);
-    drop(tcp_listener);
+    let _ = http_stop_tx.send(());
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        let _ = http_server_task.await;
         while active_tasks.join_next().await.is_some() {}
     })
     .await;
@@ -337,15 +469,54 @@ async fn handle_ipc_connection(
     state: Arc<SharedDaemonState>,
 ) -> Result<(), std::io::Error> {
     let (reader, mut writer) = stream.into_split();
-    let mut lines = BufReader::new(reader).lines();
+    let mut buf_reader = BufReader::new(reader);
+    let mut line = String::new();
 
-    while let Some(line) = lines.next_line().await? {
+    loop {
+        line.clear();
+        let n = buf_reader.read_line(&mut line).await?;
+        if n == 0 {
+            break;
+        }
         if line.trim().is_empty() {
             continue;
         }
         state.activity.touch();
 
-        let (response, trigger_shutdown) = match serde_json::from_str::<IpcEnvelope>(&line) {
+        let parsed_env = serde_json::from_str::<IpcEnvelope>(&line);
+        if let Ok(ref envelope) = parsed_env
+            && constant_time_token_eq(&envelope.token, &state.token)
+            && matches!(envelope.request, IpcRequest::McpStdio)
+        {
+            if let Some(ref handler) = state.mcp_stdio_handler {
+                let ack = IpcResponse::Ok {
+                    payload: IpcPayload::McpStdioReady,
+                };
+                let mut encoded = serde_json::to_vec(&ack).expect("serialize McpStdioReady");
+                encoded.push(b'\n');
+                writer.write_all(&encoded).await?;
+                writer.flush().await?;
+
+                let mcp_handler = Arc::clone(handler);
+                let handle = DaemonHandle {
+                    state: Arc::clone(&state),
+                };
+                (mcp_handler)(handle, Box::new(buf_reader), Box::new(writer)).await;
+                return Ok(());
+            } else {
+                let err_resp = IpcResponse::Error {
+                    code: "unsupported".to_string(),
+                    message: "MCP stdio stream handler is not configured on this daemon".to_string(),
+                };
+                let mut encoded = serde_json::to_vec(&err_resp).unwrap_or_default();
+                encoded.push(b'\n');
+                writer.write_all(&encoded).await?;
+                writer.flush().await?;
+                continue;
+            }
+        }
+
+        let (response, trigger_shutdown) = match parsed_env {
             Ok(envelope) => {
                 if !constant_time_token_eq(&envelope.token, &state.token) {
                     (
@@ -715,6 +886,13 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
                 ),
             }
         }
+        IpcRequest::McpStdio => (
+            IpcResponse::Error {
+                code: "unsupported".to_string(),
+                message: "McpStdio must be handled at connection upgrade layer".to_string(),
+            },
+            false,
+        ),
         IpcRequest::Shutdown => (
             IpcResponse::Ok {
                 payload: IpcPayload::ShuttingDown,
@@ -724,67 +902,109 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
     }
 }
 
-/// Minimal authenticated HTTP/1.1 loopback listener holding `127.0.0.1:<port>` for worktree
-/// port isolation (extended with full `/api/v1` and `/mcp` routes in downstream tickets).
-async fn handle_http_probe(
-    mut stream: TcpStream,
-    state: Arc<SharedDaemonState>,
-) -> Result<(), std::io::Error> {
-    let mut buf = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 1024];
-    let read_res = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let n = stream.read(&mut chunk).await?;
-            if n == 0 {
-                break;
-            }
-            buf.extend_from_slice(&chunk[..n]);
-            if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= 16_384 {
-                break;
-            }
-        }
-        Ok::<(), std::io::Error>(())
-    })
-    .await;
-    if !matches!(read_res, Ok(Ok(()))) || buf.is_empty() {
-        return Ok(());
-    }
-    let req_text = String::from_utf8_lossy(&buf);
-    let expected_auth = format!("Bearer {}", state.token);
-    let authorized = req_text.lines().any(|line| {
-        if let Some((name, val)) = line.split_once(':') {
-            name.trim().eq_ignore_ascii_case("authorization")
-                && constant_time_token_eq(val.trim(), &expected_auth)
-        } else {
-            false
-        }
-    });
-
-    let (status_line, body) = if authorized {
-        (
-            "HTTP/1.1 200 OK",
-            serde_json::json!({
+fn build_loopback_http_router(
+    handle: DaemonHandle,
+    extra_router_factory: Option<HttpRouterFactory>,
+) -> Router {
+    let health_handle = handle.clone();
+    let health_handler = move || {
+        let h = health_handle.clone();
+        async move {
+            Json(serde_json::json!({
                 "status": "ok",
-                "pid": state.pid,
-                "port": state.port,
-            })
-            .to_string(),
-        )
-    } else {
-        (
-            "HTTP/1.1 401 Unauthorized",
-            "{\"error\":\"unauthorized\"}".to_string(),
-        )
+                "pid": h.pid(),
+                "port": h.port(),
+            }))
+        }
     };
 
-    let resp = format!(
-        "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream.write_all(resp.as_bytes()).await?;
-    stream.flush().await?;
-    let _ = stream.shutdown().await;
-    Ok(())
+    let mut router = Router::new()
+        .route("/", get(health_handler.clone()))
+        .route("/health", get(health_handler));
+
+    if let Some(factory) = extra_router_factory {
+        router = router.merge(factory(handle.clone()));
+    }
+
+    router.layer(middleware::from_fn_with_state(
+        handle,
+        loopback_auth_and_activity_middleware,
+    ))
+}
+
+async fn loopback_auth_and_activity_middleware(
+    State(handle): State<DaemonHandle>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let _session_guard = handle.enter_activity_session();
+    let headers = req.headers();
+
+    if !is_allowed_loopback_host(headers) || !is_allowed_loopback_origin(headers) {
+        return unauthorized_json_response("forbidden non-loopback Host or Origin header");
+    }
+
+    let authorized = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.trim().strip_prefix("Bearer "))
+        .is_some_and(|token| handle.verify_token(token.trim()));
+
+    if !authorized {
+        return unauthorized_json_response("unauthorized");
+    }
+
+    next.run(req).await
+}
+
+fn unauthorized_json_response(reason: &str) -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, "Bearer realm=\"grafr\"")],
+        Json(serde_json::json!({ "error": reason })),
+    )
+        .into_response()
+}
+
+fn is_allowed_loopback_host(headers: &HeaderMap) -> bool {
+    let Some(host_val) = headers.get(header::HOST) else {
+        return true;
+    };
+    let Ok(host_str) = host_val.to_str() else {
+        return false;
+    };
+    is_loopback_authority(host_str.trim())
+}
+
+fn is_allowed_loopback_origin(headers: &HeaderMap) -> bool {
+    let Some(origin_val) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let Ok(origin_str) = origin_val.to_str() else {
+        return false;
+    };
+    let trimmed = origin_str.trim();
+    if trimmed.eq_ignore_ascii_case("null") {
+        return true;
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let authority = rest.split('/').next().unwrap_or(rest);
+    is_loopback_authority(authority)
+}
+
+fn is_loopback_authority(authority: &str) -> bool {
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        return bracketed
+            .split_once(']')
+            .is_some_and(|(host, rest)| host == "::1" && (rest.is_empty() || rest.starts_with(':')));
+    }
+    let host = authority.split(':').next().unwrap_or(authority);
+    host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")
 }
 
 fn bind_unix_socket(worktree_root: &Path, socket_path: &Path) -> Result<UnixListener, std::io::Error> {

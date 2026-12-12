@@ -6,16 +6,32 @@ use std::path::Path;
 
 use grafr_core::daemon::client::DaemonClient;
 use grafr_core::daemon::protocol::{IpcPayload, IpcRequest};
+use grafr_core::daemon::server::WorktreeIndexer;
 use grafr_core::iri::{GR_NAMESPACE, GraphKind, RDF_TYPE_IRI, canonical_prefixes, gr_node};
-use grafr_core::rdf::{parse_canonical_turtle, serialize_canonical_turtle};
-use grafr_core::store::SparqlOutputFormat;
+use grafr_core::rdf::{parse_canonical_trig, parse_canonical_turtle, serialize_canonical_turtle};
+use grafr_core::store::{GrafrStore, SparqlOutputFormat};
 use oxrdf::{NamedNode, NamedOrBlankNode, Term, Triple};
 use rudof_lib::formats::{DataFormat, InputSpec, ShaclFormat, ShaclValidationMode};
 use rudof_lib::{Rudof, RudofConfig};
 use shacl::types::Severity;
 
+use crate::VerifyBackend;
+use crate::plan::{EvaluatedPlanOperation, evaluate_change_plan_from_triples};
 use crate::report::{SemanticGateReport, ShaclViolation, VerifyError};
 use crate::shapes::collect_shape_ttl_files;
+
+/// Pre-extracted snapshot of graph data and SHACL shapes so callers holding a `Mutex<GrafrStore>`
+/// can drop the store lock before running `Rudof` SHACL validation and Behavioral Gate commands.
+pub struct PreparedSemanticGateInputs {
+    pub shapes_files: Vec<String>,
+    pub has_shapes: bool,
+    pub data_ttl: String,
+    pub shapes_ttl: String,
+    pub include_heuristic: bool,
+    pub filtered_heuristic_relations: usize,
+    pub change_plan_operations: usize,
+    pub unsatisfied_plan_operations: Vec<EvaluatedPlanOperation>,
+}
 
 pub fn evaluate_semantic_gate(
     worktree_root: &Path,
@@ -23,6 +39,35 @@ pub fn evaluate_semantic_gate(
     include_heuristic: bool,
     extra_actual_ttl: Option<&Path>,
 ) -> Result<SemanticGateReport, VerifyError> {
+    let client = DaemonClient::for_worktree(worktree_root);
+    let backend = VerifyBackend::Daemon {
+        client: &client,
+        daemon_exe,
+    };
+    evaluate_semantic_gate_with_backend(worktree_root, &backend, include_heuristic, extra_actual_ttl)
+}
+
+pub fn evaluate_semantic_gate_with_backend(
+    worktree_root: &Path,
+    backend: &VerifyBackend<'_>,
+    include_heuristic: bool,
+    extra_actual_ttl: Option<&Path>,
+) -> Result<SemanticGateReport, VerifyError> {
+    let prepared = prepare_semantic_gate_inputs(
+        worktree_root,
+        backend,
+        include_heuristic,
+        extra_actual_ttl,
+    )?;
+    execute_prepared_semantic_gate(prepared)
+}
+
+pub fn prepare_semantic_gate_inputs(
+    worktree_root: &Path,
+    backend: &VerifyBackend<'_>,
+    include_heuristic: bool,
+    extra_actual_ttl: Option<&Path>,
+) -> Result<PreparedSemanticGateInputs, VerifyError> {
     let shapes_dir = worktree_root.join(".grafr/shapes");
     let shape_paths = collect_shape_ttl_files(&shapes_dir)?;
 
@@ -40,25 +85,43 @@ pub fn evaluate_semantic_gate(
         all_shape_triples.extend(triples);
     }
 
-    if all_shape_triples.is_empty() {
-        return Ok(SemanticGateReport {
-            passed: true,
-            skipped: false,
+    let desired_path = worktree_root.join(".grafr/desired.trig");
+    let desired_empty_on_disk = if desired_path.is_file() {
+        let raw = fs::read_to_string(&desired_path)?;
+        parse_canonical_trig(&raw, "desired.trig")?.is_empty()
+    } else {
+        true
+    };
+
+    if all_shape_triples.is_empty() && desired_empty_on_disk {
+        return Ok(PreparedSemanticGateInputs {
             shapes_files,
+            has_shapes: false,
+            data_ttl: String::new(),
+            shapes_ttl: String::new(),
             include_heuristic,
             filtered_heuristic_relations: 0,
-            violations: Vec::new(),
+            change_plan_operations: 0,
+            unsatisfied_plan_operations: Vec::new(),
         });
     }
 
-    // Synchronize canonical RDF files + two-pass actual graph into the worktree daemon and fetch epistemic graphs.
-    let client = DaemonClient::for_worktree(worktree_root);
-    client.send_or_spawn(daemon_exe, IpcRequest::IndexWorktree)?;
-
-    let ontology_triples = fetch_graph_triples(&client, daemon_exe, GraphKind::Ontology)?;
-    let vocabulary_triples = fetch_graph_triples(&client, daemon_exe, GraphKind::Vocabulary)?;
-    let semantic_triples = fetch_graph_triples(&client, daemon_exe, GraphKind::Semantic)?;
-    let mut actual_triples = fetch_graph_triples(&client, daemon_exe, GraphKind::Actual)?;
+    // Synchronize canonical RDF files + two-pass actual graph and fetch epistemic graphs.
+    let (ontology_triples, vocabulary_triples, semantic_triples, mut actual_triples, desired_triples) =
+        match backend {
+            VerifyBackend::Store { store, indexer } => {
+                sync_and_collect_from_store(worktree_root, store, *indexer)?
+            }
+            VerifyBackend::Daemon { client, daemon_exe } => {
+                client.send_or_spawn(daemon_exe, IpcRequest::IndexWorktree)?;
+                let ont = fetch_graph_triples(client, daemon_exe, GraphKind::Ontology)?;
+                let voc = fetch_graph_triples(client, daemon_exe, GraphKind::Vocabulary)?;
+                let sem = fetch_graph_triples(client, daemon_exe, GraphKind::Semantic)?;
+                let act = fetch_graph_triples(client, daemon_exe, GraphKind::Actual)?;
+                let des = fetch_graph_triples(client, daemon_exe, GraphKind::Desired)?;
+                (ont, voc, sem, act, des)
+            }
+        };
 
     if let Some(extra_path) = extra_actual_ttl {
         let raw = fs::read_to_string(extra_path)?;
@@ -66,8 +129,30 @@ pub fn evaluate_semantic_gate(
         actual_triples.extend(extra);
     }
 
+    let plan_status =
+        evaluate_change_plan_from_triples(&desired_triples, &actual_triples, include_heuristic);
+    let change_plan_operations = plan_status.total_operations;
+    let unsatisfied_plan_operations: Vec<EvaluatedPlanOperation> = plan_status
+        .operations
+        .into_iter()
+        .filter(|op| !op.satisfied)
+        .collect();
+
     let (normalized_actual, filtered_heuristic_relations) =
         filter_and_normalize_actual_relations(&actual_triples, include_heuristic);
+
+    if all_shape_triples.is_empty() {
+        return Ok(PreparedSemanticGateInputs {
+            shapes_files,
+            has_shapes: false,
+            data_ttl: String::new(),
+            shapes_ttl: String::new(),
+            include_heuristic,
+            filtered_heuristic_relations,
+            change_plan_operations,
+            unsatisfied_plan_operations,
+        });
+    }
 
     let mut merged_data_triples = Vec::with_capacity(
         ontology_triples.len()
@@ -84,20 +169,82 @@ pub fn evaluate_semantic_gate(
     let data_ttl = serialize_canonical_turtle(&merged_data_triples, &prefixes)?;
     let shapes_ttl = serialize_canonical_turtle(&all_shape_triples, &prefixes)?;
 
-    // Run synchronous `Rudof` inside a dedicated OS thread so callers running inside an async
-    // Tokio runtime (e.g. MCP/HTTP handlers) never hit `reqwest::blocking` nested-runtime panics.
-    let violations = std::thread::spawn(move || run_rudof_shacl_validation(data_ttl, shapes_ttl))
-        .join()
-        .map_err(|_| VerifyError::ShaclEngine("SHACL validation worker thread panicked".to_string()))??;
-
-    Ok(SemanticGateReport {
-        passed: violations.is_empty(),
-        skipped: false,
+    Ok(PreparedSemanticGateInputs {
         shapes_files,
+        has_shapes: true,
+        data_ttl,
+        shapes_ttl,
         include_heuristic,
         filtered_heuristic_relations,
+        change_plan_operations,
+        unsatisfied_plan_operations,
+    })
+}
+
+pub fn execute_prepared_semantic_gate(
+    prepared: PreparedSemanticGateInputs,
+) -> Result<SemanticGateReport, VerifyError> {
+    let violations = if prepared.has_shapes {
+        let data_ttl = prepared.data_ttl;
+        let shapes_ttl = prepared.shapes_ttl;
+        // Run synchronous `Rudof` inside a dedicated OS thread so callers running inside an async
+        // Tokio runtime (e.g. MCP/HTTP handlers) never hit `reqwest::blocking` nested-runtime panics.
+        std::thread::spawn(move || run_rudof_shacl_validation(data_ttl, shapes_ttl))
+            .join()
+            .map_err(|_| {
+                VerifyError::ShaclEngine("SHACL validation worker thread panicked".to_string())
+            })??
+    } else {
+        Vec::new()
+    };
+
+    let passed = violations.is_empty() && prepared.unsatisfied_plan_operations.is_empty();
+
+    Ok(SemanticGateReport {
+        passed,
+        skipped: false,
+        shapes_files: prepared.shapes_files,
+        include_heuristic: prepared.include_heuristic,
+        filtered_heuristic_relations: prepared.filtered_heuristic_relations,
+        change_plan_operations: prepared.change_plan_operations,
+        unsatisfied_plan_operations: prepared.unsatisfied_plan_operations,
         violations,
     })
+}
+
+type FiveGraphTriples = (
+    Vec<Triple>,
+    Vec<Triple>,
+    Vec<Triple>,
+    Vec<Triple>,
+    Vec<Triple>,
+);
+
+fn sync_and_collect_from_store(
+    worktree_root: &Path,
+    store: &GrafrStore,
+    indexer: &dyn WorktreeIndexer,
+) -> Result<FiveGraphTriples, VerifyError> {
+    store.reload_canonical_graphs()?;
+    indexer
+        .index_worktree(worktree_root, store)
+        .map_err(VerifyError::Index)?;
+
+    let collect = |kind: GraphKind| -> Result<Vec<Triple>, VerifyError> {
+        let quads = store.collect_graph_quads(kind)?;
+        Ok(quads
+            .into_iter()
+            .map(|q| Triple::new(q.subject, q.predicate, q.object))
+            .collect())
+    };
+
+    Ok((
+        collect(GraphKind::Ontology)?,
+        collect(GraphKind::Vocabulary)?,
+        collect(GraphKind::Semantic)?,
+        collect(GraphKind::Actual)?,
+        collect(GraphKind::Desired)?,
+    ))
 }
 
 fn fetch_graph_triples(

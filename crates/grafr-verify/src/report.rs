@@ -9,6 +9,7 @@ use grafr_core::config::ConfigError;
 use grafr_core::daemon::client::DaemonClientError;
 use grafr_core::rdf::RdfError;
 use grafr_core::scaffold::ScaffoldError;
+use grafr_core::store::StoreError;
 
 #[derive(Debug, Error)]
 pub enum VerifyError {
@@ -30,14 +31,26 @@ pub enum VerifyError {
     #[error(transparent)]
     Daemon(#[from] DaemonClientError),
 
+    #[error(transparent)]
+    Store(#[from] StoreError),
+
     #[error("JSON serialization error: {0}")]
     Json(#[from] serde_json::Error),
 
     #[error("SHACL validation engine error: {0}")]
     ShaclEngine(String),
 
+    #[error("worktree indexing error: {0}")]
+    Index(String),
+
     #[error("invalid template configuration: {0}")]
     InvalidTemplate(String),
+
+    #[error("invalid Change Plan operation: {0}")]
+    InvalidPlan(String),
+
+    #[error("Change Plan is not yet converged: {0}")]
+    PlanUnsatisfied(String),
 
     #[error("trust confirmation error: {0}")]
     Trust(String),
@@ -113,6 +126,8 @@ pub struct ShaclViolation {
     pub message: String,
 }
 
+use crate::plan::EvaluatedPlanOperation;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticGateReport {
     pub passed: bool,
@@ -120,6 +135,8 @@ pub struct SemanticGateReport {
     pub shapes_files: Vec<String>,
     pub include_heuristic: bool,
     pub filtered_heuristic_relations: usize,
+    pub change_plan_operations: usize,
+    pub unsatisfied_plan_operations: Vec<EvaluatedPlanOperation>,
     pub violations: Vec<ShaclViolation>,
 }
 

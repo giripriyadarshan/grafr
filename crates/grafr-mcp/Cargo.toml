@@ -1,0 +1,18 @@
+[package]
+name = "grafr-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+axum.workspace = true
+grafr-core.workspace = true
+grafr-semantic.workspace = true
+grafr-verify.workspace = true
+oxrdf.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

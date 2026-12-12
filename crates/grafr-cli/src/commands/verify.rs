@@ -95,18 +95,26 @@ fn print_human_report(report: &VerificationReport) {
     }
 
     if report.semantic_gate.skipped {
-        println!("  [SKIP] Semantic Gate (SHACL Architectural Invariants)");
+        println!("  [SKIP] Semantic Gate (Change Plan & SHACL Architectural Invariants)");
     } else if report.semantic_gate.passed {
         println!(
-            "  [PASS] Semantic Gate ({} shape file(s), filtered_heuristic={})",
+            "  [PASS] Semantic Gate ({} shape file(s), {} plan op(s), filtered_heuristic={})",
             report.semantic_gate.shapes_files.len(),
+            report.semantic_gate.change_plan_operations,
             report.semantic_gate.filtered_heuristic_relations
         );
     } else {
         println!(
-            "  [FAIL] Semantic Gate ({} SHACL violation(s)):",
+            "  [FAIL] Semantic Gate ({} unsatisfied plan op(s), {} SHACL violation(s)):",
+            report.semantic_gate.unsatisfied_plan_operations.len(),
             report.semantic_gate.violations.len()
         );
+        for op in &report.semantic_gate.unsatisfied_plan_operations {
+            println!(
+                "    - plan_op={} ({:?}): {}",
+                op.operation_iri, op.kind, op.message
+            );
+        }
         for v in &report.semantic_gate.violations {
             println!(
                 "    - focus={} component={} message={}",
