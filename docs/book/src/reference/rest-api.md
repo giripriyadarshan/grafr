@@ -1,0 +1,164 @@
+# REST & WebSocket API
+
+The daemon serves a JSON control-plane API on `http://127.0.0.1:<port>/api/v1`. The Visual
+Graph Studio is built entirely on this API, and you can script against it too.
+
+Find the port and token for the current worktree in `.grafr/daemon.json`, or run
+`grafr daemon status`.
+
+## Authentication & security
+
+Every `/api/v1` and `/mcp` request must:
+
+1. be sent to a loopback address — the daemon binds only to `127.0.0.1`;
+2. pass strict `Host` and `Origin` checks (protection against DNS rebinding);
+3. carry the per-worktree session token, **either**
+   - as `Authorization: Bearer <token>`, **or**
+   - as the `grafr_session` cookie (`HttpOnly; SameSite=Strict; Path=/`).
+
+```sh
+PORT=$(jq -r .port .grafr/daemon.json)
+TOKEN=$(jq -r .token .grafr/daemon.json)
+curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/api/v1/plan" | jq
+```
+
+### Session endpoints
+
+| Method & path | Purpose |
+| :--- | :--- |
+| `POST /api/v1/auth/session` | Exchange a token (`{"token": "…"}` or bearer header) for the `grafr_session` cookie. The studio calls this with the `#token=…` fragment from its launch URL. |
+| `GET /api/v1/auth/session` | Report `{ authenticated, worktree, port, pid }`. |
+| `DELETE /api/v1/auth/session` | Clear the session cookie. |
+
+Errors are returned as `{"error": "<message>"}` with an appropriate HTTP status.
+
+## Graph
+
+### `GET /api/v1/graph/hierarchy`
+
+Returns one level of the C4 hierarchy as nodes and edges ready for layout. Each view is
+capped at 150 visible items; anything beyond that is reported in `hidden_node_count` /
+`hidden_edge_count` with `truncated: true`.
+
+| Query parameter | Values | Default |
+| :--- | :--- | :--- |
+| `level` | `domain` (1), `module` (2), `symbol` (3) — numeric and C4 aliases (`container`, `component`) also accepted | `domain` |
+| `parent` | IRI of the node being drilled into | — |
+| `lens` | `domain`, `role`, `contract` | `domain` |
+| `include_heuristic` | `true` / `false` | `false` |
+| `include_utilities` | show cross-cutting utilities (logging, telemetry) | `false` |
+| `focus` | IRI to center on | — |
+
+Nodes carry `id`, `kind`, `label`, `repo_path`, `language`, `signature`,
+`interface_fingerprint`, `curation_state`, `architectural_roles`, `domain_concepts`,
+`contract_keys`, and status `badges`. Edges carry `source`, `target`, `kind`,
+`confidence`, and an aggregate `weight`.
+
+### `GET /api/v1/graph/neighborhood`
+
+| Query parameter | Meaning | Default |
+| :--- | :--- | :--- |
+| `iri` (alias `uri`, `target`) | Code Entity / Module / Domain Concept IRI, or a repo path | required |
+| `hops` (alias `depth`) | Traversal radius | `2` |
+| `include_heuristic` | Include heuristic edges | `false` |
+
+Returns entities, external symbols, relations, contract links, inbound callers, domain concepts,
+active Change Operations, SHACL violations touching the slice, and `badges_by_iri`.
+
+## Change Plan
+
+### `GET /api/v1/plan`
+
+Re-indexes and evaluates the active plan; returns satisfied and unsatisfied operations.
+Accepts `?include_heuristic=true`.
+
+### `POST /api/v1/plan/mutate`
+
+Applies one mutation to `.grafr/desired.trig`. The body is tagged by `action`:
+
+| `action` | Fields |
+| :--- | :--- |
+| `add_require_entity` | `entity_kind`, `repo_path`, `qualified_name`, `target_entity`, `bound_concept`, `required_roles[]`, `intent_prompt`, `operation_iri` (all optional) |
+| `add_require_relation` | `source`, `target` (required); `relation_kind`, `intent_prompt`, `operation_iri` |
+| `add_forbid_relation` | `source`, `target` (required); `relation_kind`, `intent_prompt`, `operation_iri` |
+| `add_intent_spec` | `intent_prompt` (required); `target_entity`, `bound_concept`, `operation_iri` |
+| `bind_operation` | `operation_iri`, `realized_entity_iri` |
+| `remove_operation` | `operation_iri` |
+| `complete_plan` | `force`, `include_heuristic` |
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  "http://127.0.0.1:$PORT/api/v1/plan/mutate" \
+  -d '{"action":"add_forbid_relation","source":"src/billing","target":"cargo:sqlx",
+       "intent_prompt":"Billing must go through the repository layer"}'
+```
+
+The response is `{ "outcome": …, "plan": <re-evaluated plan> }`.
+
+## Semantics
+
+### `POST /api/v1/semantic/enrich`
+
+```json
+{ "dry_run": true, "module_prefix": "src/billing", "drifted_only": false,
+  "provider": "anthropic", "model": "…", "endpoint": null }
+```
+
+With `dry_run: true`, returns a token and cost estimate without calling the provider. All fields
+are optional; unset values fall back to `[enrichment]` in `config.toml`.
+
+### `POST /api/v1/semantic/curate`
+
+Tagged by `action`:
+
+| `action` | Fields |
+| :--- | :--- |
+| `promote` | `iri` or `targets[]`, or `all: true` |
+| `reject` | `iri` or `targets[]`, or `all_inferred: true`; `force` to reject curated records |
+| `merge` | `source_concept_iri`, `target_concept_iri` |
+
+## Invariants & verification
+
+| Method & path | Purpose |
+| :--- | :--- |
+| `GET /api/v1/shapes` | List installed SHACL shapes files and their invariants. |
+| `POST /api/v1/shapes/template` | Install a built-in template: `{ "template": "…", "from": "…", "to": "…", "to_external": "…", "file": "…" }`. See [Architectural Invariants](../guides/invariants.md). |
+| `POST /api/v1/verify/run` | Run all [verification gates](../concepts/verification.md): `{ "baseline": "HEAD", "allow_governance_edits": false, "include_heuristic": false }`. |
+
+## SPARQL
+
+### `POST /api/v1/sparql`
+
+```json
+{ "query": "SELECT ?s WHERE { GRAPH <urn:grafr:graph:actual> { ?s a <https://grafr.dev/ontology/core#Endpoint> } }" }
+```
+
+Queries (`SELECT`, `ASK`, `CONSTRUCT`, `DESCRIBE`) run against all five graphs. SPARQL
+**Update** requires `"confirm_update": true` and may only touch `vocabulary`, `semantic`, or
+`desired`; `actual` is always read-only. Updates write through to the canonical files.
+
+## WebSocket events — `GET /api/v1/events`
+
+Upgrade to a WebSocket (same authentication) to receive a stream of JSON messages:
+
+```json
+{ "event": "plan_updated", "sequence": 42, "payload": { "all_satisfied": false, "unsatisfied_count": 1 } }
+```
+
+`sequence` increases monotonically per daemon, so clients can detect gaps.
+
+| `event` | Emitted when |
+| :--- | :--- |
+| `index_updated` | Files were re-indexed into `graph:actual` |
+| `graph_updated` | Canonical graph files were reloaded (e.g. after `git switch`) |
+| `bindings_relocated` | Moved symbols had their Semantic Bindings rewritten |
+| `drift_detected` | Bindings became drifted or were restored |
+| `plan_updated` | The Change Plan changed |
+| `semantic_updated` | Enrichment, curation, or agent proposals changed semantics |
+| `shapes_updated` | A SHACL template was installed |
+| `verification_completed` | A verification run finished |
+
+## MCP over HTTP — `/mcp`
+
+The same daemon serves MCP Streamable HTTP at `/mcp`, with the same authentication. See
+[MCP Tools & Resources](mcp.md).

@@ -6,3 +6,4 @@ node_modules/
 .grafr/daemon.json
 .grafr/daemon.sock
 .grafr/daemon.lock
+/docs/book/book/
