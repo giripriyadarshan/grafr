@@ -6,8 +6,9 @@ use clap::{Args, Subcommand};
 use grafr_core::daemon::client::DaemonClient;
 use grafr_core::daemon::server::{DaemonServerOptions, run_worktree_daemon_with_options};
 use grafr_core::scaffold::find_worktree_root;
-use grafr_mcp::{build_mcp_http_router, make_mcp_stdio_handler};
+use grafr_mcp::make_mcp_stdio_handler;
 use grafr_semantic::SemanticIndexer;
+use grafr_server::make_http_router_factory;
 
 #[derive(Debug, Args)]
 pub struct DaemonArgs {
@@ -89,7 +90,7 @@ pub fn run(args: DaemonArgs) -> anyhow::Result<()> {
                 .context("initialize tokio runtime for worktree daemon")?;
             let options = DaemonServerOptions {
                 indexer: Arc::new(SemanticIndexer::new()),
-                http_router_factory: Some(Arc::new(build_mcp_http_router)),
+                http_router_factory: Some(make_http_router_factory()),
                 mcp_stdio_handler: Some(make_mcp_stdio_handler()),
             };
             rt.block_on(run_worktree_daemon_with_options(&worktree, options))?;

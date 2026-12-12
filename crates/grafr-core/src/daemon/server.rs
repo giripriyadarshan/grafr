@@ -6,14 +6,14 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -23,15 +23,18 @@ use notify_debouncer_mini::{DebouncedEvent, DebouncedEventBatch, Debouncer, new_
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UnixListener, UnixStream};
-use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 
 use crate::adapters::BoxFuture;
 use crate::config::{ConfigError, GrafrConfig};
 use crate::daemon::protocol::{
-    DaemonMetadata, DaemonStatusReport, IndexSummary, IpcEnvelope, IpcPayload, IpcRequest,
-    IpcResponse,
+    CachedVerificationSummary, ControlPlaneEvent, DaemonMetadata, DaemonStatusReport, IndexSummary,
+    IpcEnvelope, IpcPayload, IpcRequest, IpcResponse,
 };
 use crate::store::{GrafrStore, StoreError};
+
+/// Cookie name storing the per-worktree daemon session token for browser studio sessions.
+pub const SESSION_COOKIE_NAME: &str = "grafr_session";
 
 /// Pluggable worktree structural indexer invoked by the per-worktree daemon on startup and re-index.
 pub trait WorktreeIndexer: Send + Sync {
@@ -195,6 +198,9 @@ struct SharedDaemonState {
     needs_initial_index: AtomicBool,
     activity: Arc<ActivityTracker>,
     shutdown_tx: watch::Sender<bool>,
+    events_tx: broadcast::Sender<ControlPlaneEvent>,
+    event_seq: AtomicU64,
+    cached_verification: Mutex<CachedVerificationSummary>,
 }
 
 /// Thread-safe handle to the running per-worktree daemon state shared with MCP and HTTP handlers.
@@ -242,6 +248,34 @@ impl DaemonHandle {
         &self.state.indexer
     }
 
+    pub fn subscribe_events(&self) -> broadcast::Receiver<ControlPlaneEvent> {
+        self.state.events_tx.subscribe()
+    }
+
+    pub fn broadcast_event(
+        &self,
+        event: impl Into<String>,
+        payload: serde_json::Value,
+    ) -> ControlPlaneEvent {
+        emit_daemon_event(&self.state, event.into(), payload)
+    }
+
+    pub fn cached_verification(&self) -> CachedVerificationSummary {
+        self.state
+            .cached_verification
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub fn set_cached_verification(&self, summary: CachedVerificationSummary) {
+        *self
+            .state
+            .cached_verification
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = summary;
+    }
+
     /// Acquires exclusive in-process access to the daemon's `GrafrStore`, optionally running
     /// initial/branch-reload indexing first.
     pub fn with_store<R>(
@@ -259,6 +293,49 @@ impl DaemonHandle {
                 .map_err(|err| err.to_string())?;
         }
         f(&store)
+    }
+}
+
+fn emit_daemon_event(
+    state: &SharedDaemonState,
+    event: String,
+    payload: serde_json::Value,
+) -> ControlPlaneEvent {
+    let sequence = state.event_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let msg = ControlPlaneEvent {
+        event,
+        sequence,
+        payload,
+    };
+    let _ = state.events_tx.send(msg.clone());
+    msg
+}
+
+fn emit_index_lifecycle_events(state: &SharedDaemonState, summary: &IndexSummary) {
+    let summary_json = serde_json::to_value(summary).unwrap_or_else(|_| serde_json::json!({}));
+    emit_daemon_event(state, "index_updated".to_string(), summary_json);
+
+    if !summary.relocated_entities.is_empty() {
+        emit_daemon_event(
+            state,
+            "bindings_relocated".to_string(),
+            serde_json::json!({
+                "relocated_entities": summary.relocated_entities,
+                "rewritten_bindings": summary.rewritten_bindings,
+            }),
+        );
+    }
+
+    if !summary.newly_drifted_bindings.is_empty() || !summary.restored_bindings.is_empty() {
+        emit_daemon_event(
+            state,
+            "drift_detected".to_string(),
+            serde_json::json!({
+                "drifted_bindings": summary.drifted_bindings,
+                "newly_drifted_bindings": summary.newly_drifted_bindings,
+                "restored_bindings": summary.restored_bindings,
+            }),
+        );
     }
 }
 
@@ -361,6 +438,7 @@ pub async fn run_worktree_daemon_with_options(
     write_0600_daemon_json(&daemon_json_path, &metadata)?;
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let (events_tx, _) = broadcast::channel(256);
     let activity = Arc::new(ActivityTracker::new(idle_timeout));
     let (_fs_watcher, mut watch_rx) =
         start_worktree_watcher(&canonical_root, &config.project.exclude);
@@ -377,6 +455,9 @@ pub async fn run_worktree_daemon_with_options(
         needs_initial_index: AtomicBool::new(true),
         activity: Arc::clone(&activity),
         shutdown_tx,
+        events_tx,
+        event_seq: AtomicU64::new(0),
+        cached_verification: Mutex::new(CachedVerificationSummary::default()),
     });
 
     let daemon_handle = DaemonHandle {
@@ -728,7 +809,10 @@ fn handle_watched_filesystem_batch(state: &SharedDaemonState, changed_paths: &[P
     }
 
     state.needs_initial_index.store(false, Ordering::SeqCst);
-    let _ = state.indexer.index_worktree(&state.worktree_root, &store);
+    if let Ok(summary) = state.indexer.index_worktree(&state.worktree_root, &store) {
+        drop(store);
+        emit_index_lifecycle_events(state, &summary);
+    }
 }
 
 fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcResponse, bool) {
@@ -780,12 +864,20 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
             }
             let store = state.store.lock().expect("lock GrafrStore");
             match store.reload_canonical_graphs() {
-                Ok(graphs) => (
-                    IpcResponse::Ok {
-                        payload: IpcPayload::GraphsReloaded { graphs },
-                    },
-                    false,
-                ),
+                Ok(graphs) => {
+                    drop(store);
+                    emit_daemon_event(
+                        state,
+                        "graph_updated".to_string(),
+                        serde_json::json!({ "graphs": graphs }),
+                    );
+                    (
+                        IpcResponse::Ok {
+                            payload: IpcPayload::GraphsReloaded { graphs },
+                        },
+                        false,
+                    )
+                }
                 Err(err) => (
                     IpcResponse::Error {
                         code: "reload_failed".to_string(),
@@ -817,12 +909,16 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
             }
             state.needs_initial_index.store(false, Ordering::SeqCst);
             match state.indexer.index_worktree(&state.worktree_root, &store) {
-                Ok(summary) => (
-                    IpcResponse::Ok {
-                        payload: IpcPayload::WorktreeIndexed(summary),
-                    },
-                    false,
-                ),
+                Ok(summary) => {
+                    drop(store);
+                    emit_index_lifecycle_events(state, &summary);
+                    (
+                        IpcResponse::Ok {
+                            payload: IpcPayload::WorktreeIndexed(summary),
+                        },
+                        false,
+                    )
+                }
                 Err(err) => (
                     IpcResponse::Error {
                         code: "index_failed".to_string(),
@@ -871,12 +967,20 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
                 );
             }
             match store.execute_confirmed_update(&update) {
-                Ok(graphs) => (
-                    IpcResponse::Ok {
-                        payload: IpcPayload::UpdateApplied { graphs },
-                    },
-                    false,
-                ),
+                Ok(graphs) => {
+                    drop(store);
+                    emit_daemon_event(
+                        state,
+                        "graph_updated".to_string(),
+                        serde_json::json!({ "graphs": graphs }),
+                    );
+                    (
+                        IpcResponse::Ok {
+                            payload: IpcPayload::UpdateApplied { graphs },
+                        },
+                        false,
+                    )
+                }
                 Err(err) => (
                     IpcResponse::Error {
                         code: "update_failed".to_string(),
@@ -902,7 +1006,7 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
     }
 }
 
-fn build_loopback_http_router(
+pub fn build_loopback_http_router(
     handle: DaemonHandle,
     extra_router_factory: Option<HttpRouterFactory>,
 ) -> Router {
@@ -918,13 +1022,14 @@ fn build_loopback_http_router(
         }
     };
 
-    let mut router = Router::new()
-        .route("/", get(health_handler.clone()))
-        .route("/health", get(health_handler));
-
-    if let Some(factory) = extra_router_factory {
-        router = router.merge(factory(handle.clone()));
-    }
+    let router = match extra_router_factory {
+        Some(factory) => Router::new()
+            .route("/health", get(health_handler))
+            .merge(factory(handle.clone())),
+        None => Router::new()
+            .route("/", get(health_handler.clone()))
+            .route("/health", get(health_handler)),
+    };
 
     router.layer(middleware::from_fn_with_state(
         handle,
@@ -940,21 +1045,77 @@ async fn loopback_auth_and_activity_middleware(
     let _session_guard = handle.enter_activity_session();
     let headers = req.headers();
 
-    if !is_allowed_loopback_host(headers) || !is_allowed_loopback_origin(headers) {
-        return unauthorized_json_response("forbidden non-loopback Host or Origin header");
+    if !is_allowed_loopback_host(headers) {
+        return forbidden_json_response("forbidden: missing or non-loopback Host header");
+    }
+    if !is_allowed_loopback_origin(headers) {
+        return forbidden_json_response("forbidden: cross-origin or null Origin header");
     }
 
-    let authorized = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|raw| raw.trim().strip_prefix("Bearer "))
-        .is_some_and(|token| handle.verify_token(token.trim()));
+    let method = req.method();
+    let path = req.uri().path();
+    if is_unauthenticated_bootstrap_route(method, path) {
+        return next.run(req).await;
+    }
 
-    if !authorized {
+    if !is_request_authenticated(&handle, headers) {
         return unauthorized_json_response("unauthorized");
     }
 
     next.run(req).await
+}
+
+fn is_unauthenticated_bootstrap_route(method: &Method, path: &str) -> bool {
+    if (method == Method::POST || method == Method::DELETE) && path == "/api/v1/auth/session" {
+        return true;
+    }
+    if (method == Method::GET || method == Method::HEAD)
+        && path != "/health"
+        && path != "/mcp"
+        && !path.starts_with("/mcp/")
+        && path != "/api"
+        && !path.starts_with("/api/")
+    {
+        return true;
+    }
+    false
+}
+
+/// Verifies either `Authorization: Bearer <token>` or `Cookie: grafr_session=<token>`
+/// in constant time against the daemon's `0600` session token.
+pub fn is_request_authenticated(handle: &DaemonHandle, headers: &HeaderMap) -> bool {
+    let bearer_ok = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.trim().strip_prefix("Bearer "))
+        .is_some_and(|token| handle.verify_token(token.trim()));
+    if bearer_ok {
+        return true;
+    }
+
+    for cookie_hdr in headers.get_all(header::COOKIE) {
+        let Ok(raw_cookies) = cookie_hdr.to_str() else {
+            continue;
+        };
+        for part in raw_cookies.split(';') {
+            if let Some((name, val)) = part.trim().split_once('=')
+                && name.trim() == SESSION_COOKIE_NAME
+                && handle.verify_token(val.trim())
+            {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn forbidden_json_response(reason: &str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({ "error": reason })),
+    )
+        .into_response()
 }
 
 fn unauthorized_json_response(reason: &str) -> Response {
@@ -968,12 +1129,13 @@ fn unauthorized_json_response(reason: &str) -> Response {
 
 fn is_allowed_loopback_host(headers: &HeaderMap) -> bool {
     let Some(host_val) = headers.get(header::HOST) else {
-        return true;
+        return false;
     };
     let Ok(host_str) = host_val.to_str() else {
         return false;
     };
-    is_loopback_authority(host_str.trim())
+    let trimmed = host_str.trim();
+    !trimmed.is_empty() && is_loopback_authority(trimmed)
 }
 
 fn is_allowed_loopback_origin(headers: &HeaderMap) -> bool {
@@ -984,8 +1146,8 @@ fn is_allowed_loopback_origin(headers: &HeaderMap) -> bool {
         return false;
     };
     let trimmed = origin_str.trim();
-    if trimmed.eq_ignore_ascii_case("null") {
-        return true;
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+        return false;
     }
     let Some((scheme, rest)) = trimmed.split_once("://") else {
         return false;
@@ -993,18 +1155,44 @@ fn is_allowed_loopback_origin(headers: &HeaderMap) -> bool {
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return false;
     }
-    let authority = rest.split('/').next().unwrap_or(rest);
-    is_loopback_authority(authority)
+    if let Some((authority, tail)) = rest.split_once('/') {
+        tail.is_empty() && is_loopback_authority(authority)
+    } else {
+        is_loopback_authority(rest)
+    }
 }
 
 fn is_loopback_authority(authority: &str) -> bool {
-    if let Some(bracketed) = authority.strip_prefix('[') {
-        return bracketed
-            .split_once(']')
-            .is_some_and(|(host, rest)| host == "::1" && (rest.is_empty() || rest.starts_with(':')));
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('/')
+        || authority.chars().any(char::is_whitespace)
+    {
+        return false;
     }
-    let host = authority.split(':').next().unwrap_or(authority);
-    host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        let Some((host, rest)) = bracketed.split_once(']') else {
+            return false;
+        };
+        if host != "::1" {
+            return false;
+        }
+        return match rest.strip_prefix(':') {
+            None => rest.is_empty(),
+            Some(port_str) => !port_str.is_empty() && port_str.parse::<u16>().is_ok(),
+        };
+    }
+    let (host, opt_port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if !(host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")) {
+        return false;
+    }
+    match opt_port {
+        None => true,
+        Some(port_str) => !port_str.is_empty() && port_str.parse::<u16>().is_ok(),
+    }
 }
 
 fn bind_unix_socket(worktree_root: &Path, socket_path: &Path) -> Result<UnixListener, std::io::Error> {

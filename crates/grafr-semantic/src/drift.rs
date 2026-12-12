@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub struct DriftSummary {
     pub bindings_checked: usize,
     pub drifted_bindings: Vec<String>,
+    pub newly_drifted_bindings: Vec<String>,
     pub restored_bindings: Vec<String>,
 }
 
@@ -107,6 +108,7 @@ pub fn reconcile_semantic_drift(store: &GrafrStore) -> Result<DriftSummary, Stor
         if actual_fp != bound_fp {
             summary.drifted_bindings.push(binding_iri.clone());
             if st.drift_state.as_deref() != Some("drifted") {
+                summary.newly_drifted_bindings.push(binding_iri.clone());
                 updates.insert(binding_iri.clone(), "drifted");
             }
         } else if st.drift_state.as_deref() == Some("drifted") {

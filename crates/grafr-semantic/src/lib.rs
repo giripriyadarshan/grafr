@@ -80,11 +80,16 @@ impl SemanticIndexer {
         let mut summary = self.extractor.index_into_store(worktree_root, store)?;
         let current_entities = extract_digests_from_actual_graph(store)?;
 
-        relocate_moved_semantic_bindings(store, &pre_cache, &current_entities)?;
-        reconcile_semantic_drift(store)?;
+        let relocation = relocate_moved_semantic_bindings(store, &pre_cache, &current_entities)?;
+        let drift = reconcile_semantic_drift(store)?;
         persist_post_index_digests(worktree_root, pre_cache, &current_entities)?;
 
         summary.graphs = store.quad_counts()?;
+        summary.relocated_entities = relocation.relocated_entities;
+        summary.rewritten_bindings = relocation.rewritten_bindings;
+        summary.drifted_bindings = drift.drifted_bindings;
+        summary.newly_drifted_bindings = drift.newly_drifted_bindings;
+        summary.restored_bindings = drift.restored_bindings;
         Ok(summary)
     }
 }

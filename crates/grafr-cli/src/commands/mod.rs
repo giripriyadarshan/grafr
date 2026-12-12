@@ -7,6 +7,7 @@ pub mod mcp;
 pub mod merge_driver;
 pub mod plan;
 pub mod query;
+pub mod serve;
 pub mod shapes;
 pub mod sparql;
 pub mod trust;
@@ -63,6 +64,9 @@ pub enum Commands {
     /// Author, inspect, bind, or complete ephemeral Change Plans in `.grafr/desired.trig`
     Plan(plan::PlanArgs),
 
+    /// Launch or attach to the localhost-hardened Visual Graph Studio & `/api/v1` control-plane server
+    Serve(serve::ServeArgs),
+
     /// Start an MCP `stdio` proxy session connected to the per-worktree background daemon
     Mcp(mcp::McpArgs),
 }
@@ -81,6 +85,7 @@ pub fn dispatch(cli: Cli) -> anyhow::Result<()> {
         Commands::Enrich(args) => enrich::run(args),
         Commands::Curate(args) => curate::run(args),
         Commands::Plan(args) => plan::run(args),
+        Commands::Serve(args) => serve::run(args),
         Commands::Mcp(args) => mcp::run(args),
     }
 }

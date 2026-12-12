@@ -157,6 +157,7 @@ impl PolyglotIndexer {
             relations_heuristic: pass2.heuristic_count,
             parse_error_modules,
             graphs,
+            ..IndexSummary::default()
         })
     }
 }

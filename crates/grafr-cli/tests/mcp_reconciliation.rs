@@ -1372,8 +1372,8 @@ async fn mcp_cold_start_idle_keepalive_direct_entity_matching_and_plan_force_com
         .expect("send evil origin probe");
     assert_eq!(
         evil_origin_resp.status(),
-        reqwest::StatusCode::UNAUTHORIZED,
-        "non-loopback Origin header must be rejected"
+        reqwest::StatusCode::FORBIDDEN,
+        "non-loopback Origin header must be rejected with 403 Forbidden"
     );
 
     // Create `src/api/routes.rs#create_order` matching exact `(repoPath, qualifiedName, Endpoint, HttpHandler)`
