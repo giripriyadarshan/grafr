@@ -1360,5 +1360,39 @@ fn full_toml_secret_validation_secret_cli_status_mcp_eof_and_store_update_safety
         std::fs::set_permissions(&grafr_dir, std::fs::Permissions::from_mode(orig_mode))
             .expect("restore .grafr permissions");
     }
+
+    // 5. `GrafrStore::apply_incremental_actual_diff` and `invalidate_actual_quad_count` keep `quad_counts().actual` exact.
+    {
+        use grafr_core::iri::{ACTUAL_GRAPH_IRI, RDF_TYPE_IRI, gr_node};
+        use oxrdf::NamedNode;
+
+        let store = GrafrStore::open_worktree(repo.path()).expect("reopen GrafrStore");
+        let base_count = store.quad_counts().expect("base quad_counts").actual;
+        let q_new = oxrdf::Quad::new(
+            NamedNode::new_unchecked("urn:grafr:entity:src/inc.rs"),
+            NamedNode::new_unchecked(RDF_TYPE_IRI),
+            gr_node("Module"),
+            NamedNode::new_unchecked(ACTUAL_GRAPH_IRI),
+        );
+        store
+            .apply_incremental_actual_diff(&[], &[&q_new], base_count + 1)
+            .expect("apply_incremental_actual_diff insert");
+        assert_eq!(
+            store.quad_counts().expect("cached post-diff counts").actual,
+            base_count + 1
+        );
+        store.invalidate_actual_quad_count();
+        assert_eq!(
+            store.quad_counts().expect("recomputed counts").actual,
+            base_count + 1
+        );
+        store
+            .apply_incremental_actual_diff(&[&q_new], &[], base_count)
+            .expect("apply_incremental_actual_diff remove");
+        assert_eq!(
+            store.quad_counts().expect("post-remove counts").actual,
+            base_count
+        );
+    }
 }
 

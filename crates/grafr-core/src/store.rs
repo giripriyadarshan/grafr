@@ -417,6 +417,76 @@ impl GrafrStore {
         self.bulk_replace_actual_graph_inner(quads, true)
     }
 
+    /// Clears the cached `urn:grafr:graph:actual` quad count so the next `count_graph_quads`
+    /// or `quad_counts` call recomputes it directly from Oxigraph.
+    pub fn invalidate_actual_quad_count(&self) {
+        *self
+            .cached_actual_quad_count
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    /// Applies an incremental quad delta (`to_remove` / `to_insert`) to `urn:grafr:graph:actual`
+    /// inside a single Oxigraph transaction, enforcing zero blank nodes and updating the cached
+    /// `graph:actual` quad count to `next_actual_count`.
+    pub fn apply_incremental_actual_diff(
+        &self,
+        to_remove: &[&Quad],
+        to_insert: &[&Quad],
+        next_actual_count: usize,
+    ) -> Result<(), StoreError> {
+        let actual_graph = GraphKind::Actual.named_node();
+        let actual_iri = GraphKind::Actual.iri();
+        for q in to_insert {
+            validate_quad_no_blank_nodes(q, actual_iri)?;
+        }
+
+        self.invalidate_actual_quad_count();
+
+        if !to_remove.is_empty() || !to_insert.is_empty() {
+            let mut tx = self.store.start_transaction()?;
+            for q in to_remove {
+                match &q.graph_name {
+                    GraphName::NamedNode(n) if n.as_str() == actual_iri => {
+                        tx.remove((*q).as_ref());
+                    }
+                    _ => {
+                        let normalized = Quad::new(
+                            q.subject.clone(),
+                            q.predicate.clone(),
+                            q.object.clone(),
+                            actual_graph.clone(),
+                        );
+                        tx.remove(normalized.as_ref());
+                    }
+                }
+            }
+            for q in to_insert {
+                match &q.graph_name {
+                    GraphName::NamedNode(n) if n.as_str() == actual_iri => {
+                        tx.insert((*q).as_ref());
+                    }
+                    _ => {
+                        let normalized = Quad::new(
+                            q.subject.clone(),
+                            q.predicate.clone(),
+                            q.object.clone(),
+                            actual_graph.clone(),
+                        );
+                        tx.insert(normalized.as_ref());
+                    }
+                }
+            }
+            tx.commit()?;
+        }
+
+        *self
+            .cached_actual_quad_count
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(next_actual_count);
+        Ok(())
+    }
+
     fn bulk_replace_actual_graph_inner(
         &self,
         quads: &[Quad],
