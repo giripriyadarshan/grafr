@@ -1,0 +1,335 @@
+import { MarkerType, Position, type Edge, type Node } from '@xyflow/react';
+import ELK from 'elkjs/lib/elk.bundled.js';
+import type {
+  C4Level,
+  EvaluatedPlanOperation,
+  HealthBadge,
+  HierarchyEdge,
+  HierarchyNode,
+  ReconciliationPlanReport,
+} from './types';
+
+export const MAX_CANVAS_ITEMS = 149;
+const MAX_NODES_WHEN_TRUNCATED = 70;
+const NODE_WIDTH = 272;
+const NODE_HEIGHT = 128;
+
+const elk = new ELK();
+
+export interface C4NodeData extends Record<string, unknown> {
+  node: HierarchyNode;
+  level: C4Level;
+  canDrillDown: boolean;
+  sparqlHighlighted: boolean;
+  selected: boolean;
+  onDrillDown: (node: HierarchyNode) => void;
+  onInspect: (node: HierarchyNode) => void;
+}
+
+export interface C4EdgeData extends Record<string, unknown> {
+  edge: HierarchyEdge;
+  forbiddenByPlan: boolean;
+  requiredByPlan: boolean;
+}
+
+export interface LayoutResult {
+  nodes: Array<Node<C4NodeData, 'c4Node'>>;
+  edges: Array<Edge<C4EdgeData>>;
+  truncated: boolean;
+  hiddenNodeCount: number;
+  hiddenEdgeCount: number;
+}
+
+const BADGE_PRIORITY: Record<HealthBadge, number> = {
+  gate_failed: 5,
+  drifted: 4,
+  pending_change: 3,
+  inferred: 2,
+  curated: 1,
+};
+
+function enforceClientUnder150Cap(
+  rawNodes: HierarchyNode[],
+  rawEdges: HierarchyEdge[],
+): {
+  nodes: HierarchyNode[];
+  edges: HierarchyEdge[];
+  clientTruncated: boolean;
+  clientHiddenNodes: number;
+  clientHiddenEdges: number;
+} {
+  const dedupedNodesMap = new Map<string, HierarchyNode>();
+  for (const n of rawNodes) {
+    if (!dedupedNodesMap.has(n.id)) {
+      dedupedNodesMap.set(n.id, n);
+    }
+  }
+  const candidateNodes = Array.from(dedupedNodesMap.values()).sort((a, b) =>
+    a.id.localeCompare(b.id),
+  );
+
+  const dedupedEdgesMap = new Map<string, HierarchyEdge>();
+  for (const e of rawEdges) {
+    if (!dedupedEdgesMap.has(e.id)) {
+      dedupedEdgesMap.set(e.id, e);
+    }
+  }
+  const candidateEdges = Array.from(dedupedEdgesMap.values()).sort((a, b) =>
+    a.id.localeCompare(b.id),
+  );
+
+  if (candidateNodes.length + candidateEdges.length <= MAX_CANVAS_ITEMS) {
+    return {
+      nodes: candidateNodes,
+      edges: candidateEdges,
+      clientTruncated: false,
+      clientHiddenNodes: 0,
+      clientHiddenEdges: 0,
+    };
+  }
+
+  const degree = new Map<string, number>();
+  for (const e of candidateEdges) {
+    degree.set(e.source, (degree.get(e.source) ?? 0) + Math.max(1, e.weight));
+    degree.set(e.target, (degree.get(e.target) ?? 0) + Math.max(1, e.weight));
+  }
+
+  const scoreNode = (n: HierarchyNode): number => {
+    let score = n.in_parent_scope ? 10 : 0;
+    for (const b of n.badges) {
+      score += BADGE_PRIORITY[b] ?? 0;
+    }
+    return score;
+  };
+
+  const rankedNodes = [...candidateNodes].sort((a, b) => {
+    const diff = scoreNode(b) - scoreNode(a);
+    if (diff !== 0) return diff;
+    const degDiff = (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0);
+    if (degDiff !== 0) return degDiff;
+    return a.id.localeCompare(b.id);
+  });
+
+  const keptNodes = rankedNodes
+    .slice(0, Math.min(MAX_NODES_WHEN_TRUNCATED, rankedNodes.length))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const keptIds = new Set(keptNodes.map((n) => n.id));
+
+  const incidentEdges = candidateEdges
+    .filter((e) => keptIds.has(e.source) && keptIds.has(e.target))
+    .sort((a, b) => {
+      const confA = a.confidence === 'resolved' ? 1 : 0;
+      const confB = b.confidence === 'resolved' ? 1 : 0;
+      if (confB !== confA) return confB - confA;
+      if (b.weight !== a.weight) return b.weight - a.weight;
+      return a.id.localeCompare(b.id);
+    });
+
+  const maxEdges = Math.max(0, MAX_CANVAS_ITEMS - keptNodes.length);
+  const keptEdges = incidentEdges.slice(0, maxEdges).sort((a, b) => a.id.localeCompare(b.id));
+
+  return {
+    nodes: keptNodes,
+    edges: keptEdges,
+    clientTruncated: true,
+    clientHiddenNodes: Math.max(0, candidateNodes.length - keptNodes.length),
+    clientHiddenEdges: Math.max(0, candidateEdges.length - keptEdges.length),
+  };
+}
+
+function edgeMatchesPlanOp(edge: HierarchyEdge, op: EvaluatedPlanOperation): boolean {
+  const srcCandidates = [op.relation_source, op.resolved_source_iri].filter(
+    (v): v is string => Boolean(v),
+  );
+  const dstCandidates = [op.relation_target, op.resolved_target_iri].filter(
+    (v): v is string => Boolean(v),
+  );
+  const matchesEndpoint = (edgeEndpoint: string, candidates: string[]) =>
+    candidates.some(
+      (c) =>
+        edgeEndpoint === c ||
+        edgeEndpoint === `urn:grafr:entity:${c}` ||
+        edgeEndpoint.startsWith(`urn:grafr:entity:${c}#`) ||
+        edgeEndpoint.startsWith(`${c}#`),
+    );
+
+  if (matchesEndpoint(edge.source, srcCandidates) && matchesEndpoint(edge.target, dstCandidates)) {
+    return true;
+  }
+  return Boolean(
+    op.violating_relations?.some(
+      (vr) => vr.source_iri === edge.source && vr.target_iri === edge.target,
+    ),
+  );
+}
+
+export async function computeDeterministicC4Layout(params: {
+  level: C4Level;
+  nodes: HierarchyNode[];
+  edges: HierarchyEdge[];
+  serverTruncated: boolean;
+  serverHiddenNodes: number;
+  serverHiddenEdges: number;
+  plan: ReconciliationPlanReport | null;
+  highlightedIris: Set<string>;
+  selectedNodeId: string | null;
+  onDrillDown: (node: HierarchyNode) => void;
+  onInspect: (node: HierarchyNode) => void;
+}): Promise<LayoutResult> {
+  const {
+    nodes: cappedNodes,
+    edges: cappedEdges,
+    clientTruncated,
+    clientHiddenNodes,
+    clientHiddenEdges,
+  } = enforceClientUnder150Cap(params.nodes, params.edges);
+
+  const allPlanOps = params.plan
+    ? [...params.plan.unsatisfied_operations, ...params.plan.satisfied_operations]
+    : [];
+  const forbidOps = allPlanOps.filter((op) => op.kind === 'forbid_relation');
+  const requireRelOps = allPlanOps.filter((op) => op.kind === 'require_relation');
+
+  const elkGraph = {
+    id: 'grafr-c4-root',
+    layoutOptions: {
+      'elk.algorithm': 'layered',
+      'elk.direction': 'DOWN',
+      'elk.layered.considerModelOrder.strategy': 'NODES_AND_PORTS',
+      'elk.layered.crossingMinimization.forceNodeModelOrder': 'true',
+      'elk.spacing.nodeNode': '48',
+      'elk.layered.spacing.nodeNodeBetweenLayers': '76',
+      'elk.padding': '[top=32,left=32,bottom=32,right=32]',
+    },
+    children: cappedNodes.map((n, index) => ({
+      id: n.id,
+      width: NODE_WIDTH,
+      height: NODE_HEIGHT,
+      layoutOptions: {
+        'org.eclipse.elk.portConstraints': 'FIXED_ORDER',
+      },
+      ports: [
+        { id: `${n.id}::in`, properties: { 'port.side': 'NORTH', 'port.index': '0' } },
+        { id: `${n.id}::out`, properties: { 'port.side': 'SOUTH', 'port.index': String(index) } },
+      ],
+    })),
+    edges: cappedEdges.map((e) => ({
+      id: e.id,
+      sources: [`${e.source}::out`],
+      targets: [`${e.target}::in`],
+    })),
+  };
+
+  const laidOut = await elk.layout(elkGraph);
+  const posById = new Map<string, { x: number; y: number }>();
+  for (const child of laidOut.children ?? []) {
+    posById.set(child.id, { x: child.x ?? 0, y: child.y ?? 0 });
+  }
+
+  const rfNodes: Array<Node<C4NodeData, 'c4Node'>> = cappedNodes.map((node, idx) => {
+    const pos = posById.get(node.id) ?? {
+      x: (idx % 4) * (NODE_WIDTH + 48),
+      y: Math.floor(idx / 4) * (NODE_HEIGHT + 76),
+    };
+    const canDrillDown =
+      Boolean(node.drilldown_parent) &&
+      (params.level === 1 || (params.level === 2 && node.kind === 'module'));
+
+    return {
+      id: node.id,
+      type: 'c4Node',
+      position: pos,
+      width: NODE_WIDTH,
+      height: NODE_HEIGHT,
+      handles: [
+        {
+          type: 'target',
+          position: Position.Top,
+          x: NODE_WIDTH / 2 - 4,
+          y: 0,
+          width: 8,
+          height: 8,
+        },
+        {
+          type: 'source',
+          position: Position.Bottom,
+          x: NODE_WIDTH / 2 - 4,
+          y: NODE_HEIGHT - 8,
+          width: 8,
+          height: 8,
+        },
+      ],
+      data: {
+        node,
+        level: params.level,
+        canDrillDown,
+        sparqlHighlighted: params.highlightedIris.has(node.id),
+        selected: params.selectedNodeId === node.id,
+        onDrillDown: params.onDrillDown,
+        onInspect: params.onInspect,
+      },
+    };
+  });
+
+  const rfEdges: Array<Edge<C4EdgeData>> = cappedEdges.map((edge) => {
+    const isHeuristic = edge.confidence.toLowerCase() === 'heuristic';
+    const isContract = edge.kind === 'communicates_via';
+    const forbiddenByPlan = forbidOps.some((op) => edgeMatchesPlanOp(edge, op));
+    const requiredByPlan = requireRelOps.some((op) => edgeMatchesPlanOp(edge, op));
+
+    let stroke = '#64748b';
+    let strokeDasharray: string | undefined;
+    if (forbiddenByPlan) {
+      stroke = '#ef4444';
+      strokeDasharray = '6 4';
+    } else if (requiredByPlan) {
+      stroke = '#3b82f6';
+    } else if (isContract) {
+      stroke = '#a855f7';
+    } else if (isHeuristic) {
+      stroke = '#38bdf8';
+      strokeDasharray = '6 4';
+    }
+
+    const labelParts: string[] = [edge.kind];
+    if (isHeuristic) {
+      labelParts.push('heuristic');
+    }
+    if (forbiddenByPlan) {
+      labelParts.push('FORBIDDEN');
+    }
+    if (edge.weight > 1) {
+      labelParts.push(`×${edge.weight}`);
+    }
+
+    return {
+      id: edge.id,
+      source: edge.source,
+      target: edge.target,
+      label: labelParts.join(' · '),
+      animated: forbiddenByPlan,
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        color: stroke,
+      },
+      style: {
+        stroke,
+        strokeWidth: forbiddenByPlan || isContract ? 2.4 : 1.7,
+        strokeDasharray,
+      },
+      data: {
+        edge,
+        forbiddenByPlan,
+        requiredByPlan,
+      },
+    };
+  });
+
+  return {
+    nodes: rfNodes,
+    edges: rfEdges,
+    truncated: params.serverTruncated || clientTruncated,
+    hiddenNodeCount: params.serverHiddenNodes + clientHiddenNodes,
+    hiddenEdgeCount: params.serverHiddenEdges + clientHiddenEdges,
+  };
+}

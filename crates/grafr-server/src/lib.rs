@@ -20,7 +20,7 @@ use grafr_core::daemon::server::{DaemonHandle, HttpRouterFactory};
 use grafr_mcp::build_mcp_http_router;
 use grafr_semantic::secrets::EnvAndKeyringSecretStore;
 
-use crate::spa::{BootstrapSpaAssets, SpaAssets};
+use crate::spa::{EmbeddedStudioAssets, SpaAssets};
 
 /// External-world adapter seams (`LlmProvider`, `SecretStore`, and `SpaAssets`) injected into
 /// `grafr-server` handlers. Production daemons use OS env/keyring credentials and embedded SPA
@@ -37,7 +37,7 @@ impl Default for ServerAdapters {
         Self {
             llm_provider: None,
             secret_store: Arc::new(EnvAndKeyringSecretStore::default_os()),
-            spa_assets: Arc::new(BootstrapSpaAssets),
+            spa_assets: Arc::new(EmbeddedStudioAssets),
         }
     }
 }
