@@ -32,6 +32,7 @@ grafr mcp
 
 ## Documentation
 
+- User guide & reference (mdBook): <https://grafr-dev.github.io/grafr/> — source in [docs/book/](./docs/book/); build locally with `mdbook serve docs/book --open`
 - Domain vocabulary: [GLOSSARY.md](./GLOSSARY.md)
 - Engineering blueprint: [BLUEPRINT.md](./BLUEPRINT.md)
 - Architectural Decision Records: [docs/adr/](./docs/adr/)

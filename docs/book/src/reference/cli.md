@@ -1,0 +1,319 @@
+# CLI Reference
+
+The `grafr` binary is both the command-line client and the daemon. Unless noted, commands operate
+on the repository (or Git worktree) containing the current directory, and start the per-worktree
+daemon if it is not already running.
+
+```text
+grafr <COMMAND>
+```
+
+**Global options:** `-h, --help`, `-V, --version`.
+
+Most commands also accept these two options, which are omitted from the tables below:
+
+| Option | Meaning |
+| :--- | :--- |
+| `--path <PATH>` | Repository/worktree directory to operate on (default: current directory) |
+| `--json` | Emit machine-readable JSON |
+
+| Command | Purpose |
+| :--- | :--- |
+| [`init`](#grafr-init) | Scaffold `.grafr/`, register the merge driver, start the daemon, index |
+| [`index`](#grafr-index) | Run extraction and Tier-2 materialization into `graph:actual` |
+| [`query`](#grafr-query) | Read-only SPARQL across the five graphs |
+| [`sparql update`](#grafr-sparql-update) | Confirmed write-through SPARQL Update |
+| [`daemon`](#grafr-daemon) | Inspect or stop the worktree daemon |
+| [`merge-driver`](#grafr-merge-driver) | Git 3-way semantic merge driver |
+| [`verify`](#grafr-verify) | Run the three verification gates |
+| [`trust`](#grafr-trust) | Manage Behavioral Gate trust |
+| [`shapes`](#grafr-shapes) | List or install SHACL invariants |
+| [`enrich`](#grafr-enrich) | Estimate or run LLM enrichment |
+| [`curate`](#grafr-curate) | Promote, reject, or merge concepts and bindings |
+| [`plan`](#grafr-plan) | Author and inspect Change Plans |
+| [`serve`](#grafr-serve) | Launch the Visual Graph Studio and API server |
+| [`mcp`](#grafr-mcp) | MCP `stdio` proxy for coding agents |
+
+---
+
+## `grafr init`
+
+Initialize Grafr in a Git repository: creates `.grafr/` (idempotently), writes
+`.gitattributes` rules, registers the `grafr-rdf` merge driver in the local `.git/config`, starts
+the worktree daemon, and indexes the code. Existing files are never overwritten. Fails outside a
+Git repository.
+
+```sh
+grafr init [--path <PATH>] [--json]
+```
+
+## `grafr index`
+
+Run two-pass extraction and Tier-2 materialization into `graph:actual`. The daemon already does
+this on file changes; use this to force a refresh.
+
+```sh
+grafr index [--path <PATH>] [--json]
+```
+
+## `grafr query`
+
+Execute a read-only SPARQL 1.1 query (`SELECT`, `ASK`, `CONSTRUCT`, `DESCRIBE`) across all five
+Named Graphs.
+
+```sh
+grafr query [--format <table|json|turtle>] [--json] [--path <PATH>] <QUERY>
+```
+
+| Option | Default | Meaning |
+| :--- | :--- | :--- |
+| `--format <FORMAT>` | `table` | `table`, `json`, or `turtle` |
+| `--json` | | Shorthand for `--format json` |
+
+## `grafr sparql update`
+
+Execute a SPARQL 1.1 Update. Only `vocabulary`, `semantic`, and `desired` accept writes; an update
+touching `actual` or `ontology` is rejected. Successful updates write through to `.grafr/` files.
+
+```sh
+grafr sparql update --confirm [--path <PATH>] <UPDATE>
+```
+
+| Option | Meaning |
+| :--- | :--- |
+| `--confirm` | Required confirmation before mutating canonical files |
+
+## `grafr daemon`
+
+```sh
+grafr daemon status [--json] [--path <PATH>]
+grafr daemon stop   [--path <PATH>]
+```
+
+`status` prints `running (pid=…, port=…, socket=…)` or `stopped`. `stop` shuts the daemon down
+gracefully; the next command that needs it will start a new one.
+
+## `grafr merge-driver`
+
+The Git merge driver. Git invokes it; you normally never run it yourself. See
+[Team Workflows & Git Merging](../guides/git.md#the-semantic-merge-driver).
+
+```sh
+grafr merge-driver <BASE> <OURS> <THEIRS> [PATH_HINT]
+```
+
+| Argument | Git placeholder | Meaning |
+| :--- | :--- | :--- |
+| `BASE` | `%O` | Common ancestor |
+| `OURS` | `%A` | Current branch; **overwritten in place** with the merge result |
+| `THEIRS` | `%B` | Other branch |
+| `PATH_HINT` | `%P` | Repo-relative path, e.g. `.grafr/vocabulary.ttl` |
+
+Exits `0` on a clean merge and `1` on a semantic conflict.
+
+## `grafr verify`
+
+Run [Governance, Semantic, and Behavioral gates](../concepts/verification.md). Exits non-zero if any
+fails.
+
+```sh
+grafr verify [--ci] [--baseline <REV>] [--allow-governance-edits]
+             [--include-heuristic] [--actual-ttl <FILE>] [--json] [--path <PATH>]
+```
+
+| Option | Default | Meaning |
+| :--- | :--- | :--- |
+| `--ci` | | Headless mode: non-interactive, and shuts down any daemon it started |
+| `--baseline <BASELINE>` | `HEAD` | Git revision Governance Artifacts are compared against |
+| `--allow-governance-edits` | | Permit uncommitted edits to Governance Artifacts |
+| `--include-heuristic` | | Include heuristic relations in SHACL and plan evaluation |
+| `--actual-ttl <FILE>` | | Extra Turtle file merged into `graph:actual` for validation |
+
+## `grafr trust`
+
+Manage whether Behavioral Gate commands in `.grafr/config.toml` may run. See
+[Trust](../concepts/verification.md#trust).
+
+```sh
+grafr trust status [--json] [--path <PATH>]
+grafr trust grant  [-y|--yes] [--json] [--path <PATH>]
+grafr trust revoke [--json] [--path <PATH>]
+grafr trust        [-y|--yes] [--json] [--path <PATH>]     # same as `grant`
+```
+
+| Form | Behavior |
+| :--- | :--- |
+| `grafr trust status` | Show whether the repository is trusted and how many commands are configured |
+| `grafr trust` / `grafr trust grant` | List the configured commands and ask for confirmation |
+| `grafr trust --yes` | Record trust without prompting |
+| `grafr trust revoke` | Remove the recorded trust |
+
+Without `--yes`, trusting requires an interactive terminal and fails otherwise.
+
+## `grafr shapes`
+
+```sh
+grafr shapes list [--json] [--path <PATH>]
+grafr shapes add-template <TEMPLATE> [options]
+```
+
+| Template | Options |
+| :--- | :--- |
+| `no-circular-modules` (aliases `forbid-circular-modules`, `circular-modules`) | `--file` |
+| `forbid-dependency` (aliases `forbid-layer-dependency`, `layer-boundary`) | `--from <PREFIX>` (required), `--to <PREFIX>`, `--to-external <PKG>` (aliases `--to-package`, `--external-package`), `--file` |
+| `require-endpoint-concept` (aliases `require-endpoint-domain-concept`, `endpoint-curated-concept`, `public-endpoints-curated`) | `--file` |
+
+All accept `--json` and `--path`. `--file` selects a file inside `.grafr/shapes/` (default
+`architecture.shacl.ttl`). See [Architectural Invariants](../guides/invariants.md).
+
+## `grafr enrich`
+
+Estimate or run LLM enrichment. See [Semantic Enrichment & Curation](../guides/enrichment.md).
+
+```sh
+grafr enrich [--dry-run] [--provider <P>] [--model <M>] [--endpoint <URL>]
+             [--module <PREFIX>] [--drifted-only] [--json] [--path <PATH>]
+```
+
+| Option | Meaning |
+| :--- | :--- |
+| `--dry-run` | Print a token and cost estimate; call no provider |
+| `--provider <PROVIDER>` | `ollama`, `openai`, `anthropic`, or `gemini` |
+| `--model <MODEL>` | Model identifier |
+| `--endpoint <ENDPOINT>` | Provider base URL (local Ollama host, proxy, …) |
+| `--module <MODULE>` (alias `--scope`) | Limit to a repo-relative directory prefix |
+| `--drifted-only` | Only entities whose bindings are `drifted` |
+
+Defaults for provider, model, and endpoint come from `[enrichment]` in
+[`config.toml`](configuration.md#enrichment).
+
+## `grafr curate`
+
+```sh
+grafr curate promote [--all] [TARGETS]...
+grafr curate reject  [--all-inferred] [--force] [TARGETS]...
+grafr curate merge   <SOURCE> <TARGET>
+```
+
+| Subcommand | Behavior |
+| :--- | :--- |
+| `promote` | Make **Inferred** (or re-verify **Drifted**) concepts and bindings **Curated**. `TARGETS` are concept slugs/IRIs, binding IRIs, or entity IRIs. `--all` promotes every inferred concept and inferred/drifted binding. |
+| `reject` | Delete noisy **Inferred** records. `--all-inferred` removes all inferred bindings and unused inferred concepts. Curated records are protected unless `--force`. |
+| `merge` | Fold the duplicate concept `SOURCE` into `TARGET`, keeping its labels as SKOS synonyms. |
+
+All accept `--json` and `--path`.
+
+## `grafr plan`
+
+Author and inspect the [Change Plan](../concepts/change-plans.md) in `.grafr/desired.trig`. All
+subcommands accept `--json` and `--path`.
+
+### `grafr plan add require-entity`
+
+| Option | Aliases | Meaning |
+| :--- | :--- | :--- |
+| `--kind <KIND>` | `--entity-kind` | `Module`, `Callable`, `TypeDefinition`, `Endpoint`, or `DataStore` |
+| `--target <IRI>` | `--target-entity`, `--entity` | Explicit target or placeholder entity IRI |
+| `--repo-path <PATH>` | `--file` | Repo-relative file, e.g. `src/billing/refund.rs` |
+| `--qualified-name <NAME>` | `--name`, `--symbol` | e.g. `RefundService::issue_refund` |
+| `--concept <CONCEPT>` | `--bound-concept` | Domain Concept slug or IRI |
+| `--role <ROLE>` | `--has-role` | `HttpHandler`, `Repository`, `EventPublisher`, `EventConsumer` |
+| `--intent <TEXT>` | `--prompt` | Behavioral summary attached to the operation |
+| `--iri <IRI>` | | Explicit operation IRI |
+
+### `grafr plan add require-relation`
+
+```sh
+grafr plan add require-relation --from <FROM> --to <TO> [--kind <KIND>] [--intent <TEXT>] [--iri <IRI>]
+```
+
+`--from` (aliases `--source`, `--relation-source`): source entity/module IRI, `RequireEntity`
+operation IRI, or repo path. `--to` (aliases `--target`, `--relation-target`): target entity,
+module, external symbol, operation IRI, or repo path. `--kind` (alias `--relation-kind`): `calls`,
+`depends_on`, or `communicates_via`.
+
+### `grafr plan add forbid-relation`
+
+```sh
+grafr plan add forbid-relation --from <FROM> --to <TO> [--kind <KIND>] [--intent <TEXT>] [--iri <IRI>]
+```
+
+`--from` is an entity/module IRI or a repo-relative path prefix. `--to` (aliases `--target`,
+`--relation-target`, `--to-external`) is an entity/module/external-symbol IRI, an external package
+such as `cargo:sqlx`, or a module path prefix.
+
+### `grafr plan add intent-spec`
+
+```sh
+grafr plan add intent-spec --prompt <TEXT> [--target <TARGET>] [--concept <CONCEPT>] [--iri <IRI>]
+```
+
+`--prompt` (aliases `--intent`, `--intent-prompt`) is required. `--target` (aliases `--entity`,
+`--subject`, `--target-entity`, `--subject-entity`) is an entity/module IRI, `RequireEntity`
+operation IRI, or repo path. `--concept` (alias `--bound-concept`) is a Domain Concept.
+
+### `grafr plan bind`
+
+Record `gr:realizedBy` for a `RequireEntity`.
+
+```sh
+grafr plan bind --operation <OP_IRI> --entity <ENTITY_IRI>
+```
+
+Aliases: `--op` for `--operation`; `--realized-by`, `--target` for `--entity`.
+
+### `grafr plan remove`
+
+```sh
+grafr plan remove <OPERATION_IRI>
+```
+
+### `grafr plan status`
+
+Evaluate the plan against `graph:actual`.
+
+```sh
+grafr plan status [--include-heuristic]
+```
+
+### `grafr plan complete`
+
+Verify the plan is satisfied, then clear `desired.trig` to empty.
+
+```sh
+grafr plan complete [--force] [--include-heuristic]
+```
+
+`--force` clears the plan even if operations remain unsatisfied.
+
+## `grafr serve`
+
+Launch or attach to the daemon's HTTP server and open the
+[Visual Graph Studio](../guides/studio.md).
+
+```sh
+grafr serve [--port <PORT>] [--no-open] [--foreground] [--json] [--path <PATH>]
+```
+
+| Option | Meaning |
+| :--- | :--- |
+| `--port <PORT>` | Preferred loopback port (falls back to the next free one) |
+| `--no-open` | Do not open a browser |
+| `--foreground` | Run the server in this process until interrupted |
+| `--json` | Print `{ url, base_url, ws_url, mcp_url, port, pid, worktree }` |
+
+## `grafr mcp`
+
+Start an MCP `stdio` session proxied to the worktree daemon. See
+[Connecting Coding Agents](../guides/agents.md).
+
+```sh
+grafr mcp [--path <PATH>]
+```
+
+## Exit status
+
+| Code | Meaning |
+| :--- | :--- |
+| `0` | Success |
+| non-zero | Failure: verification failed, invalid arguments, not a Git repository, daemon error, or (for `merge-driver`) a semantic merge conflict |

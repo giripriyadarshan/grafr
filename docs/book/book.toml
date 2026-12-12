@@ -1,0 +1,25 @@
+[book]
+title = "Grafr Documentation"
+description = "Local-first W3C semantic codebase graph, architectural control plane, and verification oracle for polyglot repositories and external coding agents."
+authors = ["The Grafr Contributors"]
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/grafr-dev/grafr"
+edit-url-template = "https://github.com/grafr-dev/grafr/edit/main/docs/book/src/{path}"
+site-url = "/grafr/"
+
+[output.html.fold]
+enable = true
+level = 1
+
+[output.html.search]
+enable = true
+limit-results = 30
