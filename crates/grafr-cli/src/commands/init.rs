@@ -27,8 +27,8 @@ pub fn run(args: InitArgs) -> anyhow::Result<()> {
 
     let exe = std::env::current_exe().context("resolve current grafr binary path")?;
     let client = DaemonClient::for_worktree(&report.worktree_root);
-    let graphs = match client.send_or_spawn(&exe, IpcRequest::ReloadCanonical)? {
-        IpcPayload::GraphsReloaded { graphs } => graphs,
+    let summary = match client.send_or_spawn(&exe, IpcRequest::IndexWorktree)? {
+        IpcPayload::WorktreeIndexed(summary) => summary,
         _ => anyhow::bail!("unexpected response from worktree daemon during initialization"),
     };
 
@@ -38,14 +38,17 @@ pub fn run(args: InitArgs) -> anyhow::Result<()> {
             serde_json::to_string_pretty(&serde_json::json!({
                 "worktree": report.worktree_root,
                 "grafr_dir": report.grafr_dir,
-                "graphs": graphs,
+                "graphs": summary.graphs,
+                "index": summary,
             }))?
         );
     } else {
         println!(
-            "Initialized Grafr in {} (ontology={} quads)",
+            "Initialized Grafr in {} (ontology={} quads, actual={} quads across {} files)",
             report.grafr_dir.display(),
-            graphs.ontology
+            summary.graphs.ontology,
+            summary.graphs.actual,
+            summary.files_indexed
         );
     }
     Ok(())

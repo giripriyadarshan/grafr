@@ -1,4 +1,5 @@
 pub mod daemon;
+pub mod index;
 pub mod init;
 pub mod merge_driver;
 pub mod query;
@@ -25,6 +26,9 @@ pub enum Commands {
     /// Initialize Grafr canonical RDF artifacts and per-worktree daemon in a Git repository
     Init(init::InitArgs),
 
+    /// Run two-pass polyglot structural extraction and Tier-2 materialization into graph:actual
+    Index(index::IndexArgs),
+
     /// Execute a read-only SPARQL 1.1 query across the five Named Graphs via the worktree daemon
     Query(query::QueryArgs),
 
@@ -50,6 +54,7 @@ pub enum Commands {
 pub fn dispatch(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
         Commands::Init(args) => init::run(args),
+        Commands::Index(args) => index::run(args),
         Commands::Query(args) => query::run(args),
         Commands::Sparql(args) => sparql::run(args),
         Commands::Daemon(args) => daemon::run(args),

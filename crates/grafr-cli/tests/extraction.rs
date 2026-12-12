@@ -1,0 +1,1276 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use grafr_test_support::{TestWorkspace, WorktreeHandle};
+
+fn sparql_rows(repo: &WorktreeHandle, query: &str) -> Vec<BTreeMap<String, String>> {
+    let json = repo
+        .run_grafr(&["query", "--json", query])
+        .assert_success()
+        .stdout_json();
+    let bindings = json["results"]["bindings"]
+        .as_array()
+        .expect("SPARQL JSON bindings array");
+    bindings
+        .iter()
+        .map(|row| {
+            let obj = row.as_object().expect("SPARQL row object");
+            obj.iter()
+                .filter_map(|(k, v)| v["value"].as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn init_and_index_extract_polyglot_code_entities_with_deterministic_iris_and_signatures() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        r#"[package]
+name = "commerce-core"
+version = "0.1.0"
+edition = "2024"
+"#,
+    );
+    repo.write_file(
+        "src/billing/checkout.rs",
+        r#"pub struct CheckoutService {
+    pub merchant_id: String,
+}
+
+impl CheckoutService {
+    pub fn charge(&self, amount_cents: i64) -> bool {
+        let valid = amount_cents > 0;
+        valid
+    }
+}
+"#,
+    );
+    repo.write_file(
+        "web/package.json",
+        r#"{
+  "name": "commerce-web",
+  "version": "0.1.0"
+}
+"#,
+    );
+    repo.write_file(
+        "web/src/orders.ts",
+        r#"export interface Order {
+  id: string;
+  totalCents: number;
+}
+
+export class OrderClient {
+  async fetchOrder(id: string): Promise<Order> {
+    return { id, totalCents: 1500 };
+  }
+}
+
+export const formatTotal = (cents: number): string => {
+  return `$${(cents / 100).toFixed(2)}`;
+};
+"#,
+    );
+    repo.write_file(
+        "web/src/OrderCard.tsx",
+        r#"export function OrderCard(props: { label: string }) {
+  return <section>{props.label}</section>;
+}
+"#,
+    );
+    repo.write_file(
+        "scripts/seed.js",
+        r#"export function seedDatabase(limit) {
+  return limit > 0;
+}
+"#,
+    );
+    repo.write_file(
+        "worker/pyproject.toml",
+        r#"[project]
+name = "commerce-worker"
+version = "0.1.0"
+dependencies = []
+"#,
+    );
+    repo.write_file(
+        "worker/processor.py",
+        r#"class PaymentProcessor:
+    def process(self, order_id: str) -> bool:
+        return len(order_id) > 0
+
+
+def normalize_currency(code: str) -> str:
+    return code.strip().upper()
+"#,
+    );
+    repo.write_file(
+        "db/schema.sql",
+        r#"CREATE TABLE orders (
+    id BIGINT PRIMARY KEY,
+    total_cents BIGINT NOT NULL
+);
+"#,
+    );
+
+    // 1. `grafr init` indexes the polyglot repository into `urn:grafr:graph:actual`.
+    repo.run_grafr(&["init"]).assert_success();
+
+    let entities = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?entity ?type WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?entity a ?type .
+            }
+        }
+        "#,
+    );
+
+    let mut types_by_iri: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for row in &entities {
+        types_by_iri
+            .entry(row["entity"].clone())
+            .or_default()
+            .insert(row["type"].clone());
+    }
+
+    let gr = |local: &str| format!("https://grafr.dev/ontology/core#{local}");
+    let assert_has_type = |iri: &str, expected_local: &str| {
+        let expected_type = gr(expected_local);
+        let actual = types_by_iri.get(iri).cloned().unwrap_or_default();
+        assert!(
+            actual.contains(&expected_type) && actual.contains(&gr("CodeEntity")),
+            "expected {iri} to have rdf:type {expected_local} and CodeEntity, got {actual:?}"
+        );
+    };
+
+    // Modules (including manifests)
+    for mod_iri in [
+        "urn:grafr:entity:Cargo.toml",
+        "urn:grafr:entity:src/billing/checkout.rs",
+        "urn:grafr:entity:web/package.json",
+        "urn:grafr:entity:web/src/orders.ts",
+        "urn:grafr:entity:web/src/OrderCard.tsx",
+        "urn:grafr:entity:scripts/seed.js",
+        "urn:grafr:entity:worker/pyproject.toml",
+        "urn:grafr:entity:worker/processor.py",
+        "urn:grafr:entity:db/schema.sql",
+    ] {
+        assert_has_type(mod_iri, "Module");
+    }
+
+    // TypeDefinitions
+    for type_iri in [
+        "urn:grafr:entity:src/billing/checkout.rs#CheckoutService",
+        "urn:grafr:entity:web/src/orders.ts#Order",
+        "urn:grafr:entity:web/src/orders.ts#OrderClient",
+        "urn:grafr:entity:worker/processor.py#PaymentProcessor",
+    ] {
+        assert_has_type(type_iri, "TypeDefinition");
+    }
+
+    // Callables
+    for fn_iri in [
+        "urn:grafr:entity:src/billing/checkout.rs#CheckoutService::charge",
+        "urn:grafr:entity:web/src/orders.ts#OrderClient::fetchOrder",
+        "urn:grafr:entity:web/src/orders.ts#formatTotal",
+        "urn:grafr:entity:web/src/OrderCard.tsx#OrderCard",
+        "urn:grafr:entity:scripts/seed.js#seedDatabase",
+        "urn:grafr:entity:worker/processor.py#PaymentProcessor::process",
+        "urn:grafr:entity:worker/processor.py#normalize_currency",
+    ] {
+        assert_has_type(fn_iri, "Callable");
+    }
+
+    // SQL DataStore
+    assert_has_type("urn:grafr:entity:db/schema.sql#orders", "DataStore");
+
+    // Verify `Module gr:defines CodeEntity` and signature / body-digest / interface-fingerprint metadata on `CheckoutService::charge`.
+    let charge_meta = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?sig ?body ?fp ?vis ?lang WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                <urn:grafr:entity:src/billing/checkout.rs> gr:defines <urn:grafr:entity:src/billing/checkout.rs#CheckoutService::charge> .
+                <urn:grafr:entity:src/billing/checkout.rs#CheckoutService::charge>
+                    gr:signature ?sig ;
+                    gr:bodyDigest ?body ;
+                    gr:interfaceFingerprint ?fp ;
+                    gr:visibility ?vis ;
+                    gr:language ?lang .
+            }
+        }
+        "#,
+    );
+    assert_eq!(charge_meta.len(), 1);
+    let initial_sig = charge_meta[0]["sig"].clone();
+    let initial_body = charge_meta[0]["body"].clone();
+    let initial_fp = charge_meta[0]["fp"].clone();
+    assert!(
+        initial_sig.contains("pub fn charge(&self, amount_cents: i64) -> bool"),
+        "unexpected Rust callable signature: {initial_sig}"
+    );
+    assert!(initial_body.starts_with("blake3:"));
+    assert!(initial_fp.starts_with("blake3:"));
+    assert_eq!(charge_meta[0]["vis"], "public");
+    assert_eq!(charge_meta[0]["lang"], "rust");
+
+    // 2. Edit internal implementation body ONLY and run `grafr index` -> `gr:signature` and `gr:interfaceFingerprint` stay identical while `gr:bodyDigest` updates.
+    repo.write_file(
+        "src/billing/checkout.rs",
+        r#"pub struct CheckoutService {
+    pub merchant_id: String,
+}
+
+impl CheckoutService {
+    pub fn charge(&self, amount_cents: i64) -> bool {
+        // Refactored internal threshold check without changing public contract
+        amount_cents >= 50 && amount_cents <= 10_000_000
+    }
+}
+"#,
+    );
+    repo.run_grafr(&["index"]).assert_success();
+
+    let updated_meta = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?sig ?body ?fp WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                <urn:grafr:entity:src/billing/checkout.rs#CheckoutService::charge>
+                    gr:signature ?sig ;
+                    gr:bodyDigest ?body ;
+                    gr:interfaceFingerprint ?fp .
+            }
+        }
+        "#,
+    );
+    assert_eq!(updated_meta.len(), 1);
+    assert_eq!(
+        updated_meta[0]["sig"], initial_sig,
+        "public signature must remain stable across internal body edits"
+    );
+    assert_eq!(
+        updated_meta[0]["fp"], initial_fp,
+        "interface fingerprint must remain stable across internal body edits"
+    );
+    assert_ne!(
+        updated_meta[0]["body"], initial_body,
+        "local body digest must change when internal implementation body changes"
+    );
+
+    // 3. Stop daemon, wipe disposable `.grafr/db/` cache, and verify daemon startup auto-indexes `urn:grafr:graph:actual`.
+    repo.run_grafr(&["daemon", "stop"]).assert_success();
+    std::fs::remove_dir_all(repo.grafr_dir().join("db")).expect("wipe disposable cache");
+
+    let cold_ask = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            "ASK { GRAPH <urn:grafr:graph:actual> { <urn:grafr:entity:db/schema.sql#orders> ?p ?o } }",
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(cold_ask["boolean"], true);
+}
+
+#[test]
+fn cross_file_symbol_resolution_distinguishes_resolved_imports_from_heuristic_receiver_calls() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        r#"[package]
+name = "billing-app"
+version = "0.1.0"
+edition = "2024"
+"#,
+    );
+    repo.write_file(
+        "src/lib.rs",
+        "pub mod alerts;\npub mod billing;\npub mod ledger;\n",
+    );
+    repo.write_file(
+        "src/ledger.rs",
+        r#"pub fn record_entry(account: &str, cents: i64) -> bool {
+    !account.is_empty() && cents > 0
+}
+"#,
+    );
+    repo.write_file(
+        "src/alerts.rs",
+        r#"pub struct AlertService;
+
+impl AlertService {
+    pub fn dispatch_alert(&self, _msg: &str) {}
+}
+"#,
+    );
+    repo.write_file(
+        "src/billing.rs",
+        r#"use crate::ledger::record_entry;
+
+pub fn settle_invoice<T>(account: &str, cents: i64, notifier: &T) -> bool {
+    let ok = record_entry(account, cents);
+    notifier.dispatch_alert("settled");
+    ok
+}
+"#,
+    );
+
+    repo.write_file(
+        "web/src/tax.ts",
+        r#"export function computeTax(cents: number): number {
+  return Math.round(cents * 0.1);
+}
+"#,
+    );
+    repo.write_file(
+        "web/src/telemetry.ts",
+        r#"export class TelemetrySink {
+  flushBatch(_tag: string): void {}
+}
+"#,
+    );
+    repo.write_file(
+        "web/src/checkout.ts",
+        r#"import { computeTax } from './tax';
+
+export function buildReceipt(cents: number, sink: any): number {
+  const tax = computeTax(cents);
+  sink.flushBatch('checkout');
+  return cents + tax;
+}
+"#,
+    );
+
+    repo.write_file(
+        "worker/pricing.py",
+        r#"def apply_discount(cents: int) -> int:
+    return cents - 100
+"#,
+    );
+    repo.write_file(
+        "worker/audit.py",
+        r#"class AuditTrail:
+    def record_audit_event(self, payload: str) -> None:
+        pass
+"#,
+    );
+    repo.write_file(
+        "worker/fulfillment.py",
+        r#"from .pricing import apply_discount
+
+
+def fulfill_order(cents: int, auditor) -> int:
+    final_cents = apply_discount(cents)
+    auditor.record_audit_event("fulfilled")
+    return final_cents
+"#,
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    let relations = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?src ?kind ?dst ?conf WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?rel a gr:StructuralRelation ;
+                     gr:relationSource ?src ;
+                     gr:relationKind ?kind ;
+                     gr:relationTarget ?dst ;
+                     gr:resolutionConfidence ?conf .
+            }
+        }
+        "#,
+    );
+
+    let find_conf = |src: &str, kind: &str, dst: &str| -> Option<String> {
+        relations
+            .iter()
+            .find(|r| r["src"] == src && r["kind"] == kind && r["dst"] == dst)
+            .map(|r| r["conf"].clone())
+    };
+
+    // Statically bound cross-module imports and calls -> "resolved"
+    assert_eq!(
+        find_conf(
+            "urn:grafr:entity:src/billing.rs",
+            "dependsOn",
+            "urn:grafr:entity:src/ledger.rs"
+        )
+        .as_deref(),
+        Some("resolved")
+    );
+    assert_eq!(
+        find_conf(
+            "urn:grafr:entity:src/billing.rs#settle_invoice",
+            "calls",
+            "urn:grafr:entity:src/ledger.rs#record_entry"
+        )
+        .as_deref(),
+        Some("resolved")
+    );
+
+    assert_eq!(
+        find_conf(
+            "urn:grafr:entity:web/src/checkout.ts",
+            "dependsOn",
+            "urn:grafr:entity:web/src/tax.ts"
+        )
+        .as_deref(),
+        Some("resolved")
+    );
+    assert_eq!(
+        find_conf(
+            "urn:grafr:entity:web/src/checkout.ts#buildReceipt",
+            "calls",
+            "urn:grafr:entity:web/src/tax.ts#computeTax"
+        )
+        .as_deref(),
+        Some("resolved")
+    );
+
+    assert_eq!(
+        find_conf(
+            "urn:grafr:entity:worker/fulfillment.py",
+            "dependsOn",
+            "urn:grafr:entity:worker/pricing.py"
+        )
+        .as_deref(),
+        Some("resolved")
+    );
+    assert_eq!(
+        find_conf(
+            "urn:grafr:entity:worker/fulfillment.py#fulfill_order",
+            "calls",
+            "urn:grafr:entity:worker/pricing.py#apply_discount"
+        )
+        .as_deref(),
+        Some("resolved")
+    );
+
+    // Unbound receiver method calls matched by name -> "heuristic"
+    assert_eq!(
+        find_conf(
+            "urn:grafr:entity:src/billing.rs#settle_invoice",
+            "calls",
+            "urn:grafr:entity:src/alerts.rs#AlertService::dispatch_alert"
+        )
+        .as_deref(),
+        Some("heuristic")
+    );
+    assert_eq!(
+        find_conf(
+            "urn:grafr:entity:web/src/checkout.ts#buildReceipt",
+            "calls",
+            "urn:grafr:entity:web/src/telemetry.ts#TelemetrySink::flushBatch"
+        )
+        .as_deref(),
+        Some("heuristic")
+    );
+    assert_eq!(
+        find_conf(
+            "urn:grafr:entity:worker/fulfillment.py#fulfill_order",
+            "calls",
+            "urn:grafr:entity:worker/audit.py#AuditTrail::record_audit_event"
+        )
+        .as_deref(),
+        Some("heuristic")
+    );
+
+    // Direct `gr:dependsOn` and `gr:calls` triples materialize strictly for `resolved` edges,
+    // ensuring SHACL path checks (e.g. `$this gr:dependsOn+ $this`) ignore heuristic guesses.
+    let direct_resolved_ask = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            ASK {
+                GRAPH <urn:grafr:graph:actual> {
+                    <urn:grafr:entity:src/billing.rs> gr:dependsOn <urn:grafr:entity:src/ledger.rs> .
+                    <urn:grafr:entity:src/billing.rs#settle_invoice> gr:calls <urn:grafr:entity:src/ledger.rs#record_entry> .
+                }
+            }
+            "#,
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(direct_resolved_ask["boolean"], true);
+
+    let heuristic_pollutes_depends_on = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            ASK {
+                GRAPH <urn:grafr:graph:actual> {
+                    <urn:grafr:entity:src/billing.rs> gr:dependsOn <urn:grafr:entity:src/alerts.rs> .
+                }
+            }
+            "#,
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(heuristic_pollutes_depends_on["boolean"], false);
+}
+
+#[test]
+fn manifests_and_imports_mint_external_symbols_while_skipping_vendor_and_hidden_directories() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        r#"[package]
+name = "order-api"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+actix-web = "4.9"
+sqlx = "0.8"
+"#,
+    );
+    repo.write_file(
+        "src/db.rs",
+        r#"use actix_web::web::Json;
+use sqlx::PgPool;
+
+pub async fn fetch_order_row(pool: &PgPool) -> Json<String> {
+    sqlx::query("SELECT id FROM orders");
+    let _ = pool;
+    todo!()
+}
+"#,
+    );
+
+    repo.write_file(
+        "web/package.json",
+        r#"{
+  "name": "order-ui",
+  "dependencies": {
+    "@prisma/client": "^6.0.0",
+    "axios": "^1.7.0"
+  }
+}
+"#,
+    );
+    repo.write_file(
+        "web/src/client.ts",
+        r#"import { PrismaClient } from '@prisma/client';
+import axios from 'axios';
+
+export async function syncRemoteOrders(db: PrismaClient): Promise<void> {
+  await axios.get('/api/orders');
+}
+"#,
+    );
+
+    repo.write_file(
+        "worker/pyproject.toml",
+        r#"[project]
+name = "order-worker"
+version = "0.1.0"
+dependencies = [
+    "fastapi>=0.115.0",
+    "SQLAlchemy[asyncio]~=2.0",
+]
+"#,
+    );
+    repo.write_file(
+        "worker/app.py",
+        r#"from fastapi import Depends, FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+def build_session(dep=Depends()) -> AsyncSession:
+    app = FastAPI()
+    return app
+"#,
+    );
+
+    // Untracked decoy source files inside vendor, build-artifact, virtualenv, and hidden directories
+    // (explicitly NOT listed in .gitignore so walker exclusion itself is exercised).
+    repo.write_file("target/debug/build/generated.rs", "pub fn leaked_target_fn() {}\n");
+    repo.write_file("node_modules/@prisma/client/index.ts", "export class LeakedPrisma {}\n");
+    repo.write_file(".venv/lib/python3.13/site-packages/fastapi.py", "class LeakedFastAPI:\n    pass\n");
+    repo.write_file(".vendor_cache/internal_mirror.py", "def leaked_hidden_vendor():\n    pass\n");
+
+    let summary = repo
+        .run_grafr(&["init", "--json"])
+        .assert_success()
+        .stdout_json();
+    assert!(
+        summary["index"]["external_symbols"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 8,
+        "expected external symbols in index summary: {summary}"
+    );
+
+    let ext_rows = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?ext WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?ext a gr:ExternalSymbol .
+            }
+        }
+        "#,
+    );
+    let ext_iris: BTreeSet<String> = ext_rows.into_iter().map(|r| r["ext"].clone()).collect();
+
+    for expected_ext in [
+        "urn:grafr:ext:cargo:actix-web",
+        "urn:grafr:ext:cargo:actix-web#Json",
+        "urn:grafr:ext:cargo:sqlx",
+        "urn:grafr:ext:cargo:sqlx#PgPool",
+        "urn:grafr:ext:cargo:sqlx#query",
+        "urn:grafr:ext:npm:@prisma/client",
+        "urn:grafr:ext:npm:@prisma/client#PrismaClient",
+        "urn:grafr:ext:npm:axios",
+        "urn:grafr:ext:npm:axios#get",
+        "urn:grafr:ext:pypi:fastapi",
+        "urn:grafr:ext:pypi:fastapi#FastAPI",
+        "urn:grafr:ext:pypi:fastapi#Depends",
+        "urn:grafr:ext:pypi:sqlalchemy",
+        "urn:grafr:ext:pypi:sqlalchemy#AsyncSession",
+    ] {
+        assert!(
+            ext_iris.contains(expected_ext),
+            "missing expected ExternalSymbol {expected_ext}; actual={ext_iris:?}"
+        );
+    }
+
+    // Verify resolved type dependencies and external callable invocations
+    let ext_edges_ask = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            ASK {
+                GRAPH <urn:grafr:graph:actual> {
+                    <urn:grafr:entity:src/db.rs#fetch_order_row> gr:dependsOn <urn:grafr:ext:cargo:sqlx#PgPool> .
+                    <urn:grafr:entity:src/db.rs#fetch_order_row> gr:calls <urn:grafr:ext:cargo:sqlx#query> .
+                    <urn:grafr:entity:web/src/client.ts#syncRemoteOrders> gr:dependsOn <urn:grafr:ext:npm:@prisma/client#PrismaClient> .
+                    <urn:grafr:entity:web/src/client.ts#syncRemoteOrders> gr:calls <urn:grafr:ext:npm:axios#get> .
+                    <urn:grafr:entity:worker/app.py#build_session> gr:calls <urn:grafr:ext:pypi:fastapi#Depends> .
+                }
+            }
+            "#,
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(ext_edges_ask["boolean"], true);
+
+    // Ensure zero files or entities from `target/`, `node_modules/`, `.venv/`, or hidden `.vendor_cache/` were indexed.
+    let modules = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?path WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?m a gr:Module ;
+                   gr:repoPath ?path .
+            }
+        }
+        "#,
+    );
+    for row in &modules {
+        let p = &row["path"];
+        assert!(
+            !p.starts_with("target/")
+                && !p.starts_with("node_modules/")
+                && !p.starts_with(".venv/")
+                && !p.starts_with(".vendor_cache/"),
+            "vendor or build directory leaked into graph:actual: {p}"
+        );
+    }
+}
+
+#[test]
+fn syntax_errors_in_wip_files_preserve_valid_sibling_entities_and_flag_module_has_parse_error() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "src/clean.rs",
+        r#"pub fn clean_helper() -> bool {
+    true
+}
+"#,
+    );
+    repo.write_file(
+        "src/wip.rs",
+        r#"pub fn healthy_before(x: i32) -> i32 {
+    x + 1
+}
+
+pub fn mid_edit_broken( -> {{{
+
+pub struct HealthyOrder {
+    pub id: u64,
+}
+
+pub fn healthy_after(y: i32) -> i32 {
+    y * 2
+}
+"#,
+    );
+    repo.write_file(
+        "web/src/wip.ts",
+        r#"export function validTsBefore(): string {
+  return 'ok';
+}
+
+export function brokenTs( === {{{
+
+export class ValidTsAfter {
+  ping(): boolean {
+    return true;
+  }
+}
+"#,
+    );
+    repo.write_file(
+        "worker/wip.py",
+        r#"def valid_py_before() -> int:
+    return 1
+
+
+def broken_py( -> :::
+
+
+def valid_py_after() -> int:
+    return 2
+"#,
+    );
+
+    let summary = repo
+        .run_grafr(&["init", "--json"])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(summary["index"]["parse_error_modules"], 3);
+
+    // Affected WIP modules must carry `gr:hasParseError true` (xsd:boolean), while clean modules do not.
+    let errored_rows = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?mod WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?mod a gr:Module ;
+                     gr:hasParseError true .
+            }
+        }
+        "#,
+    );
+    let errored_mods: BTreeSet<String> = errored_rows.into_iter().map(|r| r["mod"].clone()).collect();
+    assert!(errored_mods.contains("urn:grafr:entity:src/wip.rs"));
+    assert!(errored_mods.contains("urn:grafr:entity:web/src/wip.ts"));
+    assert!(errored_mods.contains("urn:grafr:entity:worker/wip.py"));
+    assert!(
+        !errored_mods.contains("urn:grafr:entity:src/clean.rs"),
+        "clean module must not be flagged with gr:hasParseError true"
+    );
+
+    // Valid sibling Code Entities before AND after syntax errors must be preserved in `graph:actual`.
+    let actual_entities = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?e WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?e a gr:CodeEntity .
+            }
+        }
+        "#,
+    );
+    let entity_iris: BTreeSet<String> = actual_entities.into_iter().map(|r| r["e"].clone()).collect();
+
+    for expected_sibling in [
+        "urn:grafr:entity:src/clean.rs#clean_helper",
+        "urn:grafr:entity:src/wip.rs#healthy_before",
+        "urn:grafr:entity:src/wip.rs#HealthyOrder",
+        "urn:grafr:entity:src/wip.rs#healthy_after",
+        "urn:grafr:entity:web/src/wip.ts#validTsBefore",
+        "urn:grafr:entity:web/src/wip.ts#ValidTsAfter",
+        "urn:grafr:entity:web/src/wip.ts#ValidTsAfter::ping",
+        "urn:grafr:entity:worker/wip.py#valid_py_before",
+        "urn:grafr:entity:worker/wip.py#valid_py_after",
+    ] {
+        assert!(
+            entity_iris.contains(expected_sibling),
+            "expected valid sibling entity {expected_sibling} to survive WIP syntax error; got={entity_iris:?}"
+        );
+    }
+}
+
+#[test]
+fn tier2_materializes_architectural_roles_and_executes_custom_sparql_query_overrides() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        r#"[package]
+name = "role-service"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = "0.8"
+sqlx = "0.8"
+rdkafka = "0.37"
+"#,
+    );
+    repo.write_file(
+        "src/http.rs",
+        r#"use axum::{routing::get, Json, Router};
+
+pub async fn get_order() -> Json<String> {
+    todo!()
+}
+
+pub fn build_router() -> Router {
+    Router::new().route("/api/orders/:id", get(get_order))
+}
+"#,
+    );
+    repo.write_file(
+        "src/repo.rs",
+        r#"use sqlx::PgPool;
+
+pub struct OrderRepository {
+    pub pool: PgPool,
+}
+
+impl OrderRepository {
+    pub async fn find_by_id(&self, id: i64) -> Option<String> {
+        sqlx::query("SELECT payload FROM orders WHERE id = $1");
+        let _ = id;
+        None
+    }
+}
+"#,
+    );
+    repo.write_file(
+        "src/events.rs",
+        r#"use rdkafka::producer::FutureProducer;
+
+pub async fn publish_order_paid(producer: &FutureProducer, payload: &str) {
+    producer.send(payload);
+}
+"#,
+    );
+    repo.write_file(
+        "src/custom_ledger.rs",
+        r#"pub struct InHouseJournal;
+
+impl InHouseJournal {
+    pub fn append_journal_frame(&self, bytes: &[u8]) {
+        let _ = bytes;
+    }
+}
+"#,
+    );
+
+    repo.write_file(
+        "web/package.json",
+        r#"{
+  "name": "role-web",
+  "dependencies": {
+    "@prisma/client": "^6.0.0",
+    "kafkajs": "^2.2.4"
+  }
+}
+"#,
+    );
+    repo.write_file(
+        "web/src/store.ts",
+        r#"import { PrismaClient } from '@prisma/client';
+
+export async function saveInvoiceRecord(prisma: PrismaClient): Promise<void> {
+  await prisma.create();
+}
+"#,
+    );
+    repo.write_file(
+        "web/src/bus.ts",
+        r#"import { Kafka } from 'kafkajs';
+
+export async function emitInvoiceIssued(): Promise<void> {
+  const kafka = new Kafka();
+  kafka.publish('invoices.issued');
+}
+"#,
+    );
+
+    repo.write_file(
+        "worker/pyproject.toml",
+        r#"[project]
+name = "role-worker"
+version = "0.1.0"
+dependencies = [
+    "fastapi>=0.115.0",
+    "celery>=5.4.0",
+]
+"#,
+    );
+    repo.write_file(
+        "worker/routes.py",
+        r#"from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.post("/api/orders")
+def create_order_endpoint(payload: dict) -> dict:
+    return payload
+"#,
+    );
+    repo.write_file(
+        "worker/tasks.py",
+        r#"from celery import shared_task
+
+
+@shared_task
+def consume_order_paid(event: dict) -> None:
+    pass
+"#,
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+    let ontology_before = repo.read_file(".grafr/ontology.ttl");
+
+    // Add a custom `.grafr/queries/*.rq` SPARQL `INSERT` override for in-house role classification.
+    repo.write_file(
+        ".grafr/queries/custom_ledger_role.rq",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        INSERT {
+            GRAPH <urn:grafr:graph:actual> {
+                ?entity gr:hasRole gr:Repository .
+            }
+        }
+        WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?entity a gr:Callable ;
+                        gr:qualifiedName "InHouseJournal::append_journal_frame" .
+            }
+        }
+        "#,
+    );
+
+    repo.run_grafr(&["index"]).assert_success();
+    assert_eq!(
+        repo.read_file(".grafr/ontology.ttl"),
+        ontology_before,
+        "Tier-2 materialization must never mutate closed ontology.ttl"
+    );
+
+    let role_rows = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?entity ?role WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?entity gr:hasRole ?role .
+            }
+        }
+        "#,
+    );
+
+    let mut roles_by_entity: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for row in &role_rows {
+        roles_by_entity
+            .entry(row["entity"].clone())
+            .or_default()
+            .insert(row["role"].clone());
+    }
+
+    let assert_role = |entity_iri: &str, expected_role_local: &str| {
+        let expected_iri = format!("https://grafr.dev/ontology/core#{expected_role_local}");
+        let got = roles_by_entity.get(entity_iri).cloned().unwrap_or_default();
+        assert!(
+            got.contains(&expected_iri),
+            "expected {entity_iri} to materialize gr:hasRole gr:{expected_role_local}; got={got:?}"
+        );
+    };
+
+    assert_role("urn:grafr:entity:src/http.rs#get_order", "HttpHandler");
+    assert_role("urn:grafr:entity:worker/routes.py#create_order_endpoint", "HttpHandler");
+    assert_role("urn:grafr:entity:src/repo.rs#OrderRepository", "Repository");
+    assert_role("urn:grafr:entity:src/repo.rs#OrderRepository::find_by_id", "Repository");
+    assert_role("urn:grafr:entity:web/src/store.ts#saveInvoiceRecord", "Repository");
+    assert_role("urn:grafr:entity:src/events.rs#publish_order_paid", "EventPublisher");
+    assert_role("urn:grafr:entity:web/src/bus.ts#emitInvoiceIssued", "EventPublisher");
+    assert_role("urn:grafr:entity:worker/tasks.py#consume_order_paid", "EventConsumer");
+    assert_role(
+        "urn:grafr:entity:src/custom_ledger.rs#InHouseJournal::append_journal_frame",
+        "Repository",
+    );
+
+    // HTTP route endpoints must also carry `a gr:Endpoint`
+    let endpoints_ask = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            ASK {
+                GRAPH <urn:grafr:graph:actual> {
+                    <urn:grafr:entity:src/http.rs#get_order> a gr:Endpoint .
+                    <urn:grafr:entity:worker/routes.py#create_order_endpoint> a gr:Endpoint .
+                }
+            }
+            "#,
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(endpoints_ask["boolean"], true);
+}
+
+#[test]
+fn tier2_materializes_cross_language_contract_links_for_http_routes_rpc_schemas_and_sql_tables() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        r#"[package]
+name = "polyglot-contracts"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = "0.8"
+actix-web = "4.9"
+sqlx = "0.8"
+rdkafka = "0.37"
+"#,
+    );
+    repo.write_file(
+        "src/api.rs",
+        r#"use actix_web::get;
+use axum::{routing::get as axum_get, Router};
+
+pub async fn get_order() -> String {
+    "ok".to_string()
+}
+
+#[get("/api/accounts/{id}/summary")]
+pub async fn account_summary() -> String {
+    "summary".to_string()
+}
+
+pub async fn health_check() -> String {
+    "healthy".to_string()
+}
+
+pub fn app_router() -> Router {
+    Router::new()
+        .route("/api/orders/:id", axum_get(get_order))
+        .route("/api/health", axum_get(health_check))
+}
+"#,
+    );
+    repo.write_file(
+        "src/store.rs",
+        r#"pub async fn insert_order() {
+    sqlx::query("INSERT INTO orders (id, status) VALUES ($1, $2)");
+}
+"#,
+    );
+    repo.write_file(
+        "src/publisher.rs",
+        r#"use rdkafka::producer::FutureProducer;
+
+pub async fn publish_shipment_event(producer: &FutureProducer) {
+    producer.send("events.shipment.dispatched");
+}
+"#,
+    );
+
+    repo.write_file(
+        "web/package.json",
+        r#"{
+  "name": "polyglot-web",
+  "dependencies": {
+    "axios": "^1.7.0"
+  }
+}
+"#,
+    );
+    repo.write_file(
+        "web/src/api.ts",
+        r#"import axios from 'axios';
+
+export async function fetchOrder(id: string): Promise<Response> {
+  return fetch(`/api/orders/${id}`);
+}
+
+export async function fetchBillingSummary(accountId: string): Promise<unknown> {
+  return axios.get('/api/accounts/{accountId}/summary');
+}
+"#,
+    );
+    repo.write_file(
+        "web/src/rpc.ts",
+        r#"export async function invokeFulfillmentRpc(rpcClient: any, req: unknown): Promise<unknown> {
+  return rpcClient.call('FulfillmentService.DispatchShipment', req);
+}
+"#,
+    );
+
+    repo.write_file(
+        "worker/pyproject.toml",
+        r#"[project]
+name = "polyglot-worker"
+version = "0.1.0"
+dependencies = [
+    "fastapi>=0.115.0",
+]
+"#,
+    );
+    repo.write_file(
+        "worker/api.py",
+        r#"from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.get("/api/orders/{order_id}")
+def read_order_status(order_id: str) -> dict:
+    return {"id": order_id}
+"#,
+    );
+    repo.write_file(
+        "worker/rpc.py",
+        r#"@rpc_method("FulfillmentService.DispatchShipment")
+def handle_dispatch_shipment(req: dict) -> dict:
+    return req
+"#,
+    );
+    repo.write_file(
+        "worker/consumer.py",
+        r#"@subscriber("events.shipment.dispatched")
+def on_shipment_dispatched(evt: dict) -> None:
+    pass
+"#,
+    );
+    repo.write_file(
+        "worker/analytics.py",
+        r#"def count_settled_orders(cursor) -> int:
+    cursor.execute("SELECT COUNT(*) FROM orders WHERE status = 'paid'")
+    return 0
+"#,
+    );
+
+    repo.write_file(
+        "db/schema.sql",
+        r#"CREATE TABLE IF NOT EXISTS public.orders (
+    id BIGINT PRIMARY KEY,
+    status TEXT NOT NULL
+);
+
+CREATE TABLE audit_logs (
+    id BIGINT PRIMARY KEY,
+    detail TEXT
+);
+"#,
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    let links = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?src ?dst WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?src gr:communicatesVia ?dst .
+            }
+        }
+        "#,
+    );
+
+    let link_set: BTreeSet<(String, String)> = links
+        .into_iter()
+        .map(|r| (r["src"].clone(), r["dst"].clone()))
+        .collect();
+
+    let assert_linked = |src: &str, dst: &str| {
+        assert!(
+            link_set.contains(&(src.to_string(), dst.to_string())),
+            "expected ContractLink {src} gr:communicatesVia {dst}; actual={link_set:?}"
+        );
+    };
+
+    // 1. HTTP route template Contract Links (`/api/orders/${id}` <-> `/api/orders/:id` & `/api/orders/{order_id}`)
+    assert_linked(
+        "urn:grafr:entity:web/src/api.ts#fetchOrder",
+        "urn:grafr:entity:src/api.rs#get_order",
+    );
+    assert_linked(
+        "urn:grafr:entity:web/src/api.ts#fetchOrder",
+        "urn:grafr:entity:worker/api.py#read_order_status",
+    );
+    assert_linked(
+        "urn:grafr:entity:web/src/api.ts#fetchBillingSummary",
+        "urn:grafr:entity:src/api.rs#account_summary",
+    );
+    assert!(
+        !link_set.contains(&(
+            "urn:grafr:entity:web/src/api.ts#fetchOrder".to_string(),
+            "urn:grafr:entity:src/api.rs#health_check".to_string(),
+        )),
+        "distinct HTTP routes must not cross-link"
+    );
+
+    // 2. RPC & event schema Contract Links
+    assert_linked(
+        "urn:grafr:entity:web/src/rpc.ts#invokeFulfillmentRpc",
+        "urn:grafr:entity:worker/rpc.py#handle_dispatch_shipment",
+    );
+    assert_linked(
+        "urn:grafr:entity:src/publisher.rs#publish_shipment_event",
+        "urn:grafr:entity:worker/consumer.py#on_shipment_dispatched",
+    );
+
+    // 3. SQL table identifier Contract Links (`orders` DDL DataStore + cross-language writer -> reader)
+    assert_linked(
+        "urn:grafr:entity:src/store.rs#insert_order",
+        "urn:grafr:entity:db/schema.sql#orders",
+    );
+    assert_linked(
+        "urn:grafr:entity:worker/analytics.py#count_settled_orders",
+        "urn:grafr:entity:db/schema.sql#orders",
+    );
+    assert_linked(
+        "urn:grafr:entity:src/store.rs#insert_order",
+        "urn:grafr:entity:worker/analytics.py#count_settled_orders",
+    );
+    assert!(
+        !link_set.contains(&(
+            "urn:grafr:entity:src/store.rs#insert_order".to_string(),
+            "urn:grafr:entity:db/schema.sql#audit_logs".to_string(),
+        )),
+        "unrelated SQL tables must not cross-link"
+    );
+}

@@ -1,0 +1,1003 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use tree_sitter::{Language, Node, Parser};
+
+use crate::contracts::{
+    extract_embedded_sql_contracts, first_quoted_literal, normalize_http_route_template,
+    normalize_rpc_or_topic_key,
+};
+use crate::languages::{
+    blake3_digest, find_next_top_level_decl_offset, node_text, normalize_code_fragment,
+};
+use crate::model::{
+    ContractPolarity, ContractRecord, EntityKind, ExtractedEntity, ExtractedFile, FileKind,
+    RawImport, RawReference, RoleSignal, Visibility,
+};
+
+pub fn extract_rust(repo_rel_path: &str, source: &str) -> ExtractedFile {
+    let lang: Language = tree_sitter_rust::LANGUAGE.into();
+    let mut parser = Parser::new();
+    let _ = parser.set_language(&lang);
+
+    let Some(tree) = parser.parse(source, None) else {
+        return ExtractedFile {
+            repo_rel_path: repo_rel_path.to_string(),
+            kind: FileKind::Rust,
+            has_parse_error: true,
+            module_signature: format!("module {repo_rel_path}"),
+            module_body_digest: blake3_digest(""),
+            imports: Vec::new(),
+            entities: Vec::new(),
+            manifest: None,
+        };
+    };
+
+    let root = tree.root_node();
+    let has_parse_error = root.has_error();
+    let mut imports = Vec::new();
+    let mut entities = Vec::new();
+    let mut pending_attrs: Vec<String> = Vec::new();
+    let mut route_handlers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    collect_rust_items(
+        root,
+        source,
+        "",
+        &mut pending_attrs,
+        &mut route_handlers,
+        &mut imports,
+        &mut entities,
+    );
+    if has_parse_error {
+        resync_rust_errored_siblings(
+            root,
+            source,
+            &lang,
+            &mut route_handlers,
+            &mut imports,
+            &mut entities,
+        );
+    }
+    let mut seen = BTreeSet::new();
+    entities.retain(|e| seen.insert(e.qualified_name.clone()));
+
+    for ent in &mut entities {
+        if matches!(ent.kind, EntityKind::Callable | EntityKind::Endpoint) {
+            let mut matched_routes = Vec::new();
+            if let Some(routes) = route_handlers.get(&ent.qualified_name) {
+                matched_routes.extend(routes.iter().cloned());
+            }
+            if let Some(routes) = route_handlers.get(&ent.short_name) {
+                matched_routes.extend(routes.iter().cloned());
+            }
+            if !matched_routes.is_empty() {
+                ent.kind = EntityKind::Endpoint;
+                if !ent.role_signals.contains(&RoleSignal::HttpEndpoint) {
+                    ent.role_signals.push(RoleSignal::HttpEndpoint);
+                }
+                for route_key in matched_routes {
+                    let rec = ContractRecord {
+                        key: route_key,
+                        polarity: ContractPolarity::Provider,
+                    };
+                    if !ent.contracts.contains(&rec) {
+                        ent.contracts.push(rec);
+                    }
+                }
+            }
+        }
+    }
+
+    ExtractedFile {
+        repo_rel_path: repo_rel_path.to_string(),
+        kind: FileKind::Rust,
+        has_parse_error,
+        module_signature: format!("module {repo_rel_path}"),
+        module_body_digest: blake3_digest(&normalize_code_fragment(source, FileKind::Rust)),
+        imports,
+        entities,
+        manifest: None,
+    }
+}
+
+fn collect_rust_items(
+    parent: Node<'_>,
+    source: &str,
+    scope_prefix: &str,
+    pending_attrs: &mut Vec<String>,
+    route_handlers: &mut BTreeMap<String, Vec<String>>,
+    imports: &mut Vec<RawImport>,
+    out: &mut Vec<ExtractedEntity>,
+) {
+    let mut cursor = parent.walk();
+    for child in parent.children(&mut cursor) {
+        match child.kind() {
+            "attribute_item" => {
+                pending_attrs.push(node_text(child, source).trim().to_string());
+                continue;
+            }
+            "use_declaration" => {
+                pending_attrs.clear();
+                if let Some(arg) = child.child_by_field_name("argument") {
+                    parse_rust_use_tree(node_text(arg, source), "", imports);
+                }
+            }
+            "struct_item" | "enum_item" | "trait_item" | "type_item" => {
+                pending_attrs.clear();
+                if let Some(name_node) = child.child_by_field_name("name") {
+                    let short_name = node_text(name_node, source).trim().to_string();
+                    if short_name.is_empty() {
+                        continue;
+                    }
+                    let qualified_name = qualify(scope_prefix, &short_name);
+                    let visibility = rust_visibility(child, source);
+                    let full_norm =
+                        normalize_code_fragment(node_text(child, source), FileKind::Rust);
+                    let body_norm = child
+                        .child_by_field_name("body")
+                        .map(|b| normalize_code_fragment(node_text(b, source), FileKind::Rust))
+                        .unwrap_or_else(|| full_norm.clone());
+
+                    let generics = collect_generic_type_params(child, source);
+                    let mut refs = Vec::new();
+                    collect_rust_type_refs(child, source, &generics, &short_name, &mut refs);
+
+                    out.push(ExtractedEntity {
+                        qualified_name: qualified_name.clone(),
+                        short_name,
+                        enclosing_type: None,
+                        kind: EntityKind::TypeDefinition,
+                        visibility,
+                        signature: full_norm,
+                        body_digest: blake3_digest(&body_norm),
+                        references: refs,
+                        local_var_types: Vec::new(),
+                        role_signals: Vec::new(),
+                        contracts: Vec::new(),
+                    });
+
+                    if child.kind() == "trait_item"
+                        && let Some(body) = child.child_by_field_name("body")
+                    {
+                        collect_rust_trait_methods(
+                            body,
+                            source,
+                            &qualified_name,
+                            visibility,
+                            route_handlers,
+                            out,
+                        );
+                    }
+                }
+            }
+            "function_item" => {
+                let attrs = std::mem::take(pending_attrs);
+                let body_node = child.child_by_field_name("body");
+                if !(child.has_error() && body_node.is_none())
+                    && let Some(entity) = extract_rust_function(
+                        child,
+                        source,
+                        scope_prefix,
+                        None,
+                        None,
+                        &attrs,
+                        route_handlers,
+                    )
+                {
+                    out.push(entity);
+                }
+                if child.has_error() {
+                    let mut sub_cursor = child.walk();
+                    for sub in child.children(&mut sub_cursor) {
+                        if sub.has_error() {
+                            let mut sub_attrs = Vec::new();
+                            collect_rust_items(
+                                sub,
+                                source,
+                                scope_prefix,
+                                &mut sub_attrs,
+                                route_handlers,
+                                imports,
+                                out,
+                            );
+                        }
+                    }
+                }
+            }
+            "impl_item" => {
+                pending_attrs.clear();
+                if let Some(type_node) = child.child_by_field_name("type") {
+                    let impl_type = clean_rust_type_name(node_text(type_node, source));
+                    let impl_generics = collect_generic_type_params(child, source);
+                    if !impl_type.is_empty()
+                        && let Some(body) = child.child_by_field_name("body")
+                    {
+                        let impl_scope = qualify(scope_prefix, &impl_type);
+                        let mut body_cursor = body.walk();
+                        let mut member_attrs = Vec::new();
+                        for member in body.children(&mut body_cursor) {
+                            if member.kind() == "attribute_item" {
+                                member_attrs.push(node_text(member, source).trim().to_string());
+                                continue;
+                            }
+                            if member.kind() == "function_item" {
+                                let attrs = std::mem::take(&mut member_attrs);
+                                if let Some(mut entity) = extract_rust_function(
+                                    member,
+                                    source,
+                                    &impl_scope,
+                                    Some(&impl_type),
+                                    None,
+                                    &attrs,
+                                    route_handlers,
+                                ) {
+                                    entity
+                                        .local_var_types
+                                        .retain(|(_, ty)| !impl_generics.contains(ty));
+                                    out.push(entity);
+                                }
+                            } else {
+                                member_attrs.clear();
+                            }
+                        }
+                    }
+                }
+            }
+            "mod_item" => {
+                pending_attrs.clear();
+                if let Some(name_node) = child.child_by_field_name("name") {
+                    let mod_name = node_text(name_node, source).trim();
+                    if !mod_name.is_empty() {
+                        if let Some(body) = child.child_by_field_name("body") {
+                            let next_scope = qualify(scope_prefix, mod_name);
+                            let mut mod_attrs = Vec::new();
+                            collect_rust_items(
+                                body,
+                                source,
+                                &next_scope,
+                                &mut mod_attrs,
+                                route_handlers,
+                                imports,
+                                out,
+                            );
+                        } else if scope_prefix.is_empty() {
+                            imports.push(RawImport {
+                                module_spec: format!("self::{mod_name}"),
+                                relative_level: 0,
+                                imported_symbol: None,
+                                local_alias: mod_name.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            _ if child.has_error() => {
+                pending_attrs.clear();
+                let mut err_attrs = Vec::new();
+                collect_rust_items(
+                    child,
+                    source,
+                    scope_prefix,
+                    &mut err_attrs,
+                    route_handlers,
+                    imports,
+                    out,
+                );
+            }
+            _ => {
+                if !child.kind().contains("comment") {
+                    pending_attrs.clear();
+                }
+            }
+        }
+    }
+}
+
+fn parse_rust_use_tree(raw: &str, prefix: &str, out: &mut Vec<RawImport>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+
+    if let Some(brace_start) = trimmed.find('{')
+        && let Some(brace_end) = trimmed.rfind('}')
+        && brace_end > brace_start
+    {
+        let head = trimmed[..brace_start].trim().trim_end_matches("::");
+        let next_prefix = if prefix.is_empty() {
+            head.to_string()
+        } else if head.is_empty() {
+            prefix.to_string()
+        } else {
+            format!("{prefix}::{head}")
+        };
+        let inner = &trimmed[brace_start + 1..brace_end];
+        for part in split_top_level_commas(inner) {
+            parse_rust_use_tree(part, &next_prefix, out);
+        }
+        return;
+    }
+
+    let (path_part, alias_opt) = if let Some((lhs, rhs)) = trimmed.split_once(" as ") {
+        (lhs.trim(), Some(rhs.trim()))
+    } else {
+        (trimmed, None)
+    };
+
+    let full_path = if prefix.is_empty() {
+        path_part.to_string()
+    } else if path_part == "self" {
+        prefix.to_string()
+    } else {
+        format!("{prefix}::{path_part}")
+    };
+
+    let full_path = full_path.trim_start_matches("::").trim();
+    if full_path.is_empty() {
+        return;
+    }
+
+    if let Some(mod_path) = full_path.strip_suffix("::*") {
+        out.push(RawImport {
+            module_spec: mod_path.to_string(),
+            relative_level: 0,
+            imported_symbol: Some("*".to_string()),
+            local_alias: "*".to_string(),
+        });
+        return;
+    }
+
+    if let Some((mod_part, sym_part)) = full_path.rsplit_once("::") {
+        let local_alias = alias_opt.unwrap_or(sym_part).to_string();
+        if local_alias != "_" {
+            out.push(RawImport {
+                module_spec: mod_part.to_string(),
+                relative_level: 0,
+                imported_symbol: Some(sym_part.to_string()),
+                local_alias,
+            });
+        }
+    } else {
+        let local_alias = alias_opt.unwrap_or(full_path).to_string();
+        if local_alias != "_" {
+            out.push(RawImport {
+                module_spec: full_path.to_string(),
+                relative_level: 0,
+                imported_symbol: None,
+                local_alias,
+            });
+        }
+    }
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start <= s.len() {
+        parts.push(&s[start..]);
+    }
+    parts
+}
+
+fn collect_rust_trait_methods(
+    body: Node<'_>,
+    source: &str,
+    trait_qualified: &str,
+    trait_vis: Visibility,
+    route_handlers: &mut BTreeMap<String, Vec<String>>,
+    out: &mut Vec<ExtractedEntity>,
+) {
+    let mut cursor = body.walk();
+    for member in body.children(&mut cursor) {
+        match member.kind() {
+            "function_item" => {
+                if let Some(entity) = extract_rust_function(
+                    member,
+                    source,
+                    trait_qualified,
+                    Some(trait_qualified),
+                    Some(trait_vis),
+                    &[],
+                    route_handlers,
+                ) {
+                    out.push(entity);
+                }
+            }
+            "function_signature_item" => {
+                if let Some(name_node) = member.child_by_field_name("name") {
+                    let short_name = node_text(name_node, source).trim().to_string();
+                    if !short_name.is_empty() {
+                        let sig = normalize_code_fragment(
+                            node_text(member, source).trim_end_matches(';'),
+                            FileKind::Rust,
+                        );
+                        out.push(ExtractedEntity {
+                            qualified_name: qualify(trait_qualified, &short_name),
+                            short_name,
+                            enclosing_type: Some(trait_qualified.to_string()),
+                            kind: EntityKind::Callable,
+                            visibility: trait_vis,
+                            body_digest: blake3_digest(&sig),
+                            signature: sig,
+                            references: Vec::new(),
+                            local_var_types: Vec::new(),
+                            role_signals: Vec::new(),
+                            contracts: Vec::new(),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn extract_rust_function(
+    node: Node<'_>,
+    source: &str,
+    scope_prefix: &str,
+    enclosing_type: Option<&str>,
+    default_vis: Option<Visibility>,
+    attrs: &[String],
+    route_handlers: &mut BTreeMap<String, Vec<String>>,
+) -> Option<ExtractedEntity> {
+    let name_node = node.child_by_field_name("name")?;
+    let short_name = node_text(name_node, source).trim().to_string();
+    if short_name.is_empty() {
+        return None;
+    }
+
+    let visibility = default_vis.unwrap_or_else(|| rust_visibility(node, source));
+    let body_node = node.child_by_field_name("body");
+    let header_raw = match body_node {
+        Some(b) => source.get(node.start_byte()..b.start_byte()).unwrap_or(""),
+        None => node_text(node, source),
+    };
+    let signature = normalize_code_fragment(header_raw, FileKind::Rust);
+    let body_norm = body_node
+        .map(|b| normalize_code_fragment(node_text(b, source), FileKind::Rust))
+        .unwrap_or_else(|| signature.clone());
+
+    let generics = collect_generic_type_params(node, source);
+    let mut local_var_types = Vec::new();
+    let mut references = Vec::new();
+    let mut role_signals = Vec::new();
+    let mut contracts = Vec::new();
+
+    let mut is_attr_endpoint = false;
+    for attr in attrs {
+        if is_rust_http_route_attr(attr) {
+            is_attr_endpoint = true;
+            if !role_signals.contains(&RoleSignal::HttpEndpoint) {
+                role_signals.push(RoleSignal::HttpEndpoint);
+            }
+            if let Some(lit) = first_quoted_literal(attr)
+                && let Some(route_key) = normalize_http_route_template(&lit)
+            {
+                contracts.push(ContractRecord {
+                    key: route_key,
+                    polarity: ContractPolarity::Provider,
+                });
+            }
+        }
+    }
+
+    if let Some(params) = node.child_by_field_name("parameters") {
+        collect_rust_param_types(params, source, &generics, &mut local_var_types, &mut references);
+    }
+    if let Some(ret) = node.child_by_field_name("return_type") {
+        collect_rust_type_refs(ret, source, &generics, &short_name, &mut references);
+    }
+    if let Some(body) = body_node {
+        let mut scan = RustBodyScan {
+            generics: &generics,
+            route_handlers,
+            role_signals: &mut role_signals,
+            contracts: &mut contracts,
+            local_var_types: &mut local_var_types,
+            references: &mut references,
+        };
+        collect_rust_body_refs(body, source, &mut scan);
+    }
+    contracts.sort();
+    contracts.dedup();
+
+    Some(ExtractedEntity {
+        qualified_name: qualify(scope_prefix, &short_name),
+        short_name,
+        enclosing_type: enclosing_type.map(ToOwned::to_owned),
+        kind: if is_attr_endpoint {
+            EntityKind::Endpoint
+        } else {
+            EntityKind::Callable
+        },
+        visibility,
+        signature,
+        body_digest: blake3_digest(&body_norm),
+        references,
+        local_var_types,
+        role_signals,
+        contracts,
+    })
+}
+
+fn is_rust_http_route_attr(attr: &str) -> bool {
+    let inner = attr
+        .trim()
+        .trim_start_matches("#[")
+        .trim_end_matches(']')
+        .trim();
+    let head = inner.split('(').next().unwrap_or(inner).trim();
+    let verb = head.rsplit("::").next().unwrap_or(head).trim();
+    matches!(
+        verb,
+        "get" | "post" | "put" | "delete" | "patch" | "head" | "options" | "route"
+    ) && inner.contains('"')
+}
+
+fn collect_generic_type_params(node: Node<'_>, source: &str) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    let Some(tp) = node.child_by_field_name("type_parameters") else {
+        return set;
+    };
+    let mut cursor = tp.walk();
+    for child in tp.children(&mut cursor) {
+        if matches!(child.kind(), "type_identifier" | "constrained_type_parameter") {
+            let text = node_text(child, source);
+            let ident = text.split(':').next().unwrap_or(text).trim();
+            if !ident.is_empty() {
+                set.insert(ident.to_string());
+            }
+        }
+    }
+    set
+}
+
+fn collect_rust_param_types(
+    params: Node<'_>,
+    source: &str,
+    generics: &BTreeSet<String>,
+    local_var_types: &mut Vec<(String, String)>,
+    references: &mut Vec<RawReference>,
+) {
+    let mut cursor = params.walk();
+    for child in params.children(&mut cursor) {
+        if child.kind() == "parameter" {
+            collect_rust_type_refs(child, source, generics, "", references);
+            if let Some(pat) = child.child_by_field_name("pattern")
+                && let Some(ty) = child.child_by_field_name("type")
+            {
+                let var_name = node_text(pat, source).trim_start_matches("mut ").trim();
+                let ty_name = clean_rust_type_name(node_text(ty, source));
+                if !var_name.is_empty()
+                    && !ty_name.is_empty()
+                    && !generics.contains(&ty_name)
+                    && !is_rust_primitive(&ty_name)
+                {
+                    local_var_types.push((var_name.to_string(), ty_name));
+                }
+            }
+        }
+    }
+}
+
+fn collect_rust_type_refs(
+    node: Node<'_>,
+    source: &str,
+    generics: &BTreeSet<String>,
+    self_name: &str,
+    references: &mut Vec<RawReference>,
+) {
+    if node.kind() == "type_identifier" {
+        let name = node_text(node, source).trim();
+        if !name.is_empty()
+            && name != self_name
+            && name != "Self"
+            && !generics.contains(name)
+            && !is_rust_primitive(name)
+        {
+            references.push(RawReference::SymbolRef {
+                name: name.to_string(),
+            });
+        }
+    } else if node.kind() == "scoped_type_identifier" {
+        let raw = node_text(node, source).trim();
+        if let Some((base, member)) = raw.rsplit_once("::") {
+            let base_top = base.split("::").next().unwrap_or(base).trim();
+            if !base_top.is_empty() && !is_rust_primitive(member) {
+                references.push(RawReference::QualifiedTypeRef {
+                    base: base_top.to_string(),
+                    member: member.trim().to_string(),
+                });
+            }
+        }
+        return;
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_rust_type_refs(child, source, generics, self_name, references);
+    }
+}
+
+struct RustBodyScan<'a> {
+    generics: &'a BTreeSet<String>,
+    route_handlers: &'a mut BTreeMap<String, Vec<String>>,
+    role_signals: &'a mut Vec<RoleSignal>,
+    contracts: &'a mut Vec<ContractRecord>,
+    local_var_types: &'a mut Vec<(String, String)>,
+    references: &'a mut Vec<RawReference>,
+}
+
+fn collect_rust_body_refs(node: Node<'_>, source: &str, scan: &mut RustBodyScan<'_>) {
+    match node.kind() {
+        "string_literal" | "raw_string_literal" => {
+            let raw_lit = node_text(node, source);
+            let sql_contracts = extract_embedded_sql_contracts(raw_lit);
+            if !sql_contracts.is_empty() {
+                if !scan.role_signals.contains(&RoleSignal::EmbeddedSqlQuery) {
+                    scan.role_signals.push(RoleSignal::EmbeddedSqlQuery);
+                }
+                scan.contracts.extend(sql_contracts);
+            }
+        }
+        "let_declaration" => {
+            if let Some(pat) = node.child_by_field_name("pattern") {
+                let var_name = node_text(pat, source).trim_start_matches("mut ").trim();
+                if let Some(ty) = node.child_by_field_name("type") {
+                    let ty_name = clean_rust_type_name(node_text(ty, source));
+                    if !var_name.is_empty()
+                        && !ty_name.is_empty()
+                        && !scan.generics.contains(&ty_name)
+                        && !is_rust_primitive(&ty_name)
+                    {
+                        scan.local_var_types.push((var_name.to_string(), ty_name));
+                    }
+                } else if let Some(val) = node.child_by_field_name("value") {
+                    let val_txt = node_text(val, source).trim();
+                    if let Some((ty_part, _)) = val_txt.split_once("::new(") {
+                        let ty_name = clean_rust_type_name(ty_part);
+                        if !var_name.is_empty()
+                            && !ty_name.is_empty()
+                            && !scan.generics.contains(&ty_name)
+                            && !is_rust_primitive(&ty_name)
+                        {
+                            scan.local_var_types.push((var_name.to_string(), ty_name));
+                        }
+                    }
+                }
+            }
+        }
+        "call_expression" => {
+            if let Some(func) = node.child_by_field_name("function") {
+                extract_rust_callee(func, source, scan.role_signals, scan.references);
+                let args_opt = node.child_by_field_name("arguments");
+                // Detect Axum-style `.route("/api/...", get(handler_fn))` registrations
+                if func.kind() == "field_expression"
+                    && let Some(field) = func.child_by_field_name("field")
+                {
+                    let method_name = node_text(field, source).trim();
+                    if method_name == "route"
+                        && let Some(args) = args_opt
+                    {
+                        let route_key = first_quoted_literal(node_text(args, source))
+                            .and_then(|lit| normalize_http_route_template(&lit));
+                        let mut handlers = BTreeSet::new();
+                        collect_axum_route_handlers(args, source, &mut handlers);
+                        for h in handlers {
+                            let entry = scan.route_handlers.entry(h).or_default();
+                            if let Some(ref rk) = route_key
+                                && !entry.contains(rk)
+                            {
+                                entry.push(rk.clone());
+                            }
+                        }
+                    } else if let Some(args) = args_opt
+                        && let Some(lit) = first_quoted_literal(node_text(args, source))
+                    {
+                        if matches!(
+                            method_name,
+                            "publish" | "produce" | "send" | "emit" | "send_result"
+                        ) && let Some(rpc_key) = normalize_rpc_or_topic_key(&lit)
+                        {
+                            scan.contracts.push(ContractRecord {
+                                key: rpc_key,
+                                polarity: ContractPolarity::Producer,
+                            });
+                        } else if matches!(method_name, "call" | "invoke" | "unary")
+                            && let Some(rpc_key) = normalize_rpc_or_topic_key(&lit)
+                        {
+                            scan.contracts.push(ContractRecord {
+                                key: rpc_key,
+                                polarity: ContractPolarity::Consumer,
+                            });
+                        } else if matches!(
+                            method_name,
+                            "get" | "post" | "put" | "delete" | "patch" | "request"
+                        ) && let Some(http_key) = normalize_http_route_template(&lit)
+                        {
+                            scan.contracts.push(ContractRecord {
+                                key: http_key,
+                                polarity: ContractPolarity::Consumer,
+                            });
+                        }
+                    }
+                } else if func.kind() == "scoped_identifier"
+                    && node_text(func, source).starts_with("reqwest::")
+                    && let Some(args) = args_opt
+                    && let Some(lit) = first_quoted_literal(node_text(args, source))
+                    && let Some(http_key) = normalize_http_route_template(&lit)
+                {
+                    scan.contracts.push(ContractRecord {
+                        key: http_key,
+                        polarity: ContractPolarity::Consumer,
+                    });
+                }
+            }
+        }
+        "macro_invocation" => {
+            if let Some(mac) = node.child_by_field_name("macro") {
+                let raw = node_text(mac, source).trim();
+                if let Some((base, member)) = raw.rsplit_once("::") {
+                    let base_top = base.split("::").next().unwrap_or(base).trim();
+                    scan.references.push(RawReference::MemberCall {
+                        base: base_top.to_string(),
+                        member: member.trim().to_string(),
+                        is_static_path: true,
+                    });
+                } else if !raw.is_empty() {
+                    scan.references.push(RawReference::DirectCall {
+                        name: raw.to_string(),
+                    });
+                }
+            }
+        }
+        "struct_expression" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let ty_name = clean_rust_type_name(node_text(name_node, source));
+                if !ty_name.is_empty()
+                    && !scan.generics.contains(&ty_name)
+                    && !is_rust_primitive(&ty_name)
+                {
+                    scan.references.push(RawReference::SymbolRef { name: ty_name });
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_rust_body_refs(child, source, scan);
+    }
+}
+
+fn collect_axum_route_handlers(args: Node<'_>, source: &str, route_handlers: &mut BTreeSet<String>) {
+    let mut cursor = args.walk();
+    for child in args.children(&mut cursor) {
+        match child.kind() {
+            "call_expression" => {
+                if let Some(inner_args) = child.child_by_field_name("arguments") {
+                    let mut inner_cursor = inner_args.walk();
+                    for h in inner_args.children(&mut inner_cursor) {
+                        if matches!(h.kind(), "identifier" | "scoped_identifier") {
+                            let name = node_text(h, source)
+                                .rsplit("::")
+                                .next()
+                                .unwrap_or("")
+                                .trim();
+                            if !name.is_empty() {
+                                route_handlers.insert(name.to_string());
+                            }
+                        } else {
+                            collect_axum_route_handlers(h, source, route_handlers);
+                        }
+                    }
+                }
+                if let Some(fn_node) = child.child_by_field_name("function") {
+                    collect_axum_route_handlers(fn_node, source, route_handlers);
+                }
+            }
+            _ => {
+                collect_axum_route_handlers(child, source, route_handlers);
+            }
+        }
+    }
+}
+
+fn extract_rust_callee(
+    func: Node<'_>,
+    source: &str,
+    role_signals: &mut Vec<RoleSignal>,
+    references: &mut Vec<RawReference>,
+) {
+    let target = if func.kind() == "generic_function" {
+        func.child_by_field_name("function").unwrap_or(func)
+    } else {
+        func
+    };
+
+    match target.kind() {
+        "identifier" => {
+            let name = node_text(target, source).trim();
+            if !name.is_empty() {
+                references.push(RawReference::DirectCall {
+                    name: name.to_string(),
+                });
+            }
+        }
+        "scoped_identifier" => {
+            let raw = node_text(target, source).trim();
+            if let Some((path, name)) = raw.rsplit_once("::") {
+                let clean_path = path.split('<').next().unwrap_or(path).trim();
+                let last_qual = clean_path.rsplit("::").next().unwrap_or(clean_path).trim();
+                let first_qual = clean_path.split("::").next().unwrap_or(clean_path).trim();
+                if !last_qual.is_empty() && !name.trim().is_empty() {
+                    references.push(RawReference::MemberCall {
+                        base: last_qual.to_string(),
+                        member: name.trim().to_string(),
+                        is_static_path: true,
+                    });
+                    if first_qual != last_qual && !first_qual.is_empty() {
+                        references.push(RawReference::MemberCall {
+                            base: first_qual.to_string(),
+                            member: name.trim().to_string(),
+                            is_static_path: true,
+                        });
+                    }
+                }
+            }
+        }
+        "field_expression" => {
+            if let Some(val) = target.child_by_field_name("value")
+                && let Some(field) = target.child_by_field_name("field")
+            {
+                let base_raw = node_text(val, source).trim();
+                let base = base_raw
+                    .trim_start_matches("self.")
+                    .split(['(', '[', '.'])
+                    .next()
+                    .unwrap_or(base_raw)
+                    .trim();
+                let receiver = if base_raw == "self" { "self" } else { base };
+                let member = node_text(field, source).trim();
+                if !member.is_empty() {
+                    crate::languages::record_messaging_method_signal(member, role_signals);
+                    references.push(RawReference::MemberCall {
+                        base: receiver.to_string(),
+                        member: member.to_string(),
+                        is_static_path: false,
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_rust_primitive(name: &str) -> bool {
+    matches!(
+        name,
+        "bool"
+            | "char"
+            | "str"
+            | "String"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+            | "f32"
+            | "f64"
+            | "Option"
+            | "Result"
+            | "Vec"
+            | "Box"
+            | "Arc"
+            | "Rc"
+            | "Ok"
+            | "Err"
+            | "Some"
+            | "None"
+    )
+}
+
+fn rust_visibility(node: Node<'_>, source: &str) -> Visibility {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() == "visibility_modifier" {
+            let text = node_text(child, source).trim();
+            if text == "pub" || text.starts_with("pub(") {
+                return Visibility::Public;
+            }
+        }
+    }
+    Visibility::Private
+}
+
+fn clean_rust_type_name(raw_type: &str) -> String {
+    let without_generics = raw_type.split('<').next().unwrap_or(raw_type).trim();
+    let without_refs = without_generics
+        .trim_start_matches('&')
+        .trim_start_matches("mut ")
+        .trim_start_matches("dyn ")
+        .trim_start_matches("impl ")
+        .trim();
+    without_refs
+        .rsplit("::")
+        .next()
+        .unwrap_or(without_refs)
+        .trim()
+        .to_string()
+}
+
+fn qualify(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}::{name}")
+    }
+}
+
+fn resync_rust_errored_siblings(
+    root: Node<'_>,
+    source: &str,
+    lang: &Language,
+    route_handlers: &mut BTreeMap<String, Vec<String>>,
+    imports: &mut Vec<RawImport>,
+    entities: &mut Vec<ExtractedEntity>,
+) {
+    let mut cursor = root.walk();
+    for child in root.children(&mut cursor) {
+        if !child.has_error() {
+            continue;
+        }
+        let slice = node_text(child, source);
+        if let Some(rel_off) = find_next_top_level_decl_offset(slice, FileKind::Rust) {
+            let suffix = &slice[rel_off..];
+            let mut parser = Parser::new();
+            let _ = parser.set_language(lang);
+            if let Some(sub_tree) = parser.parse(suffix, None) {
+                let sub_root = sub_tree.root_node();
+                let mut attrs = Vec::new();
+                collect_rust_items(
+                    sub_root,
+                    suffix,
+                    "",
+                    &mut attrs,
+                    route_handlers,
+                    imports,
+                    entities,
+                );
+                if sub_root.has_error() {
+                    resync_rust_errored_siblings(
+                        sub_root,
+                        suffix,
+                        lang,
+                        route_handlers,
+                        imports,
+                        entities,
+                    );
+                }
+            }
+        }
+    }
+}

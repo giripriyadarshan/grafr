@@ -51,9 +51,9 @@ pub fn evaluate_semantic_gate(
         });
     }
 
-    // Synchronize canonical RDF files into the worktree daemon and fetch epistemic graphs.
+    // Synchronize canonical RDF files + two-pass actual graph into the worktree daemon and fetch epistemic graphs.
     let client = DaemonClient::for_worktree(worktree_root);
-    client.send_or_spawn(daemon_exe, IpcRequest::ReloadCanonical)?;
+    client.send_or_spawn(daemon_exe, IpcRequest::IndexWorktree)?;
 
     let ontology_triples = fetch_graph_triples(&client, daemon_exe, GraphKind::Ontology)?;
     let vocabulary_triples = fetch_graph_triples(&client, daemon_exe, GraphKind::Vocabulary)?;

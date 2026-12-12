@@ -8,7 +8,7 @@ use oxigraph::model::{
     GraphName, GraphNameRef, Literal, NamedNodeRef, NamedOrBlankNode, Quad, Term, Triple,
 };
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
-use oxigraph::store::{StorageError, Store};
+use oxigraph::store::{LoaderError, StorageError, Store};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -33,6 +33,9 @@ pub enum SparqlOutputFormat {
 pub enum StoreError {
     #[error("Oxigraph storage error: {0}")]
     Storage(#[from] StorageError),
+
+    #[error("Oxigraph bulk loader error: {0}")]
+    Loader(#[from] LoaderError),
 
     #[error("I/O error accessing .grafr/: {0}")]
     Io(#[from] std::io::Error),
@@ -319,6 +322,104 @@ impl GrafrStore {
             );
             self.store.insert(&normalized)?;
         }
+        Ok(())
+    }
+
+    /// Replaces `urn:grafr:graph:actual` using Oxigraph's batched `BulkLoader` for fast cold
+    /// and full-worktree two-pass structural indexing while enforcing zero blank nodes.
+    pub fn bulk_replace_actual_graph(&self, quads: &[Quad]) -> Result<(), StoreError> {
+        for q in quads {
+            validate_quad_no_blank_nodes(q, GraphKind::Actual.iri())?;
+        }
+        let normalized = normalize_quads_into_graph(quads, GraphKind::Actual);
+        let graph_ref =
+            GraphNameRef::NamedNode(NamedNodeRef::new_unchecked(GraphKind::Actual.iri()));
+        self.store.clear_graph(graph_ref)?;
+        if !normalized.is_empty() {
+            let mut loader = self.store.bulk_loader();
+            loader.load_quads(normalized)?;
+            loader.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Executes a deterministic Tier-2 SPARQL 1.1 Update strictly against `urn:grafr:graph:actual`,
+    /// rolling back if any blank node is introduced or if any governed/canonical graph is touched.
+    pub fn execute_actual_materialization_update(
+        &self,
+        sparql_update: &str,
+    ) -> Result<(), StoreError> {
+        let snap_ontology = self.collect_graph_quads(GraphKind::Ontology)?;
+        let snap_vocabulary = self.collect_graph_quads(GraphKind::Vocabulary)?;
+        let snap_actual = self.collect_graph_quads(GraphKind::Actual)?;
+        let snap_semantic = self.collect_graph_quads(GraphKind::Semantic)?;
+        let snap_desired = self.collect_graph_quads(GraphKind::Desired)?;
+
+        let restore_all = || -> Result<(), StoreError> {
+            self.store.clear()?;
+            for (kind, quads) in [
+                (GraphKind::Ontology, &snap_ontology),
+                (GraphKind::Vocabulary, &snap_vocabulary),
+                (GraphKind::Actual, &snap_actual),
+                (GraphKind::Semantic, &snap_semantic),
+                (GraphKind::Desired, &snap_desired),
+            ] {
+                self.replace_named_graph(kind, quads)?;
+            }
+            Ok(())
+        };
+
+        let parsed = SparqlEvaluator::new()
+            .parse_update(sparql_update)
+            .map_err(|err| StoreError::SparqlParse(err.to_string()))?;
+
+        if let Err(err) = parsed.on_store(&self.store).execute() {
+            let _ = restore_all();
+            return Err(StoreError::SparqlEval(err.to_string()));
+        }
+
+        for item in self.store.iter() {
+            let quad = match item {
+                Ok(q) => q,
+                Err(e) => {
+                    let _ = restore_all();
+                    return Err(StoreError::Storage(e));
+                }
+            };
+            if let Err(rdf_err) =
+                validate_quad_no_blank_nodes(&quad, "Tier-2 SPARQL materialization")
+            {
+                let _ = restore_all();
+                return Err(StoreError::Rdf(rdf_err));
+            }
+            match &quad.graph_name {
+                GraphName::NamedNode(n) if GraphKind::from_iri(n.as_str()).is_some() => {}
+                GraphName::NamedNode(n) => {
+                    let bad = n.as_str().to_string();
+                    let _ = restore_all();
+                    return Err(StoreError::ProtectedGraphMutation(bad));
+                }
+                _ => {
+                    let _ = restore_all();
+                    return Err(StoreError::ProtectedGraphMutation(
+                        "default (unnamed) graph".to_string(),
+                    ));
+                }
+            }
+        }
+
+        for (kind, snap) in [
+            (GraphKind::Ontology, &snap_ontology),
+            (GraphKind::Vocabulary, &snap_vocabulary),
+            (GraphKind::Semantic, &snap_semantic),
+            (GraphKind::Desired, &snap_desired),
+        ] {
+            if &self.collect_graph_quads(kind)? != snap {
+                let _ = restore_all();
+                return Err(StoreError::ProtectedGraphMutation(kind.iri().to_string()));
+            }
+        }
+
         Ok(())
     }
 
