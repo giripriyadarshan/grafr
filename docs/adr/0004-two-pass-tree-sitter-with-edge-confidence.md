@@ -1,0 +1,3 @@
+# Extract Structure via Two-Pass Tree-Sitter Queries with Explicit Edge Confidence
+
+Grafr drops `tree-sitter-graph` (which pins `tree-sitter 0.24` and operates strictly per file) in favor of `tree-sitter 0.27` queries paired with a custom two-pass Rust module/import symbol resolver, launching v0.1 deeply for Rust, TypeScript/TSX, and Python rather than shallowly across 14 grammars. Because zero-toolchain syntax analysis cannot perform full compiler type inference on arbitrary receiver expressions, every structural call/dependency edge records an explicit resolution confidence (`Resolved` vs. `Heuristic`), and CI SHACL gates enforce strictly against `Resolved` edges by default to eliminate false positives.

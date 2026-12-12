@@ -1,0 +1,7 @@
+.spec/
+/target/
+node_modules/
+/web/dist/
+.grafr/db/
+.grafr/daemon.json
+.grafr/daemon.sock

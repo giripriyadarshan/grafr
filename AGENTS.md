@@ -1,0 +1,17 @@
+# Grafr — Agent Instructions
+
+## Agent skills
+
+### Issue tracker
+
+Local markdown files under `/home/gp/Projects/grafr/.spec/` (`spec.md` and `issues/<NN>-<slug>.md`). See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context (`GLOSSARY.md` + `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+## Testing & Architecture Seams
+
+- **Primary Seam — Daemon & CLI Control-Plane Seam:** Test through public CLI commands (`grafr init`, `grafr query`, `grafr enrich`, `grafr curate`, `grafr verify`, `grafr trust`, `grafr plan`, `grafr merge-driver`, `grafr serve`, `grafr mcp`), MCP tools/resources, and localhost `/api/v1` REST + WebSocket endpoints against real temporary Git repositories/worktrees on disk.
+- **Allowed Fakes Only at External-World Boundaries:** Fake/stub **only** the `LlmProvider` seam (deterministic offline structured Domain Concept / Semantic Binding responses & token counts) and `SecretStore` seam (in-memory keyring replacement in headless tests). Always use real `tree-sitter`, real Oxigraph persistence & Turtle/TriG serialization, real SHACL validation, and real subprocess execution.
+- **Secondary Seam — Visual Graph Studio UI Seam:** Test the React Flow + `elkjs` C4 hierarchical studio via DOM/browser behavior against the `/api/v1` + WebSocket contract.

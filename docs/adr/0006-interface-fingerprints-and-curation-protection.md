@@ -1,0 +1,3 @@
+# Anchor Semantic Drift on Interface Fingerprints and Protect Curated Bindings
+
+Git-tracked semantic bindings record a code entity's **Interface Fingerprint** (public signature and resolved outbound dependencies) rather than its full function-body AST hash, while local body/signature hashes in `.grafr/db/` automatically relocate bindings when entities move across files. Routine internal bugfixes therefore do not trigger noisy `.trig` diffs or false drift alerts in Git, and tracking an explicit `Inferred` vs. `Curated` lifecycle ensures subsequent LLM enrichment passes never overwrite human-ratified domain mappings.

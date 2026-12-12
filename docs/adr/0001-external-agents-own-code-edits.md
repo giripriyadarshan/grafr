@@ -1,0 +1,3 @@
+# Delegate Source-Code Editing to External MCP Agents
+
+Grafr acts strictly as an architectural control plane, semantic knowledge oracle, and verification gate rather than embedding its own file-patching coding agent. Dedicated coding agents (Claude Code, Codex, Gemini CLI, Cursor) already own multi-file tool loops and editor integration; duplicating them inside Grafr would absorb disproportionate engineering effort for an inferior editing loop while diluting Grafr's unique value—persistent domain semantics, change planning, and formal verification gates. Built-in BYOK LLM calls inside Grafr are restricted strictly to semantic enrichment and domain concept induction.

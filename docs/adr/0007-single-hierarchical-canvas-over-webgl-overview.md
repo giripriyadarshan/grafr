@@ -1,0 +1,3 @@
+# Use a Single Hierarchical Drill-Down Canvas Instead of a Dual WebGL Overview
+
+The Visual Graph Studio standardizes on a single React Flow + `elkjs` C4-style hierarchical drill-down canvas (Domain Concepts → Modules → Types/Callables, capped under 150 visible nodes per view) rather than pairing a 50k-node Sigma.js WebGL force-directed graph with a separate React Flow micro-editor. Force-directed full-repo hairballs lack deterministic spatial stability for architectural reasoning, whereas a single hierarchical canvas preserves stable layouts and halves frontend rendering, selection, and coordinate-sync complexity.

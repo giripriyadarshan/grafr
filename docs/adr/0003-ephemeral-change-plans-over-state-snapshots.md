@@ -1,0 +1,3 @@
+# Model Desired Architecture as an Ephemeral Change Plan of Typed Operations
+
+Instead of treating `graph:desired` as a persistent full-state snapshot checked via naive triple subtraction (`desired \ actual = ∅`), Grafr separates durable rules into **Architectural Invariants** (`shapes/architecture.shacl.ttl`) and models `graph:desired` as an ephemeral **Change Plan** of explicit operations (`RequireEntity`, `RequireRelation`, `ForbidRelation`, and `IntentSpec`) that empties upon verification. Naive set subtraction cannot verify edge removals or tolerate unspecified private helper symbols created during implementation; typed operations with placeholder-to-realized entity IRI binding handle additions, deletions, and flexible agent implementations cleanly.
