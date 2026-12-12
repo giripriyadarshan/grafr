@@ -1,0 +1,981 @@
+//! Governed Tier-3 BYOK / local Ollama SKOS `DomainConcept` induction and `SemanticBinding`
+//! enrichment, dry-run token/cost estimation, structured-output validation, and `Curated` protection.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use grafr_core::adapters::{
+    DomainConceptProposal, EnrichmentEntityInput, EnrichmentRequest, EnrichmentResponse,
+    ExistingDomainConcept, GRAFR_KEYRING_SERVICE, LlmProvider, LlmProviderError, SecretStore,
+    SemanticBindingProposal, TokenUsage,
+};
+use grafr_core::config::GrafrConfig;
+use grafr_core::iri::{
+    GR_NAMESPACE, GraphKind, PROV_NAMESPACE, RDF_TYPE_IRI, RDFS_NAMESPACE, SKOS_NAMESPACE,
+    domain_concept_iri, gr_node, normalize_repo_path, semantic_binding_iri,
+};
+use grafr_core::rdf::cmp_triples;
+use oxrdf::{Literal, NamedNode, NamedOrBlankNode, Term, Triple};
+use serde::{Deserialize, Serialize};
+
+use crate::SemanticError;
+use crate::backend::{SemanticBackend, current_utc_xsd_datetime, provenance_agent_iri};
+use crate::providers::{
+    build_live_llm_provider, default_model_for_provider, estimate_cost_usd,
+    estimate_request_tokens, resolve_provider_base_url,
+};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EnrichOptions {
+    pub provider_override: Option<String>,
+    pub model_override: Option<String>,
+    pub endpoint_override: Option<String>,
+    pub module_prefix: Option<String>,
+    pub drifted_only: bool,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TokenUsageReport {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+}
+
+impl From<TokenUsage> for TokenUsageReport {
+    fn from(u: TokenUsage) -> Self {
+        Self {
+            input_tokens: u.input_tokens,
+            output_tokens: u.output_tokens,
+            total_tokens: u.total_tokens(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnrichReport {
+    pub dry_run: bool,
+    pub provider: String,
+    pub model: String,
+    pub endpoint: String,
+    pub credential_configured: bool,
+    pub entities_count: usize,
+    pub existing_concepts_count: usize,
+    pub proposed_concepts_written: usize,
+    pub proposed_bindings_written: usize,
+    pub skipped_curated_concepts: usize,
+    pub skipped_curated_bindings: usize,
+    pub usage: TokenUsageReport,
+    pub estimated_cost_usd: f64,
+}
+
+#[derive(Debug, Clone)]
+struct PreparedEnrichmentSlice {
+    request: EnrichmentRequest,
+    all_actual_fingerprints: BTreeMap<String, String>,
+    vocab_triples: Vec<Triple>,
+    semantic_triples: Vec<Triple>,
+}
+
+/// Resolves `.grafr/config.toml` (enforcing secret hygiene), computes upfront `--dry-run`
+/// token/cost estimates with zero network I/O, or invokes the configured BYOK / local Ollama
+/// `LlmProvider` and writes validated `"inferred"` records with W3C PROV-O metadata.
+pub async fn run_enrichment(
+    worktree_root: &Path,
+    backend: &SemanticBackend<'_>,
+    options: &EnrichOptions,
+    secret_store: &dyn SecretStore,
+    injected_provider: Option<&dyn LlmProvider>,
+) -> Result<EnrichReport, SemanticError> {
+    let config_path = worktree_root.join(".grafr/config.toml");
+    let config = if config_path.is_file() {
+        GrafrConfig::load(&config_path)?
+    } else {
+        GrafrConfig::default()
+    };
+
+    let provider_changed = options
+        .provider_override
+        .as_ref()
+        .is_some_and(|p| !p.trim().eq_ignore_ascii_case(&config.enrichment.provider));
+
+    let provider_name = match injected_provider {
+        Some(p) => p.provider_name().to_string(),
+        None => options
+            .provider_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&config.enrichment.provider)
+            .to_ascii_lowercase(),
+    };
+
+    let model_name = match injected_provider {
+        Some(p) => p.model_name().to_string(),
+        None => match options
+            .model_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(m) => m.to_string(),
+            None if provider_changed => default_model_for_provider(&provider_name).to_string(),
+            None => config.enrichment.model.clone(),
+        },
+    };
+
+    let endpoint = resolve_provider_base_url(
+        &provider_name,
+        options.endpoint_override.as_deref(),
+        config.enrichment.endpoint.as_deref(),
+    );
+
+    let credential_configured = if provider_name == "ollama" || injected_provider.is_some() {
+        true
+    } else {
+        secret_store
+            .get_secret(GRAFR_KEYRING_SERVICE, &provider_name)
+            .map(|c| c.is_some_and(|v| !v.trim().is_empty()))
+            .unwrap_or(false)
+    };
+
+    let slice = prepare_enrichment_slice(worktree_root, backend, options)?;
+    let entities_count = slice.request.entities.len();
+    let existing_concepts_count = slice.request.existing_concepts.len();
+
+    let estimated_usage = match injected_provider {
+        Some(p) => p.estimate_tokens(&slice.request),
+        None => estimate_request_tokens(&slice.request),
+    };
+    let estimated_cost = estimate_cost_usd(&provider_name, &model_name, estimated_usage);
+
+    if options.dry_run {
+        return Ok(EnrichReport {
+            dry_run: true,
+            provider: provider_name,
+            model: model_name,
+            endpoint,
+            credential_configured,
+            entities_count,
+            existing_concepts_count,
+            proposed_concepts_written: 0,
+            proposed_bindings_written: 0,
+            skipped_curated_concepts: 0,
+            skipped_curated_bindings: 0,
+            usage: estimated_usage.into(),
+            estimated_cost_usd: estimated_cost,
+        });
+    }
+
+    let response = if let Some(injected) = injected_provider {
+        injected.induce_domain_semantics(&slice.request).await?
+    } else {
+        let live_provider = build_live_llm_provider(
+            &provider_name,
+            &model_name,
+            endpoint.clone(),
+            secret_store,
+        )?;
+        if slice.request.entities.is_empty() {
+            EnrichmentResponse {
+                proposed_concepts: Vec::new(),
+                proposed_bindings: Vec::new(),
+                usage: TokenUsage::default(),
+            }
+        } else {
+            live_provider
+                .induce_domain_semantics(&slice.request)
+                .await?
+        }
+    };
+
+    validate_enrichment_response(
+        &provider_name,
+        &slice.all_actual_fingerprints,
+        &slice.request.existing_concepts,
+        &response,
+    )?;
+
+    let agent_iri = provenance_agent_iri(&provider_name, &model_name);
+    let outcome = apply_inferred_proposals_to_triples(
+        &slice.vocab_triples,
+        &slice.semantic_triples,
+        &slice.all_actual_fingerprints,
+        &response.proposed_concepts,
+        &response.proposed_bindings,
+        &agent_iri,
+    );
+
+    backend.commit_vocabulary_and_semantic(&outcome.vocab_triples, &outcome.semantic_triples)?;
+
+    let final_cost = estimate_cost_usd(&provider_name, &model_name, response.usage);
+    Ok(EnrichReport {
+        dry_run: false,
+        provider: provider_name,
+        model: model_name,
+        endpoint,
+        credential_configured: true,
+        entities_count,
+        existing_concepts_count,
+        proposed_concepts_written: outcome.concepts_written,
+        proposed_bindings_written: outcome.bindings_written,
+        skipped_curated_concepts: outcome.skipped_curated_concepts,
+        skipped_curated_bindings: outcome.skipped_curated_bindings,
+        usage: response.usage.into(),
+        estimated_cost_usd: final_cost,
+    })
+}
+
+/// Reusable entry point for external MCP agents (Ticket 06 `propose_semantic_annotations`)
+/// and HTTP REST clients (Ticket 07) to register `"inferred"` SKOS `DomainConcept`s and
+/// `SemanticBinding`s with caller provenance while strictly protecting `"curated"` records.
+pub fn propose_inferred_annotations(
+    worktree_root: &Path,
+    backend: &SemanticBackend<'_>,
+    proposed_concepts: &[DomainConceptProposal],
+    proposed_bindings: &[SemanticBindingProposal],
+    attributed_to: &NamedNode,
+) -> Result<AppliedProposalsSummary, SemanticError> {
+    backend.sync_worktree(worktree_root)?;
+    let vocab_triples = backend.fetch_graph_triples(GraphKind::Vocabulary)?;
+    let semantic_triples = backend.fetch_graph_triples(GraphKind::Semantic)?;
+    let actual_triples = backend.fetch_graph_triples(GraphKind::Actual)?;
+
+    let existing_concepts = parse_existing_domain_concepts(&vocab_triples);
+    let (_, all_actual_fingerprints) = parse_actual_enrichment_entities(&actual_triples);
+
+    let synthetic_resp = EnrichmentResponse {
+        proposed_concepts: proposed_concepts.to_vec(),
+        proposed_bindings: proposed_bindings.to_vec(),
+        usage: TokenUsage::default(),
+    };
+    validate_enrichment_response(
+        attributed_to.as_str(),
+        &all_actual_fingerprints,
+        &existing_concepts,
+        &synthetic_resp,
+    )?;
+
+    let outcome = apply_inferred_proposals_to_triples(
+        &vocab_triples,
+        &semantic_triples,
+        &all_actual_fingerprints,
+        proposed_concepts,
+        proposed_bindings,
+        attributed_to,
+    );
+    backend.commit_vocabulary_and_semantic(&outcome.vocab_triples, &outcome.semantic_triples)?;
+
+    Ok(AppliedProposalsSummary {
+        concepts_written: outcome.concepts_written,
+        bindings_written: outcome.bindings_written,
+        skipped_curated_concepts: outcome.skipped_curated_concepts,
+        skipped_curated_bindings: outcome.skipped_curated_bindings,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AppliedProposalsSummary {
+    pub concepts_written: usize,
+    pub bindings_written: usize,
+    pub skipped_curated_concepts: usize,
+    pub skipped_curated_bindings: usize,
+}
+
+/// Parses all existing SKOS `DomainConcept`s from `urn:grafr:graph:vocabulary` triples
+/// (reusable directly by Ticket 06 `list_domain_concepts`).
+pub fn parse_existing_domain_concepts(vocab_triples: &[Triple]) -> Vec<ExistingDomainConcept> {
+    let skos_concept = format!("{SKOS_NAMESPACE}Concept");
+    let pref_label_pred = format!("{SKOS_NAMESPACE}prefLabel");
+    let alt_label_pred = format!("{SKOS_NAMESPACE}altLabel");
+    let broader_pred = format!("{SKOS_NAMESPACE}broader");
+    let definition_pred = format!("{SKOS_NAMESPACE}definition");
+
+    #[derive(Default)]
+    struct RawConcept {
+        is_concept: bool,
+        pref_label: Option<String>,
+        alt_labels: Vec<String>,
+        broader_iris: Vec<String>,
+        definition: Option<String>,
+    }
+
+    let mut map: BTreeMap<String, RawConcept> = BTreeMap::new();
+    for t in vocab_triples {
+        let NamedOrBlankNode::NamedNode(subj) = &t.subject else {
+            continue;
+        };
+        let s = subj.as_str().to_string();
+        let p = t.predicate.as_str();
+        if p == RDF_TYPE_IRI {
+            if let Term::NamedNode(obj) = &t.object
+                && obj.as_str() == skos_concept
+            {
+                map.entry(s).or_default().is_concept = true;
+            }
+        } else if p == pref_label_pred {
+            if let Term::Literal(lit) = &t.object {
+                let entry = map.entry(s).or_default();
+                entry.is_concept = true;
+                entry.pref_label = Some(lit.value().to_string());
+            }
+        } else if p == alt_label_pred {
+            if let Term::Literal(lit) = &t.object {
+                map.entry(s)
+                    .or_default()
+                    .alt_labels
+                    .push(lit.value().to_string());
+            }
+        } else if p == broader_pred {
+            if let Term::NamedNode(obj) = &t.object {
+                map.entry(s)
+                    .or_default()
+                    .broader_iris
+                    .push(obj.as_str().to_string());
+            }
+        } else if p == definition_pred
+            && let Term::Literal(lit) = &t.object
+        {
+            map.entry(s).or_default().definition = Some(lit.value().to_string());
+        }
+    }
+
+    let mut out = Vec::new();
+    for (iri, mut raw) in map {
+        if !raw.is_concept {
+            continue;
+        }
+        raw.alt_labels.sort();
+        raw.alt_labels.dedup();
+        raw.broader_iris.sort();
+        raw.broader_iris.dedup();
+        let fallback_label = iri.rsplit(':').next().unwrap_or(&iri).to_string();
+        out.push(ExistingDomainConcept {
+            concept_iri: iri,
+            pref_label: raw.pref_label.unwrap_or(fallback_label),
+            alt_labels: raw.alt_labels,
+            broader_iris: raw.broader_iris,
+            definition: raw.definition,
+        });
+    }
+    out
+}
+
+fn prepare_enrichment_slice(
+    worktree_root: &Path,
+    backend: &SemanticBackend<'_>,
+    options: &EnrichOptions,
+) -> Result<PreparedEnrichmentSlice, SemanticError> {
+    backend.sync_worktree(worktree_root)?;
+
+    let vocab_triples = backend.fetch_graph_triples(GraphKind::Vocabulary)?;
+    let semantic_triples = backend.fetch_graph_triples(GraphKind::Semantic)?;
+    let actual_triples = backend.fetch_graph_triples(GraphKind::Actual)?;
+
+    let existing_concepts = parse_existing_domain_concepts(&vocab_triples);
+    let (mut entities, all_actual_fingerprints) = parse_actual_enrichment_entities(&actual_triples);
+
+    if let Some(ref raw_prefix) = options.module_prefix {
+        let prefix = normalize_repo_path(raw_prefix.trim());
+        if !prefix.is_empty() {
+            let dir_prefix = format!("{prefix}/");
+            entities.retain(|e| e.repo_path == prefix || e.repo_path.starts_with(&dir_prefix));
+        }
+    }
+
+    if options.drifted_only {
+        let drifted_entities = collect_drifted_subject_entities(&semantic_triples);
+        entities.retain(|e| drifted_entities.contains(&e.entity_iri));
+    }
+
+    Ok(PreparedEnrichmentSlice {
+        request: EnrichmentRequest {
+            existing_concepts,
+            entities,
+        },
+        all_actual_fingerprints,
+        vocab_triples,
+        semantic_triples,
+    })
+}
+
+fn collect_drifted_subject_entities(semantic_triples: &[Triple]) -> BTreeSet<String> {
+    let subject_pred = format!("{GR_NAMESPACE}subjectEntity");
+    let drift_pred = format!("{GR_NAMESPACE}driftState");
+
+    let mut subj_by_binding: BTreeMap<String, String> = BTreeMap::new();
+    let mut drifted_bindings: BTreeSet<String> = BTreeSet::new();
+
+    for t in semantic_triples {
+        let NamedOrBlankNode::NamedNode(s) = &t.subject else {
+            continue;
+        };
+        if t.predicate.as_str() == subject_pred {
+            if let Term::NamedNode(o) = &t.object {
+                subj_by_binding.insert(s.as_str().to_string(), o.as_str().to_string());
+            }
+        } else if t.predicate.as_str() == drift_pred
+            && let Term::Literal(lit) = &t.object
+            && lit.value() == "drifted"
+        {
+            drifted_bindings.insert(s.as_str().to_string());
+        }
+    }
+
+    drifted_bindings
+        .into_iter()
+        .filter_map(|b| subj_by_binding.remove(&b))
+        .collect()
+}
+
+fn parse_actual_enrichment_entities(
+    actual_triples: &[Triple],
+) -> (Vec<EnrichmentEntityInput>, BTreeMap<String, String>) {
+    let code_entity_cls = format!("{GR_NAMESPACE}CodeEntity");
+    let module_cls = format!("{GR_NAMESPACE}Module");
+    let type_cls = format!("{GR_NAMESPACE}TypeDefinition");
+    let callable_cls = format!("{GR_NAMESPACE}Callable");
+    let endpoint_cls = format!("{GR_NAMESPACE}Endpoint");
+    let datastore_cls = format!("{GR_NAMESPACE}DataStore");
+    let structural_rel_cls = format!("{GR_NAMESPACE}StructuralRelation");
+
+    let repo_path_pred = format!("{GR_NAMESPACE}repoPath");
+    let qualified_name_pred = format!("{GR_NAMESPACE}qualifiedName");
+    let signature_pred = format!("{GR_NAMESPACE}signature");
+    let fp_pred = format!("{GR_NAMESPACE}interfaceFingerprint");
+    let rel_source_pred = format!("{GR_NAMESPACE}relationSource");
+    let rel_target_pred = format!("{GR_NAMESPACE}relationTarget");
+    let rel_kind_pred = format!("{GR_NAMESPACE}relationKind");
+    let res_conf_pred = format!("{GR_NAMESPACE}resolutionConfidence");
+
+    #[derive(Default)]
+    struct RawEnt {
+        is_code_entity: bool,
+        types: BTreeSet<String>,
+        repo_path: String,
+        qualified_name: String,
+        signature: String,
+        fp: String,
+    }
+
+    #[derive(Default)]
+    struct RawRel {
+        is_rel: bool,
+        src: Option<String>,
+        dst: Option<String>,
+        kind: Option<String>,
+        conf: Option<String>,
+    }
+
+    let mut ents: BTreeMap<String, RawEnt> = BTreeMap::new();
+    let mut rels: BTreeMap<String, RawRel> = BTreeMap::new();
+
+    for t in actual_triples {
+        let NamedOrBlankNode::NamedNode(subj) = &t.subject else {
+            continue;
+        };
+        let s = subj.as_str().to_string();
+        let p = t.predicate.as_str();
+        if p == RDF_TYPE_IRI {
+            if let Term::NamedNode(obj) = &t.object {
+                let o = obj.as_str();
+                if o == structural_rel_cls {
+                    rels.entry(s).or_default().is_rel = true;
+                } else {
+                    let e = ents.entry(s).or_default();
+                    if o == code_entity_cls {
+                        e.is_code_entity = true;
+                    }
+                    e.types.insert(o.to_string());
+                }
+            }
+        } else if p == repo_path_pred {
+            if let Term::Literal(lit) = &t.object {
+                ents.entry(s).or_default().repo_path = lit.value().to_string();
+            }
+        } else if p == qualified_name_pred {
+            if let Term::Literal(lit) = &t.object {
+                ents.entry(s).or_default().qualified_name = lit.value().to_string();
+            }
+        } else if p == signature_pred {
+            if let Term::Literal(lit) = &t.object {
+                ents.entry(s).or_default().signature = lit.value().to_string();
+            }
+        } else if p == fp_pred {
+            if let Term::Literal(lit) = &t.object {
+                ents.entry(s).or_default().fp = lit.value().to_string();
+            }
+        } else if p == rel_source_pred {
+            if let Term::NamedNode(o) = &t.object {
+                rels.entry(s).or_default().src = Some(o.as_str().to_string());
+            }
+        } else if p == rel_target_pred {
+            if let Term::NamedNode(o) = &t.object {
+                rels.entry(s).or_default().dst = Some(o.as_str().to_string());
+            }
+        } else if p == rel_kind_pred {
+            if let Term::Literal(lit) = &t.object {
+                rels.entry(s).or_default().kind = Some(lit.value().to_string());
+            }
+        } else if p == res_conf_pred
+            && let Term::Literal(lit) = &t.object
+        {
+            rels.entry(s).or_default().conf = Some(lit.value().to_string());
+        }
+    }
+
+    let mut outbound_resolved: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for r in rels.values() {
+        if r.is_rel
+            && r.conf.as_deref() == Some("resolved")
+            && let (Some(src), Some(kind), Some(dst)) = (&r.src, &r.kind, &r.dst)
+        {
+            outbound_resolved
+                .entry(src.clone())
+                .or_default()
+                .push(format!("{kind}:{dst}"));
+        }
+    }
+    for v in outbound_resolved.values_mut() {
+        v.sort();
+        v.dedup();
+    }
+
+    let mut all_fps = BTreeMap::new();
+    let mut non_module_inputs = Vec::new();
+    let mut module_inputs = Vec::new();
+    let mut files_with_symbols = BTreeSet::new();
+
+    for (iri, raw) in ents {
+        if !raw.is_code_entity {
+            continue;
+        }
+        all_fps.insert(iri.clone(), raw.fp.clone());
+
+        let is_module = raw.types.contains(&module_cls);
+        let entity_kind = if raw.types.contains(&endpoint_cls) {
+            "Endpoint"
+        } else if raw.types.contains(&callable_cls) {
+            "Callable"
+        } else if raw.types.contains(&type_cls) {
+            "TypeDefinition"
+        } else if raw.types.contains(&datastore_cls) {
+            "DataStore"
+        } else if is_module {
+            "Module"
+        } else {
+            "CodeEntity"
+        }
+        .to_string();
+
+        let input = EnrichmentEntityInput {
+            entity_iri: iri,
+            entity_kind,
+            repo_path: raw.repo_path.clone(),
+            qualified_name: raw.qualified_name,
+            signature: raw.signature,
+            interface_fingerprint: raw.fp,
+            outbound_resolved_relations: outbound_resolved
+                .get(&raw.repo_path)
+                .cloned()
+                .unwrap_or_default(),
+        };
+
+        if is_module {
+            module_inputs.push(input);
+        } else {
+            files_with_symbols.insert(raw.repo_path);
+            non_module_inputs.push(input);
+        }
+    }
+
+    // Fix outbound_resolved lookup key (was entity_iri, not repo_path!).
+    for item in &mut non_module_inputs {
+        item.outbound_resolved_relations = outbound_resolved
+            .remove(&item.entity_iri)
+            .unwrap_or_default();
+    }
+    for item in module_inputs {
+        if !files_with_symbols.contains(&item.repo_path) {
+            let mut m = item;
+            m.outbound_resolved_relations =
+                outbound_resolved.remove(&m.entity_iri).unwrap_or_default();
+            non_module_inputs.push(m);
+        }
+    }
+
+    non_module_inputs.sort_by(|a, b| a.entity_iri.cmp(&b.entity_iri));
+    (non_module_inputs, all_fps)
+}
+
+fn validate_enrichment_response(
+    provider_name: &str,
+    all_actual_fingerprints: &BTreeMap<String, String>,
+    existing_concepts: &[ExistingDomainConcept],
+    response: &EnrichmentResponse,
+) -> Result<(), LlmProviderError> {
+    let mut valid_concept_iris: BTreeSet<String> = existing_concepts
+        .iter()
+        .map(|c| c.concept_iri.clone())
+        .collect();
+
+    for concept in &response.proposed_concepts {
+        if concept.slug.trim().is_empty() || concept.pref_label.trim().is_empty() {
+            return Err(LlmProviderError::InvalidOutput {
+                provider: provider_name.to_string(),
+                message: "proposed DomainConcept must have non-empty `slug` and `pref_label`"
+                    .to_string(),
+            });
+        }
+        let iri = normalize_concept_ref(&concept.slug);
+        valid_concept_iris.insert(iri.as_str().to_string());
+    }
+
+    for binding in &response.proposed_bindings {
+        let subj = binding.subject_entity_iri.trim();
+        if subj.is_empty() || !all_actual_fingerprints.contains_key(subj) {
+            return Err(LlmProviderError::InvalidOutput {
+                provider: provider_name.to_string(),
+                message: format!(
+                    "proposed SemanticBinding references unknown CodeEntity IRI '{subj}' not present in graph:actual"
+                ),
+            });
+        }
+        if binding.concept_slug.trim().is_empty() {
+            return Err(LlmProviderError::InvalidOutput {
+                provider: provider_name.to_string(),
+                message: format!(
+                    "proposed SemanticBinding for '{subj}' has empty `concept_slug`"
+                ),
+            });
+        }
+        let concept_iri = normalize_concept_ref(&binding.concept_slug);
+        if !valid_concept_iris.contains(concept_iri.as_str()) {
+            return Err(LlmProviderError::InvalidOutput {
+                provider: provider_name.to_string(),
+                message: format!(
+                    "proposed SemanticBinding for '{subj}' references unknown concept '{}' (not in vocabulary.ttl or proposed_concepts)",
+                    binding.concept_slug
+                ),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+struct AppliedTriplesOutcome {
+    vocab_triples: Vec<Triple>,
+    semantic_triples: Vec<Triple>,
+    concepts_written: usize,
+    bindings_written: usize,
+    skipped_curated_concepts: usize,
+    skipped_curated_bindings: usize,
+}
+
+fn apply_inferred_proposals_to_triples(
+    vocab_triples: &[Triple],
+    semantic_triples: &[Triple],
+    all_actual_fingerprints: &BTreeMap<String, String>,
+    proposed_concepts: &[DomainConceptProposal],
+    proposed_bindings: &[SemanticBindingProposal],
+    attributed_to: &NamedNode,
+) -> AppliedTriplesOutcome {
+    let curation_state_pred = format!("{GR_NAMESPACE}curationState");
+    let subject_entity_pred = format!("{GR_NAMESPACE}subjectEntity");
+    let bound_concept_pred = format!("{GR_NAMESPACE}boundConcept");
+    let impl_concept_pred = format!("{GR_NAMESPACE}implementsConcept");
+
+    let rdf_type = NamedNode::new_unchecked(RDF_TYPE_IRI);
+    let skos_concept = NamedNode::new_unchecked(format!("{SKOS_NAMESPACE}Concept"));
+    let skos_pref_label = NamedNode::new_unchecked(format!("{SKOS_NAMESPACE}prefLabel"));
+    let skos_alt_label = NamedNode::new_unchecked(format!("{SKOS_NAMESPACE}altLabel"));
+    let skos_broader = NamedNode::new_unchecked(format!("{SKOS_NAMESPACE}broader"));
+    let skos_definition = NamedNode::new_unchecked(format!("{SKOS_NAMESPACE}definition"));
+    let prov_attributed = NamedNode::new_unchecked(format!("{PROV_NAMESPACE}wasAttributedTo"));
+    let prov_generated_at = NamedNode::new_unchecked(format!("{PROV_NAMESPACE}generatedAtTime"));
+    let rdfs_comment = NamedNode::new_unchecked(format!("{RDFS_NAMESPACE}comment"));
+
+    let p_curation_state = gr_node("curationState");
+    let p_drift_state = gr_node("driftState");
+    let p_interface_fp = gr_node("interfaceFingerprint");
+    let p_subject_entity = gr_node("subjectEntity");
+    let p_bound_concept = gr_node("boundConcept");
+    let p_impl_concept = gr_node("implementsConcept");
+    let cls_sem_binding = gr_node("SemanticBinding");
+
+    let now_lit = current_utc_xsd_datetime();
+
+    // 1. Identify all `"curated"` DomainConcept IRIs in `vocabulary.ttl`.
+    let mut curated_concepts: BTreeSet<String> = BTreeSet::new();
+    for t in vocab_triples {
+        if t.predicate.as_str() == curation_state_pred
+            && let (NamedOrBlankNode::NamedNode(s), Term::Literal(lit)) = (&t.subject, &t.object)
+            && lit.value() == "curated"
+        {
+            curated_concepts.insert(s.as_str().to_string());
+        }
+    }
+
+    let mut replaced_inferred_concepts: BTreeSet<String> = BTreeSet::new();
+    let mut new_concept_triples: Vec<Triple> = Vec::new();
+    let mut concepts_written = 0usize;
+    let mut skipped_curated_concepts = 0usize;
+
+    for proposal in proposed_concepts {
+        let concept_node = normalize_concept_ref(&proposal.slug);
+        if curated_concepts.contains(concept_node.as_str()) {
+            skipped_curated_concepts += 1;
+            continue;
+        }
+        replaced_inferred_concepts.insert(concept_node.as_str().to_string());
+        concepts_written += 1;
+
+        new_concept_triples.push(Triple::new(
+            concept_node.clone(),
+            rdf_type.clone(),
+            skos_concept.clone(),
+        ));
+        new_concept_triples.push(Triple::new(
+            concept_node.clone(),
+            skos_pref_label.clone(),
+            Literal::new_simple_literal(proposal.pref_label.trim()),
+        ));
+        for alt in &proposal.alt_labels {
+            let trimmed = alt.trim();
+            if !trimmed.is_empty() && trimmed != proposal.pref_label.trim() {
+                new_concept_triples.push(Triple::new(
+                    concept_node.clone(),
+                    skos_alt_label.clone(),
+                    Literal::new_simple_literal(trimmed),
+                ));
+            }
+        }
+        for broader_slug in &proposal.broader_slugs {
+            let trimmed = broader_slug.trim();
+            if !trimmed.is_empty() {
+                let broader_node = normalize_concept_ref(trimmed);
+                if broader_node != concept_node {
+                    new_concept_triples.push(Triple::new(
+                        concept_node.clone(),
+                        skos_broader.clone(),
+                        broader_node,
+                    ));
+                }
+            }
+        }
+        if let Some(ref def) = proposal.definition {
+            let trimmed = def.trim();
+            if !trimmed.is_empty() {
+                new_concept_triples.push(Triple::new(
+                    concept_node.clone(),
+                    skos_definition.clone(),
+                    Literal::new_simple_literal(trimmed),
+                ));
+            }
+        }
+        new_concept_triples.push(Triple::new(
+            concept_node.clone(),
+            p_curation_state.clone(),
+            Literal::new_simple_literal("inferred"),
+        ));
+        new_concept_triples.push(Triple::new(
+            concept_node.clone(),
+            prov_attributed.clone(),
+            attributed_to.clone(),
+        ));
+        new_concept_triples.push(Triple::new(
+            concept_node,
+            prov_generated_at.clone(),
+            now_lit.clone(),
+        ));
+    }
+
+    let mut out_vocab: Vec<Triple> = vocab_triples
+        .iter()
+        .filter(|t| match &t.subject {
+            NamedOrBlankNode::NamedNode(s) => !replaced_inferred_concepts.contains(s.as_str()),
+            NamedOrBlankNode::BlankNode(_) => false,
+        })
+        .cloned()
+        .collect();
+    out_vocab.extend(new_concept_triples);
+    out_vocab.sort_by(cmp_triples);
+    out_vocab.dedup();
+
+    // 2. Identify all `"curated"` SemanticBindings and the `CodeEntity` IRIs they protect.
+    let mut binding_curation: BTreeMap<String, String> = BTreeMap::new();
+    let mut binding_subject: BTreeMap<String, String> = BTreeMap::new();
+    let mut binding_concept: BTreeMap<String, String> = BTreeMap::new();
+
+    for t in semantic_triples {
+        let NamedOrBlankNode::NamedNode(s) = &t.subject else {
+            continue;
+        };
+        let p = t.predicate.as_str();
+        if p == curation_state_pred {
+            if let Term::Literal(lit) = &t.object {
+                binding_curation.insert(s.as_str().to_string(), lit.value().to_string());
+            }
+        } else if p == subject_entity_pred {
+            if let Term::NamedNode(o) = &t.object {
+                binding_subject.insert(s.as_str().to_string(), o.as_str().to_string());
+            }
+        } else if p == bound_concept_pred
+            && let Term::NamedNode(o) = &t.object
+        {
+            binding_concept.insert(s.as_str().to_string(), o.as_str().to_string());
+        }
+    }
+
+    let mut curated_binding_iris: BTreeSet<String> = BTreeSet::new();
+    let mut curated_entity_iris: BTreeSet<String> = BTreeSet::new();
+    for (b_iri, state) in &binding_curation {
+        if state == "curated" {
+            curated_binding_iris.insert(b_iri.clone());
+            if let Some(ent_iri) = binding_subject.get(b_iri) {
+                curated_entity_iris.insert(ent_iri.clone());
+            }
+        }
+    }
+
+    let mut refreshed_entities: BTreeSet<String> = BTreeSet::new();
+    let mut new_semantic_triples: Vec<Triple> = Vec::new();
+    let mut bindings_written = 0usize;
+    let mut skipped_curated_bindings = 0usize;
+
+    for proposal in proposed_bindings {
+        let ent_iri = proposal.subject_entity_iri.trim();
+        let concept_node = normalize_concept_ref(&proposal.concept_slug);
+        let binding_node = semantic_binding_iri(ent_iri, concept_node.as_str());
+
+        if curated_entity_iris.contains(ent_iri)
+            || curated_binding_iris.contains(binding_node.as_str())
+        {
+            skipped_curated_bindings += 1;
+            continue;
+        }
+
+        let Some(fp) = all_actual_fingerprints.get(ent_iri) else {
+            continue;
+        };
+        let Ok(ent_node) = NamedNode::new(ent_iri.to_string()) else {
+            continue;
+        };
+
+        refreshed_entities.insert(ent_iri.to_string());
+        bindings_written += 1;
+
+        new_semantic_triples.push(Triple::new(
+            binding_node.clone(),
+            rdf_type.clone(),
+            cls_sem_binding.clone(),
+        ));
+        new_semantic_triples.push(Triple::new(
+            binding_node.clone(),
+            p_subject_entity.clone(),
+            ent_node.clone(),
+        ));
+        new_semantic_triples.push(Triple::new(
+            binding_node.clone(),
+            p_bound_concept.clone(),
+            concept_node.clone(),
+        ));
+        new_semantic_triples.push(Triple::new(
+            binding_node.clone(),
+            p_interface_fp.clone(),
+            Literal::new_simple_literal(fp),
+        ));
+        new_semantic_triples.push(Triple::new(
+            binding_node.clone(),
+            p_curation_state.clone(),
+            Literal::new_simple_literal("inferred"),
+        ));
+        new_semantic_triples.push(Triple::new(
+            binding_node.clone(),
+            p_drift_state.clone(),
+            Literal::new_simple_literal("verified"),
+        ));
+        new_semantic_triples.push(Triple::new(
+            binding_node.clone(),
+            prov_attributed.clone(),
+            attributed_to.clone(),
+        ));
+        new_semantic_triples.push(Triple::new(
+            binding_node.clone(),
+            prov_generated_at.clone(),
+            now_lit.clone(),
+        ));
+        if let Some(ref rationale) = proposal.rationale {
+            let trimmed = rationale.trim();
+            if !trimmed.is_empty() {
+                new_semantic_triples.push(Triple::new(
+                    binding_node,
+                    rdfs_comment.clone(),
+                    Literal::new_simple_literal(trimmed),
+                ));
+            }
+        }
+        new_semantic_triples.push(Triple::new(
+            ent_node,
+            p_impl_concept.clone(),
+            concept_node,
+        ));
+    }
+
+    // Remove previous `"inferred"` bindings (and their `gr:implementsConcept` triples) for entities
+    // that just received updated `"inferred"` bindings in this run, preserving all other entities
+    // and strictly preserving all `"curated"` bindings.
+    let mut obsolete_inferred_bindings: BTreeSet<String> = BTreeSet::new();
+    let mut obsolete_impl_pairs: BTreeSet<(String, String)> = BTreeSet::new();
+    for (b_iri, ent_iri) in &binding_subject {
+        if refreshed_entities.contains(ent_iri) && !curated_binding_iris.contains(b_iri) {
+            obsolete_inferred_bindings.insert(b_iri.clone());
+            if let Some(c_iri) = binding_concept.get(b_iri) {
+                obsolete_impl_pairs.insert((ent_iri.clone(), c_iri.clone()));
+            }
+        }
+    }
+
+    let mut out_semantic: Vec<Triple> = semantic_triples
+        .iter()
+        .filter(|t| {
+            let NamedOrBlankNode::NamedNode(s) = &t.subject else {
+                return false;
+            };
+            if obsolete_inferred_bindings.contains(s.as_str()) {
+                return false;
+            }
+            if t.predicate.as_str() == impl_concept_pred
+                && let Term::NamedNode(o) = &t.object
+                && obsolete_impl_pairs.contains(&(s.as_str().to_string(), o.as_str().to_string()))
+            {
+                return false;
+            }
+            true
+        })
+        .cloned()
+        .collect();
+    out_semantic.extend(new_semantic_triples);
+    out_semantic.sort_by(cmp_triples);
+    out_semantic.dedup();
+
+    AppliedTriplesOutcome {
+        vocab_triples: out_vocab,
+        semantic_triples: out_semantic,
+        concepts_written,
+        bindings_written,
+        skipped_curated_concepts,
+        skipped_curated_bindings,
+    }
+}
+
+pub fn normalize_concept_ref(slug_or_iri: &str) -> NamedNode {
+    let trimmed = slug_or_iri.trim();
+    if trimmed.starts_with("urn:grafr:concept:")
+        && let Ok(node) = NamedNode::new(trimmed.to_string())
+    {
+        return node;
+    }
+    domain_concept_iri(trimmed)
+}

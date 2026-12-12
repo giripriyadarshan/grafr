@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use oxigraph::model::{
     GraphName, GraphNameRef, Literal, NamedNodeRef, NamedOrBlankNode, Quad, Term, Triple,
@@ -70,6 +71,7 @@ pub struct GraphQuadCounts {
 pub struct GrafrStore {
     grafr_dir: PathBuf,
     store: Store,
+    last_canonical_digests: Mutex<BTreeMap<PathBuf, blake3::Hash>>,
 }
 
 impl GrafrStore {
@@ -81,9 +83,34 @@ impl GrafrStore {
         fs::create_dir_all(&db_dir)?;
 
         let store = Store::open(&db_dir)?;
-        let this = Self { grafr_dir, store };
+        let this = Self {
+            grafr_dir,
+            store,
+            last_canonical_digests: Mutex::new(BTreeMap::new()),
+        };
         this.reload_canonical_graphs()?;
         Ok(this)
+    }
+
+    /// Returns `true` when any Git-tracked canonical RDF file under `.grafr/` (`ontology.ttl`,
+    /// `vocabulary.ttl`, `desired.trig`, or `semantic/*.trig`) differs on disk from the daemon's
+    /// most recently loaded or atomically written-through state (e.g., after `git switch`,
+    /// `git pull`, or `git merge`).
+    pub fn canonical_files_changed_on_disk(&self) -> bool {
+        let on_disk = compute_canonical_grafr_digests(&self.grafr_dir);
+        let recorded = self
+            .last_canonical_digests
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        on_disk != *recorded
+    }
+
+    fn record_canonical_digests(&self) {
+        let on_disk = compute_canonical_grafr_digests(&self.grafr_dir);
+        *self
+            .last_canonical_digests
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = on_disk;
     }
 
     /// Underlying Oxigraph store reference (for downstream indexers & validators).
@@ -155,6 +182,7 @@ impl GrafrStore {
         semantic_quads.sort_by(cmp_quads);
         semantic_quads.dedup();
         self.replace_named_graph(GraphKind::Semantic, &semantic_quads)?;
+        self.record_canonical_digests();
 
         self.quad_counts()
     }
@@ -441,6 +469,7 @@ impl GrafrStore {
             .collect();
         let serialized = serialize_canonical_turtle(&triples, &canonical_prefixes())?;
         atomic_write_str(&self.grafr_dir.join("vocabulary.ttl"), &serialized)?;
+        self.record_canonical_digests();
         Ok(())
     }
 
@@ -448,6 +477,7 @@ impl GrafrStore {
         let normalized = normalize_quads_into_graph(quads, GraphKind::Desired);
         let serialized = serialize_canonical_trig(&normalized, &canonical_prefixes())?;
         atomic_write_str(&self.grafr_dir.join("desired.trig"), &serialized)?;
+        self.record_canonical_digests();
         Ok(())
     }
 
@@ -511,8 +541,33 @@ impl GrafrStore {
             }
         }
 
+        self.record_canonical_digests();
         Ok(())
     }
+}
+
+fn compute_canonical_grafr_digests(grafr_dir: &Path) -> BTreeMap<PathBuf, blake3::Hash> {
+    let mut map = BTreeMap::new();
+    for rel in ["ontology.ttl", "vocabulary.ttl", "desired.trig"] {
+        let p = grafr_dir.join(rel);
+        if let Ok(bytes) = fs::read(&p) {
+            map.insert(PathBuf::from(rel), blake3::hash(&bytes));
+        }
+    }
+    let semantic_dir = grafr_dir.join("semantic");
+    if let Ok(entries) = fs::read_dir(&semantic_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("trig")
+                && let Some(fname) = path.file_name().and_then(|s| s.to_str())
+                && !fname.starts_with(".tmp")
+                && let Ok(bytes) = fs::read(&path)
+            {
+                map.insert(Path::new("semantic").join(fname), blake3::hash(&bytes));
+            }
+        }
+    }
+    map
 }
 
 fn normalize_quads_into_graph(quads: &[Quad], kind: GraphKind) -> Vec<Quad> {

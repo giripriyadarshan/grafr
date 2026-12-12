@@ -1,18 +1,21 @@
 //! Auto-spawned per-worktree background daemon owning `.grafr/db/`, `.grafr/daemon.sock`,
 //! `0600` `.grafr/daemon.json`, loopback `127.0.0.1:<port>` listener, and inactivity shutdown.
 
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use notify::RecursiveMode;
+use notify_debouncer_mini::{DebouncedEvent, DebouncedEventBatch, Debouncer, new_debouncer};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
 use crate::config::{ConfigError, GrafrConfig};
 use crate::daemon::protocol::{
@@ -95,9 +98,8 @@ impl ActivityTracker {
         *self.last_activity.lock().expect("lock last_activity") = Instant::now();
     }
 
-    fn set_idle_timeout(&self, updated: Duration) {
+    fn update_idle_timeout_without_touch(&self, updated: Duration) {
         *self.idle_timeout.lock().expect("lock idle_timeout") = updated;
-        *self.last_activity.lock().expect("lock last_activity") = Instant::now();
         self.wakeup.notify_waiters();
     }
 
@@ -233,6 +235,8 @@ pub async fn run_worktree_daemon_with_indexer(
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let activity = Arc::new(ActivityTracker::new(idle_timeout));
+    let (_fs_watcher, mut watch_rx) =
+        start_worktree_watcher(&canonical_root, &config.project.exclude);
     let state = Arc::new(SharedDaemonState {
         worktree_root: canonical_root,
         socket_path: socket_path.clone(),
@@ -247,7 +251,10 @@ pub async fn run_worktree_daemon_with_indexer(
         shutdown_tx,
     });
 
-    // 7. Accept IPC clients, loopback HTTP probes, shutdown notifications, and idle expiration.
+    // 7. Accept IPC clients, loopback HTTP probes, debounced filesystem/Git events,
+    // shutdown notifications, and idle expiration.
+    // Note: filesystem watcher notifications intentionally do NOT enter or touch `activity`,
+    // so an active watcher alone never blocks automatic idle daemon shutdown.
     let mut active_tasks = tokio::task::JoinSet::new();
     while let Some(rem) = activity.idle_remaining() {
         let sleep_dur = rem.max(Duration::from_millis(5));
@@ -283,6 +290,15 @@ pub async fn run_worktree_daemon_with_indexer(
                 }
             }
 
+            Some(mut changed_paths) = recv_watched_paths(&mut watch_rx) => {
+                if let Some(rx) = watch_rx.as_mut() {
+                    while let Ok(more) = rx.try_recv() {
+                        changed_paths.extend(more);
+                    }
+                }
+                handle_watched_filesystem_batch(&state, &changed_paths);
+            }
+
             () = activity.wakeup.notified() => {
                 if activity.idle_remaining().is_none() {
                     break;
@@ -298,6 +314,8 @@ pub async fn run_worktree_daemon_with_indexer(
 
         while active_tasks.try_join_next().is_some() {}
     }
+
+    drop(_fs_watcher);
 
     // Drain in-flight responses, close RocksDB completely, then unlink socket/metadata and release lock.
     drop(unix_listener);
@@ -368,6 +386,19 @@ async fn handle_ipc_connection(
 }
 
 fn ensure_initial_index(state: &SharedDaemonState, store: &GrafrStore) -> Result<(), String> {
+    if store.canonical_files_changed_on_disk() {
+        store
+            .reload_canonical_graphs()
+            .map_err(|err| err.to_string())?;
+        reset_local_branch_digest_cache(&state.worktree_root, store);
+        state.needs_initial_index.store(false, Ordering::SeqCst);
+        if let Err(err) = state.indexer.index_worktree(&state.worktree_root, store) {
+            state.needs_initial_index.store(true, Ordering::SeqCst);
+            return Err(err);
+        }
+        return Ok(());
+    }
+
     if state.needs_initial_index.swap(false, Ordering::SeqCst)
         && let Err(err) = state.indexer.index_worktree(&state.worktree_root, store)
     {
@@ -383,9 +414,150 @@ fn reload_daemon_config(state: &SharedDaemonState) -> Result<(), ConfigError> {
         let cfg = GrafrConfig::load(&config_path)?;
         state
             .activity
-            .set_idle_timeout(cfg.daemon.effective_idle_timeout());
+            .update_idle_timeout_without_touch(cfg.daemon.effective_idle_timeout());
     }
     Ok(())
+}
+
+fn reset_local_branch_digest_cache(worktree_root: &Path, store: &GrafrStore) {
+    let _ = fs::remove_file(worktree_root.join(".grafr/db/entity_digests.json"));
+    let _ = store.bulk_replace_actual_graph(&[]);
+}
+
+async fn recv_watched_paths(
+    watch_rx: &mut Option<mpsc::UnboundedReceiver<Vec<PathBuf>>>,
+) -> Option<Vec<PathBuf>> {
+    match watch_rx.as_mut() {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+fn start_worktree_watcher(
+    worktree_root: &Path,
+    exclude_dirs: &[String],
+) -> (
+    Option<Debouncer<notify::RecommendedWatcher>>,
+    Option<mpsc::UnboundedReceiver<Vec<PathBuf>>>,
+) {
+    let root = worktree_root.to_path_buf();
+    let excludes: BTreeSet<String> = exclude_dirs.iter().cloned().collect();
+    let (tx, rx) = mpsc::unbounded_channel::<Vec<PathBuf>>();
+
+    let mut debouncer = match new_debouncer(
+        Duration::from_millis(75),
+        move |res: notify_debouncer_mini::DebounceEventResult| {
+            let Ok(batch) = res else {
+                return;
+            };
+            let relevant: Vec<PathBuf> = match batch {
+                DebouncedEventBatch::Events(events) => events
+                    .into_iter()
+                    .filter_map(|ev: DebouncedEvent| {
+                        is_relevant_watched_path(&root, &ev.path, &excludes).then_some(ev.path)
+                    })
+                    .collect(),
+                DebouncedEventBatch::Rescan => vec![root.join("__grafr_rescan__")],
+                _ => Vec::new(),
+            };
+            if !relevant.is_empty() {
+                let _ = tx.send(relevant);
+            }
+        },
+    ) {
+        Ok(d) => d,
+        Err(_) => return (None, None),
+    };
+
+    if debouncer
+        .watcher()
+        .watch(worktree_root, RecursiveMode::Recursive)
+        .is_err()
+    {
+        return (None, None);
+    }
+
+    (Some(debouncer), Some(rx))
+}
+
+fn is_relevant_watched_path(
+    worktree_root: &Path,
+    path: &Path,
+    excludes: &BTreeSet<String>,
+) -> bool {
+    let Ok(rel) = path.strip_prefix(worktree_root) else {
+        return false;
+    };
+    let mut comps = rel.components();
+    let Some(Component::Normal(first_os)) = comps.next() else {
+        return false;
+    };
+    let first = first_os.to_string_lossy();
+
+    if first == ".git" || excludes.contains(first.as_ref()) {
+        return false;
+    }
+
+    if let Some(fname) = path.file_name().and_then(|n| n.to_str())
+        && fname.starts_with(".tmp")
+    {
+        return false;
+    }
+
+    if first == ".grafr" {
+        let Some(Component::Normal(second_os)) = comps.next() else {
+            return false;
+        };
+        let second = second_os.to_string_lossy();
+        return matches!(
+            second.as_ref(),
+            "ontology.ttl"
+                | "vocabulary.ttl"
+                | "desired.trig"
+                | "config.toml"
+                | "semantic"
+                | "shapes"
+                | "queries"
+        );
+    }
+
+    true
+}
+
+fn handle_watched_filesystem_batch(state: &SharedDaemonState, changed_paths: &[PathBuf]) {
+    let mut touches_config = false;
+    let mut touches_source_or_queries = false;
+
+    for path in changed_paths {
+        let Ok(rel) = path.strip_prefix(&state.worktree_root) else {
+            continue;
+        };
+        if rel == Path::new(".grafr/config.toml") {
+            touches_config = true;
+        } else if !rel.starts_with(".grafr") || rel.starts_with(".grafr/queries") {
+            touches_source_or_queries = true;
+        }
+    }
+
+    if touches_config {
+        let _ = reload_daemon_config(state);
+    }
+
+    let store = state.store.lock().expect("lock GrafrStore");
+    let canonical_changed = store.canonical_files_changed_on_disk();
+    if !canonical_changed && !touches_source_or_queries {
+        return;
+    }
+
+    if canonical_changed {
+        if store.reload_canonical_graphs().is_err() {
+            return;
+        }
+        reset_local_branch_digest_cache(&state.worktree_root, &store);
+    }
+
+    state.needs_initial_index.store(false, Ordering::SeqCst);
+    let _ = state.indexer.index_worktree(&state.worktree_root, &store);
 }
 
 fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcResponse, bool) {

@@ -14,6 +14,7 @@ license = "MIT OR Apache-2.0"
 # Internal workspace crates
 grafr-core = { path = "crates/grafr-core" }
 grafr-extract = { path = "crates/grafr-extract" }
+grafr-semantic = { path = "crates/grafr-semantic" }
 grafr-test-support = { path = "crates/grafr-test-support" }
 grafr-verify = { path = "crates/grafr-verify" }
 
@@ -39,7 +40,11 @@ anyhow = "1.0.105"
 blake3 = "1.8.9"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 ignore = "0.4.35"
+keyring = "4.2.0"
+notify = "9.0.0"
+notify-debouncer-mini = "0.8.0"
 rayon = "1.12.0"
+reqwest = { version = "0.13.5", features = ["json"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"

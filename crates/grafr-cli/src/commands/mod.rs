@@ -1,4 +1,6 @@
+pub mod curate;
 pub mod daemon;
+pub mod enrich;
 pub mod index;
 pub mod init;
 pub mod merge_driver;
@@ -49,6 +51,12 @@ pub enum Commands {
 
     /// List SHACL Architectural Invariants or install built-in zero-blank-identifier shape templates
     Shapes(shapes::ShapesArgs),
+
+    /// Estimate cost or run governed BYOK / local Ollama Domain Concept & Semantic Binding enrichment
+    Enrich(enrich::EnrichArgs),
+
+    /// Promote Inferred proposals to Curated, reject noisy records, or merge duplicate Domain Concepts
+    Curate(curate::CurateArgs),
 }
 
 pub fn dispatch(cli: Cli) -> anyhow::Result<()> {
@@ -62,5 +70,7 @@ pub fn dispatch(cli: Cli) -> anyhow::Result<()> {
         Commands::Verify(args) => verify::run(args),
         Commands::Trust(args) => trust::run(args),
         Commands::Shapes(args) => shapes::run(args),
+        Commands::Enrich(args) => enrich::run(args),
+        Commands::Curate(args) => curate::run(args),
     }
 }
