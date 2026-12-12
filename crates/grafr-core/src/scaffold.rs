@@ -174,7 +174,17 @@ pub fn base_ontology_triples() -> Vec<Triple> {
     push_node(has_parse_error.clone(), &rdfs_domain, module.clone());
     push_node(has_parse_error, &rdfs_range, xsd_boolean);
 
-    for prop_name in ["repoPath", "qualifiedName", "language"] {
+    for prop_name in [
+        "repoPath",
+        "qualifiedName",
+        "language",
+        "signature",
+        "bodyDigest",
+        "visibility",
+        "contractKey",
+        "ecosystem",
+        "packageName",
+    ] {
         let prop = gr_node(prop_name);
         push_node(prop.clone(), &rdf_type, owl_data_prop.clone());
         push_node(prop, &rdfs_range, xsd_string.clone());

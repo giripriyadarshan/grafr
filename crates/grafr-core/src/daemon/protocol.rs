@@ -27,6 +27,7 @@ pub struct IpcEnvelope {
 pub enum IpcRequest {
     Status,
     ReloadCanonical,
+    IndexWorktree,
     QuerySparql {
         query: String,
         format: SparqlOutputFormat,
@@ -35,6 +36,18 @@ pub enum IpcRequest {
         update: String,
     },
     Shutdown,
+}
+
+/// Summary of two-pass structural extraction and Tier-2 materialization into `urn:grafr:graph:actual`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct IndexSummary {
+    pub files_indexed: usize,
+    pub entities_extracted: usize,
+    pub external_symbols: usize,
+    pub relations_resolved: usize,
+    pub relations_heuristic: usize,
+    pub parse_error_modules: usize,
+    pub graphs: GraphQuadCounts,
 }
 
 /// Live status payload returned by `IpcRequest::Status` and `grafr daemon status`.
@@ -61,6 +74,7 @@ pub enum IpcResponse {
 pub enum IpcPayload {
     DaemonStatus(DaemonStatusReport),
     GraphsReloaded { graphs: GraphQuadCounts },
+    WorktreeIndexed(IndexSummary),
     QueryOutput { output: String },
     UpdateApplied { graphs: GraphQuadCounts },
     ShuttingDown,

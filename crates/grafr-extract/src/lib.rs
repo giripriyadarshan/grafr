@@ -1,0 +1,153 @@
+//! Two-pass polyglot tree-sitter extraction, cross-file symbol resolution,
+//! ExternalSymbol minting, and Tier-2 ArchitecturalRole / ContractLink materialization.
+
+pub mod contracts;
+pub mod languages;
+pub mod manifests;
+pub mod model;
+pub mod rdf_emit;
+pub mod resolve;
+pub mod tier2;
+pub mod walk;
+
+use std::fs;
+use std::path::Path;
+
+use grafr_core::config::{ConfigError, GrafrConfig};
+use grafr_core::daemon::protocol::IndexSummary;
+use grafr_core::daemon::server::WorktreeIndexer;
+use grafr_core::store::{GrafrStore, StoreError};
+use rayon::prelude::*;
+use thiserror::Error;
+
+use crate::languages::python::extract_python;
+use crate::languages::rust::extract_rust;
+use crate::languages::sql::extract_sql;
+use crate::languages::typescript::extract_ts_or_js;
+use crate::manifests::extract_manifest;
+use crate::model::{ExtractedFile, FileKind};
+use crate::rdf_emit::emit_actual_quads;
+use crate::resolve::resolve_cross_file_graph;
+use crate::tier2::{
+    compute_tier2_contract_link_quads, compute_tier2_role_quads, run_tier2_sparql_materialization,
+};
+use crate::walk::{DiscoveredFile, discover_worktree_files};
+
+#[derive(Debug, Error)]
+pub enum ExtractError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+
+    #[error(transparent)]
+    Store(#[from] StoreError),
+
+    #[error("I/O error during structural extraction: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Computes a deterministic BLAKE3 **Interface Fingerprint** (`blake3:<32-hex>`) from an entity's
+/// normalized public signature and its sorted outbound **Resolved** structural relations.
+///
+/// Internal implementation body edits and **Heuristic** relations never affect this digest.
+pub fn compute_interface_fingerprint(
+    signature: &str,
+    outbound_resolved_relations: &[String],
+) -> String {
+    let mut sorted = outbound_resolved_relations.to_vec();
+    sorted.sort();
+    sorted.dedup();
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"grafr:interface-fingerprint:v1\0");
+    hasher.update(signature.as_bytes());
+    for rel in &sorted {
+        hasher.update(b"\0");
+        hasher.update(rel.as_bytes());
+    }
+    let hex = hasher.finalize().to_hex();
+    format!("blake3:{}", &hex[..32])
+}
+
+/// Production two-pass polyglot structural extractor and Tier-2 materializer.
+#[derive(Debug, Clone, Default)]
+pub struct PolyglotIndexer;
+
+impl PolyglotIndexer {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn index_into_store(
+        &self,
+        worktree_root: &Path,
+        store: &GrafrStore,
+    ) -> Result<IndexSummary, ExtractError> {
+        let config_path = worktree_root.join(".grafr/config.toml");
+        let config = if config_path.is_file() {
+            GrafrConfig::load(&config_path)?
+        } else {
+            GrafrConfig::default()
+        };
+
+        // Pass 1: Parallel (`rayon`) polyglot syntax, manifest, and SQL extraction.
+        let discovered = discover_worktree_files(worktree_root, &config);
+        let mut extracted_files: Vec<ExtractedFile> = discovered
+            .par_iter()
+            .filter_map(extract_discovered_file)
+            .collect();
+        extracted_files.sort_by(|a, b| a.repo_rel_path.cmp(&b.repo_rel_path));
+
+        let files_indexed = extracted_files.len();
+
+        // Pass 2: Cross-file import & symbol resolution (`resolved` vs `heuristic`) + ExternalSymbol minting.
+        let pass2 = resolve_cross_file_graph(&extracted_files);
+        let (mut quads, entities_extracted, parse_error_modules) =
+            emit_actual_quads(&extracted_files, &pass2);
+
+        // Tier 2: Deterministic ArchitecturalRole & cross-boundary ContractLink materialization
+        // plus custom `.grafr/queries/*.rq` SPARQL overrides.
+        quads.extend(compute_tier2_role_quads(&extracted_files, &pass2));
+        quads.extend(compute_tier2_contract_link_quads(&extracted_files));
+        store.bulk_replace_actual_graph(&quads)?;
+        run_tier2_sparql_materialization(worktree_root, store)?;
+        let graphs = store.quad_counts()?;
+
+        Ok(IndexSummary {
+            files_indexed,
+            entities_extracted,
+            external_symbols: pass2.external_symbols.len(),
+            relations_resolved: pass2.resolved_count,
+            relations_heuristic: pass2.heuristic_count,
+            parse_error_modules,
+            graphs,
+        })
+    }
+}
+
+impl WorktreeIndexer for PolyglotIndexer {
+    fn index_worktree(
+        &self,
+        worktree_root: &Path,
+        store: &GrafrStore,
+    ) -> Result<IndexSummary, String> {
+        self.index_into_store(worktree_root, store)
+            .map_err(|err| err.to_string())
+    }
+}
+
+fn extract_discovered_file(file: &DiscoveredFile) -> Option<ExtractedFile> {
+    let bytes = fs::read(&file.abs_path).ok()?;
+    let source = String::from_utf8(bytes).ok()?;
+    let extracted = match file.kind {
+        FileKind::Rust => extract_rust(&file.repo_rel_path, &source),
+        FileKind::TypeScript | FileKind::Tsx | FileKind::JavaScript => {
+            extract_ts_or_js(&file.repo_rel_path, file.kind, &source)
+        }
+        FileKind::Python => extract_python(&file.repo_rel_path, &source),
+        FileKind::Sql => extract_sql(&file.repo_rel_path, &source),
+        FileKind::CargoToml | FileKind::PackageJson | FileKind::PyprojectToml => {
+            extract_manifest(&file.repo_rel_path, file.kind, &source)
+        }
+    };
+    Some(extracted)
+}

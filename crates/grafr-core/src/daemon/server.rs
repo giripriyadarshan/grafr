@@ -16,9 +16,35 @@ use tokio::sync::{Notify, watch};
 
 use crate::config::{ConfigError, GrafrConfig};
 use crate::daemon::protocol::{
-    DaemonMetadata, DaemonStatusReport, IpcEnvelope, IpcPayload, IpcRequest, IpcResponse,
+    DaemonMetadata, DaemonStatusReport, IndexSummary, IpcEnvelope, IpcPayload, IpcRequest,
+    IpcResponse,
 };
 use crate::store::{GrafrStore, StoreError};
+
+/// Pluggable worktree structural indexer invoked by the per-worktree daemon on startup and re-index.
+pub trait WorktreeIndexer: Send + Sync {
+    fn index_worktree(
+        &self,
+        worktree_root: &Path,
+        store: &GrafrStore,
+    ) -> Result<IndexSummary, String>;
+}
+
+struct NoopWorktreeIndexer;
+
+impl WorktreeIndexer for NoopWorktreeIndexer {
+    fn index_worktree(
+        &self,
+        _worktree_root: &Path,
+        store: &GrafrStore,
+    ) -> Result<IndexSummary, String> {
+        let graphs = store.quad_counts().map_err(|err| err.to_string())?;
+        Ok(IndexSummary {
+            graphs,
+            ..IndexSummary::default()
+        })
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum DaemonServerError {
@@ -123,15 +149,25 @@ struct SharedDaemonState {
     token: String,
     started_at: Instant,
     store: Mutex<GrafrStore>,
+    indexer: Arc<dyn WorktreeIndexer>,
+    needs_initial_index: AtomicBool,
     activity: Arc<ActivityTracker>,
     shutdown_tx: watch::Sender<bool>,
+}
+
+/// Runs the per-worktree daemon with a no-op structural indexer.
+pub async fn run_worktree_daemon(worktree_root: &Path) -> Result<(), DaemonServerError> {
+    run_worktree_daemon_with_indexer(worktree_root, Arc::new(NoopWorktreeIndexer)).await
 }
 
 /// Runs the per-worktree daemon until explicit `Shutdown` or inactivity timeout elapses.
 ///
 /// If another daemon process already holds `.grafr/daemon.lock` for `worktree_root`,
 /// exits cleanly (`Ok(())`) without touching RocksDB or socket files.
-pub async fn run_worktree_daemon(worktree_root: &Path) -> Result<(), DaemonServerError> {
+pub async fn run_worktree_daemon_with_indexer(
+    worktree_root: &Path,
+    indexer: Arc<dyn WorktreeIndexer>,
+) -> Result<(), DaemonServerError> {
     let canonical_root =
         fs::canonicalize(worktree_root).unwrap_or_else(|_| worktree_root.to_path_buf());
     let grafr_dir = canonical_root.join(".grafr");
@@ -205,6 +241,8 @@ pub async fn run_worktree_daemon(worktree_root: &Path) -> Result<(), DaemonServe
         token,
         started_at: Instant::now(),
         store: Mutex::new(store),
+        indexer,
+        needs_initial_index: AtomicBool::new(true),
         activity: Arc::clone(&activity),
         shutdown_tx,
     });
@@ -329,10 +367,40 @@ async fn handle_ipc_connection(
     Ok(())
 }
 
+fn ensure_initial_index(state: &SharedDaemonState, store: &GrafrStore) -> Result<(), String> {
+    if state.needs_initial_index.swap(false, Ordering::SeqCst)
+        && let Err(err) = state.indexer.index_worktree(&state.worktree_root, store)
+    {
+        state.needs_initial_index.store(true, Ordering::SeqCst);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn reload_daemon_config(state: &SharedDaemonState) -> Result<(), ConfigError> {
+    let config_path = state.worktree_root.join(".grafr/config.toml");
+    if config_path.is_file() {
+        let cfg = GrafrConfig::load(&config_path)?;
+        state
+            .activity
+            .set_idle_timeout(cfg.daemon.effective_idle_timeout());
+    }
+    Ok(())
+}
+
 fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcResponse, bool) {
     match request {
         IpcRequest::Status => {
             let store = state.store.lock().expect("lock GrafrStore");
+            if let Err(err) = ensure_initial_index(state, &store) {
+                return (
+                    IpcResponse::Error {
+                        code: "index_failed".to_string(),
+                        message: err,
+                    },
+                    false,
+                );
+            }
             match store.quad_counts() {
                 Ok(counts) => (
                     IpcResponse::Ok {
@@ -358,22 +426,14 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
             }
         }
         IpcRequest::ReloadCanonical => {
-            let config_path = state.worktree_root.join(".grafr/config.toml");
-            if config_path.is_file() {
-                match GrafrConfig::load(&config_path) {
-                    Ok(cfg) => state
-                        .activity
-                        .set_idle_timeout(cfg.daemon.effective_idle_timeout()),
-                    Err(err) => {
-                        return (
-                            IpcResponse::Error {
-                                code: "config_error".to_string(),
-                                message: err.to_string(),
-                            },
-                            false,
-                        );
-                    }
-                }
+            if let Err(err) = reload_daemon_config(state) {
+                return (
+                    IpcResponse::Error {
+                        code: "config_error".to_string(),
+                        message: err.to_string(),
+                    },
+                    false,
+                );
             }
             let store = state.store.lock().expect("lock GrafrStore");
             match store.reload_canonical_graphs() {
@@ -392,8 +452,54 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
                 ),
             }
         }
+        IpcRequest::IndexWorktree => {
+            if let Err(err) = reload_daemon_config(state) {
+                return (
+                    IpcResponse::Error {
+                        code: "config_error".to_string(),
+                        message: err.to_string(),
+                    },
+                    false,
+                );
+            }
+            let store = state.store.lock().expect("lock GrafrStore");
+            if let Err(err) = store.reload_canonical_graphs() {
+                return (
+                    IpcResponse::Error {
+                        code: "reload_failed".to_string(),
+                        message: err.to_string(),
+                    },
+                    false,
+                );
+            }
+            state.needs_initial_index.store(false, Ordering::SeqCst);
+            match state.indexer.index_worktree(&state.worktree_root, &store) {
+                Ok(summary) => (
+                    IpcResponse::Ok {
+                        payload: IpcPayload::WorktreeIndexed(summary),
+                    },
+                    false,
+                ),
+                Err(err) => (
+                    IpcResponse::Error {
+                        code: "index_failed".to_string(),
+                        message: err,
+                    },
+                    false,
+                ),
+            }
+        }
         IpcRequest::QuerySparql { query, format } => {
             let store = state.store.lock().expect("lock GrafrStore");
+            if let Err(err) = ensure_initial_index(state, &store) {
+                return (
+                    IpcResponse::Error {
+                        code: "index_failed".to_string(),
+                        message: err,
+                    },
+                    false,
+                );
+            }
             match store.execute_query(&query, format) {
                 Ok(output) => (
                     IpcResponse::Ok {
@@ -412,6 +518,15 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
         }
         IpcRequest::UpdateSparql { update } => {
             let store = state.store.lock().expect("lock GrafrStore");
+            if let Err(err) = ensure_initial_index(state, &store) {
+                return (
+                    IpcResponse::Error {
+                        code: "index_failed".to_string(),
+                        message: err,
+                    },
+                    false,
+                );
+            }
             match store.execute_confirmed_update(&update) {
                 Ok(graphs) => (
                     IpcResponse::Ok {
@@ -443,12 +558,26 @@ async fn handle_http_probe(
     mut stream: TcpStream,
     state: Arc<SharedDaemonState>,
 ) -> Result<(), std::io::Error> {
-    let mut buf = [0u8; 4096];
-    let n = match tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await {
-        Ok(Ok(n)) if n > 0 => n,
-        _ => return Ok(()),
-    };
-    let req_text = String::from_utf8_lossy(&buf[..n]);
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    let read_res = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= 16_384 {
+                break;
+            }
+        }
+        Ok::<(), std::io::Error>(())
+    })
+    .await;
+    if !matches!(read_res, Ok(Ok(()))) || buf.is_empty() {
+        return Ok(());
+    }
+    let req_text = String::from_utf8_lossy(&buf);
     let expected_auth = format!("Bearer {}", state.token);
     let authorized = req_text.lines().any(|line| {
         if let Some((name, val)) = line.split_once(':') {
@@ -482,6 +611,7 @@ async fn handle_http_probe(
     );
     stream.write_all(resp.as_bytes()).await?;
     stream.flush().await?;
+    let _ = stream.shutdown().await;
     Ok(())
 }
 
