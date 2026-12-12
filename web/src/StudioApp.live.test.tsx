@@ -7,7 +7,7 @@ import path from 'node:path';
 import type { Duplex } from 'node:stream';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { StudioApp } from './StudioApp';
 
 function resolveGrafrBinary(): string {
@@ -190,6 +190,10 @@ describe('Grafr Visual Graph Studio (Live Daemon Secondary Seam)', () => {
   let tempRepoDir: string | null = null;
   let grafrBinPath: string | null = null;
 
+  beforeAll(() => {
+    grafrBinPath = resolveGrafrBinary();
+  }, 600_000);
+
   afterEach(() => {
     globalThis.fetch = originalFetch;
     globalThis.WebSocket = originalWebSocket;
@@ -214,7 +218,8 @@ describe('Grafr Visual Graph Studio (Live Daemon Secondary Seam)', () => {
   it(
     'exercises real token cookie bootstrap, live WS events, 3-level drill-down, Change Plan write-through, SHACL template install, and SPARQL canvas highlight against a live worktree daemon',
     async () => {
-      grafrBinPath = resolveGrafrBinary();
+      const binPath = grafrBinPath ?? resolveGrafrBinary();
+      grafrBinPath = binPath;
       tempRepoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'grafr-live-studio-'));
 
       fs.mkdirSync(path.join(tempRepoDir, 'src'), { recursive: true });
@@ -262,7 +267,7 @@ describe('Grafr Visual Graph Studio (Live Daemon Secondary Seam)', () => {
         stdio: 'pipe',
       });
 
-      execFileSync(grafrBinPath, ['init'], {
+      execFileSync(binPath, ['init'], {
         cwd: tempRepoDir,
         env: {
           ...process.env,
