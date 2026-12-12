@@ -81,6 +81,7 @@ pub fn find_worktree_root(start_dir: &Path) -> Result<PathBuf, ScaffoldError> {
 /// - `.grafr/desired.trig` (if absent: empty Change Plan)
 /// - `.grafr/shapes/architecture.shacl.ttl` (if absent: starter zero-blank-node SHACL invariants)
 /// - `.grafr/semantic/` directory
+/// - `.grafr/queries/` directory
 pub fn scaffold_worktree(worktree_root: &Path) -> Result<ScaffoldReport, ScaffoldError> {
     if !worktree_root.join(".git").exists() {
         return Err(ScaffoldError::NotAGitRepository(
@@ -91,8 +92,10 @@ pub fn scaffold_worktree(worktree_root: &Path) -> Result<ScaffoldReport, Scaffol
     let grafr_dir = worktree_root.join(".grafr");
     let shapes_dir = grafr_dir.join("shapes");
     let semantic_dir = grafr_dir.join("semantic");
+    let queries_dir = grafr_dir.join("queries");
     fs::create_dir_all(&shapes_dir)?;
     fs::create_dir_all(&semantic_dir)?;
+    fs::create_dir_all(&queries_dir)?;
 
     atomic_write_str(&grafr_dir.join(".gitignore"), GRAFR_GITIGNORE_CONTENTS)?;
 
@@ -189,6 +192,26 @@ pub fn ensure_gitattributes(worktree_root: &Path) -> Result<(), ScaffoldError> {
     Ok(())
 }
 
+/// Ensures `[merge "grafr-rdf"]` is configured in the worktree's local `.git/config`,
+/// wiring it automatically when unset (e.g., on a fresh clone) without overwriting an
+/// existing configuration.
+pub fn ensure_git_merge_driver_configured(worktree_root: &Path) -> Result<(), ScaffoldError> {
+    if !worktree_root.join(".git").exists() {
+        return Err(ScaffoldError::NotAGitRepository(
+            worktree_root.display().to_string(),
+        ));
+    }
+    let driver_key = format!("merge.{GRAFR_MERGE_DRIVER_ID}.driver");
+    let output = Command::new("git")
+        .current_dir(worktree_root)
+        .args(["config", "--local", "--get", &driver_key])
+        .output()?;
+    if output.status.success() && !String::from_utf8_lossy(&output.stdout).trim().is_empty() {
+        return Ok(());
+    }
+    configure_git_merge_driver(worktree_root, None)
+}
+
 /// Registers `[merge "grafr-rdf"]` in the repository's local `.git/config` so `git merge`
 /// invokes `grafr merge-driver %O %A %B %P` seamlessly in both installed and test environments.
 pub fn configure_git_merge_driver(
@@ -231,6 +254,9 @@ fn resolve_default_driver_program() -> String {
             .and_then(|s| s.to_str())
             .is_some_and(|stem| stem.eq_ignore_ascii_case("grafr"));
         if is_grafr_bin && exe.is_file() {
+            if !is_cargo_target_binary(&exe) && matches_grafr_on_path(&exe) {
+                return "grafr".to_string();
+            }
             return format_sh_program(&exe);
         }
 
@@ -257,6 +283,67 @@ fn resolve_default_driver_program() -> String {
     }
 
     "grafr".to_string()
+}
+
+fn is_cargo_target_binary(exe: &Path) -> bool {
+    let parent_name = exe
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str());
+    if parent_name == Some("deps") {
+        return true;
+    }
+    if exe
+        .ancestors()
+        .any(|dir| dir.join("CACHEDIR.TAG").is_file() || dir.join(".rustc_info.json").is_file())
+    {
+        return true;
+    }
+    let grandparent_name = exe
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str());
+    grandparent_name == Some("target")
+        && matches!(parent_name, Some("debug" | "release" | "dist"))
+}
+
+fn matches_grafr_on_path(exe: &Path) -> bool {
+    let Some(on_path) = find_grafr_on_path() else {
+        return false;
+    };
+    if exe == on_path {
+        return true;
+    }
+    match (fs::canonicalize(exe), fs::canonicalize(&on_path)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn find_grafr_on_path() -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    let bin_name = format!("grafr{}", std::env::consts::EXE_SUFFIX);
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(&bin_name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
 }
 
 fn format_sh_program(path: &Path) -> String {

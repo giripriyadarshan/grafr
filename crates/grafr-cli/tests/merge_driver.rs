@@ -916,3 +916,189 @@ fn clean_git_merges_are_byte_identical_in_both_merge_directions_across_linked_wo
         );
     }
 }
+
+#[test]
+fn fresh_clone_auto_wires_merge_driver_on_verify_and_serve_without_overwriting_custom_config() {
+    use grafr_core::scaffold::ensure_git_merge_driver_configured;
+    use std::process::Command;
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let origin = ws.repo();
+
+    origin.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"clone-driver\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    origin.write_file("src/lib.rs", "pub fn ok() -> bool { true }\n");
+    origin.run_grafr(&["init"]).assert_success();
+    origin.git_commit_all("chore: commit grafr scaffold");
+
+    // Simulate a teammate cloning the repository fresh (`.git/config` has no `merge.grafr-rdf.driver`).
+    let clone_dir = ws.non_git_dir().join("teammate-clone");
+    let clone_out = Command::new("git")
+        .args([
+            "clone",
+            origin.path().to_str().unwrap(),
+            clone_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("git clone origin");
+    assert!(
+        clone_out.status.success(),
+        "git clone failed: {}",
+        String::from_utf8_lossy(&clone_out.stderr)
+    );
+
+    let initial_cfg = Command::new("git")
+        .current_dir(&clone_dir)
+        .args(["config", "--local", "--get", "merge.grafr-rdf.driver"])
+        .output()
+        .expect("check unset merge driver");
+    assert!(
+        !initial_cfg.status.success(),
+        "fresh clone must start without local merge.grafr-rdf.driver"
+    );
+
+    // 1. Running `grafr verify --ci` on the fresh clone auto-wires `merge.grafr-rdf.driver` via daemon startup.
+    let verify_out = Command::new(ws.grafr_bin())
+        .current_dir(&clone_dir)
+        .args(["verify", "--ci"])
+        .output()
+        .expect("run grafr verify --ci in fresh clone");
+    assert!(
+        verify_out.status.success(),
+        "grafr verify --ci failed in fresh clone:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&verify_out.stdout),
+        String::from_utf8_lossy(&verify_out.stderr)
+    );
+    let wired_via_verify = Command::new("git")
+        .current_dir(&clone_dir)
+        .args(["config", "--local", "--get", "merge.grafr-rdf.driver"])
+        .output()
+        .expect("read wired merge.grafr-rdf.driver after verify");
+    assert!(wired_via_verify.status.success());
+    assert!(
+        String::from_utf8_lossy(&wired_via_verify.stdout).contains("merge-driver %O %A %B %P"),
+        "expected verify to auto-wire merge.grafr-rdf.driver, got: {}",
+        String::from_utf8_lossy(&wired_via_verify.stdout)
+    );
+
+    // 2. Unset and verify `grafr serve --no-open --json` also auto-wires `merge.grafr-rdf.driver`.
+    let _ = Command::new("git")
+        .current_dir(&clone_dir)
+        .args(["config", "--local", "--unset", "merge.grafr-rdf.driver"])
+        .output();
+    let serve_out = Command::new(ws.grafr_bin())
+        .current_dir(&clone_dir)
+        .args(["serve", "--no-open", "--json"])
+        .output()
+        .expect("run grafr serve in fresh clone");
+    assert!(
+        serve_out.status.success(),
+        "grafr serve failed in fresh clone: {}",
+        String::from_utf8_lossy(&serve_out.stderr)
+    );
+    let _ = Command::new(ws.grafr_bin())
+        .current_dir(&clone_dir)
+        .args(["daemon", "stop"])
+        .output();
+    let wired_via_serve = Command::new("git")
+        .current_dir(&clone_dir)
+        .args(["config", "--local", "--get", "merge.grafr-rdf.driver"])
+        .output()
+        .expect("read wired merge.grafr-rdf.driver after serve");
+    assert!(wired_via_serve.status.success());
+    assert!(
+        String::from_utf8_lossy(&wired_via_serve.stdout).contains("merge-driver %O %A %B %P"),
+        "expected serve to auto-wire merge.grafr-rdf.driver, got: {}",
+        String::from_utf8_lossy(&wired_via_serve.stdout)
+    );
+
+    // 3. Existing custom `merge.grafr-rdf.driver` must NOT be overwritten.
+    let custom_cmd = "custom-grafr-driver %O %A %B %P";
+    let set_custom = Command::new("git")
+        .current_dir(&clone_dir)
+        .args(["config", "--local", "merge.grafr-rdf.driver", custom_cmd])
+        .output()
+        .expect("set custom driver");
+    assert!(set_custom.status.success());
+    ensure_git_merge_driver_configured(&clone_dir)
+        .expect("ensure_git_merge_driver_configured succeeds with existing config");
+    let after_ensure = Command::new("git")
+        .current_dir(&clone_dir)
+        .args(["config", "--local", "--get", "merge.grafr-rdf.driver"])
+        .output()
+        .expect("re-read custom driver");
+    assert_eq!(
+        String::from_utf8_lossy(&after_ensure.stdout).trim(),
+        custom_cmd
+    );
+}
+
+#[test]
+fn installed_grafr_on_path_uses_bare_grafr_while_cargo_target_uses_absolute_path() {
+    use std::process::Command;
+
+    let ws_target = TestWorkspace::new().expect("create workspace for target binary");
+    let repo_target = ws_target.repo();
+    repo_target.run_grafr(&["init"]).assert_success();
+    let target_driver = repo_target
+        .git(&["config", "--local", "--get", "merge.grafr-rdf.driver"])
+        .assert_success()
+        .stdout
+        .trim()
+        .to_string();
+    assert!(
+        !target_driver.starts_with("grafr "),
+        "Cargo target/ binary must record quoted absolute path rather than bare `grafr`, got: {target_driver}"
+    );
+    assert!(target_driver.contains("merge-driver %O %A %B %P"));
+
+    // Simulate an installed `grafr` on PATH outside Cargo's `target/` directory.
+    let ws_installed = TestWorkspace::new().expect("create workspace for PATH binary");
+    let repo_installed = ws_installed.repo();
+    let bin_dir = ws_installed.non_git_dir().join("installed-bin");
+    std::fs::create_dir_all(&bin_dir).expect("create installed-bin dir");
+    let installed_bin = bin_dir.join(format!("grafr{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(ws_installed.grafr_bin(), &installed_bin).expect("copy grafr binary");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&installed_bin, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod +x installed grafr");
+    }
+
+    let orig_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut path_entries = vec![bin_dir];
+    path_entries.extend(std::env::split_paths(&orig_path));
+    let joined_path = std::env::join_paths(path_entries).expect("join PATH");
+
+    let init_out = Command::new(&installed_bin)
+        .current_dir(repo_installed.path())
+        .env("PATH", &joined_path)
+        .arg("init")
+        .output()
+        .expect("run installed grafr on PATH");
+    assert!(
+        init_out.status.success(),
+        "installed grafr init failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&init_out.stdout),
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    let _ = Command::new(&installed_bin)
+        .current_dir(repo_installed.path())
+        .args(["daemon", "stop"])
+        .output();
+
+    let installed_driver = repo_installed
+        .git(&["config", "--local", "--get", "merge.grafr-rdf.driver"])
+        .assert_success()
+        .stdout
+        .trim()
+        .to_string();
+    assert_eq!(
+        installed_driver, "grafr merge-driver %O %A %B %P",
+        "installed `grafr` matching PATH executable must wire bare `grafr` merge driver"
+    );
+}
+

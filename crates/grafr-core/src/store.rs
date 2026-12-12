@@ -9,7 +9,7 @@ use oxigraph::model::{
     GraphName, GraphNameRef, Literal, NamedNodeRef, NamedOrBlankNode, Quad, Term, Triple,
 };
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
-use oxigraph::store::{LoaderError, StorageError, Store};
+use oxigraph::store::{LoaderError, StorageError, Store, Transaction};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -254,18 +254,45 @@ impl GrafrStore {
         &self,
         sparql_update: &str,
     ) -> Result<GraphQuadCounts, StoreError> {
+        validate_update_targets_static(sparql_update)?;
+
+        let parsed = SparqlEvaluator::new()
+            .parse_update(sparql_update)
+            .map_err(|err| StoreError::SparqlParse(err.to_string()))?;
+
+        let actual_ref =
+            GraphNameRef::NamedNode(NamedNodeRef::new_unchecked(GraphKind::Actual.iri()));
+        let pre_actual_digest = compute_graph_multiset_digest(
+            self.store
+                .quads_for_pattern(None, None, None, Some(actual_ref)),
+        )?;
+
         let snap_ontology = self.collect_graph_quads(GraphKind::Ontology)?;
         let snap_vocabulary = self.collect_graph_quads(GraphKind::Vocabulary)?;
-        let snap_actual = self.collect_graph_quads(GraphKind::Actual)?;
         let snap_semantic = self.collect_graph_quads(GraphKind::Semantic)?;
         let snap_desired = self.collect_graph_quads(GraphKind::Desired)?;
 
-        let restore_all = || -> Result<(), StoreError> {
-            self.store.clear()?;
+        let restore_canonical = || -> Result<(), StoreError> {
+            self.store.clear_graph(GraphNameRef::DefaultGraph)?;
+            let unknown_graphs: Vec<NamedOrBlankNode> = self
+                .store
+                .named_graphs()
+                .filter_map(|item| match item {
+                    Ok(NamedOrBlankNode::NamedNode(n))
+                        if GraphKind::from_iri(n.as_str()).is_some() =>
+                    {
+                        None
+                    }
+                    Ok(other) => Some(other),
+                    Err(_) => None,
+                })
+                .collect();
+            for g in unknown_graphs {
+                self.store.remove_named_graph(g.as_ref())?;
+            }
             for (kind, quads) in [
                 (GraphKind::Ontology, &snap_ontology),
                 (GraphKind::Vocabulary, &snap_vocabulary),
-                (GraphKind::Actual, &snap_actual),
                 (GraphKind::Semantic, &snap_semantic),
                 (GraphKind::Desired, &snap_desired),
             ] {
@@ -274,87 +301,80 @@ impl GrafrStore {
             Ok(())
         };
 
-        let parsed = SparqlEvaluator::new()
-            .parse_update(sparql_update)
-            .map_err(|err| StoreError::SparqlParse(err.to_string()))?;
-
-        if let Err(err) = parsed.on_store(&self.store).execute() {
-            let _ = restore_all();
-            return Err(StoreError::SparqlEval(err.to_string()));
-        }
+        let mut tx = self.store.start_transaction()?;
+        parsed
+            .on_transaction(&mut tx)
+            .execute()
+            .map_err(|err| StoreError::SparqlEval(err.to_string()))?;
 
         // Verify zero quads entered the default graph or unknown named graphs, and zero blank nodes exist anywhere.
-        let mut all_post_quads = Vec::new();
-        for item in self.store.iter() {
-            let quad = match item {
-                Ok(q) => q,
-                Err(e) => {
-                    let _ = restore_all();
-                    return Err(StoreError::Storage(e));
-                }
-            };
-            if let Err(rdf_err) = validate_quad_no_blank_nodes(&quad, "SPARQL update") {
-                let _ = restore_all();
-                return Err(StoreError::Rdf(rdf_err));
-            }
-            match &quad.graph_name {
-                GraphName::DefaultGraph => {
-                    let _ = restore_all();
-                    return Err(StoreError::ProtectedGraphMutation(
-                        "default (unnamed) graph".to_string(),
-                    ));
-                }
-                GraphName::NamedNode(n) => {
-                    if GraphKind::from_iri(n.as_str()).is_none() {
-                        let bad = n.as_str().to_string();
-                        let _ = restore_all();
-                        return Err(StoreError::ProtectedGraphMutation(bad));
-                    }
-                }
-                GraphName::BlankNode(_) => {
-                    let _ = restore_all();
+        if let Some(item) = tx
+            .quads_for_pattern(None, None, None, Some(GraphNameRef::DefaultGraph))
+            .next()
+        {
+            let _quad = item?;
+            return Err(StoreError::ProtectedGraphMutation(
+                "default (unnamed) graph".to_string(),
+            ));
+        }
+        for item in tx.named_graphs() {
+            match item? {
+                NamedOrBlankNode::BlankNode(_) => {
                     return Err(StoreError::Rdf(RdfError::BlankNodeForbidden {
                         context: "blank graph name in SPARQL update".to_string(),
                     }));
                 }
+                NamedOrBlankNode::NamedNode(n) => {
+                    if GraphKind::from_iri(n.as_str()).is_none() {
+                        return Err(StoreError::ProtectedGraphMutation(n.into_string()));
+                    }
+                }
             }
-            all_post_quads.push(quad);
         }
 
-        let post_ontology = self.collect_graph_quads(GraphKind::Ontology)?;
+        let post_ontology = collect_tx_graph_quads(&tx, GraphKind::Ontology)?;
         if post_ontology != snap_ontology {
-            let _ = restore_all();
             return Err(StoreError::ProtectedGraphMutation(
                 GraphKind::Ontology.iri().to_string(),
             ));
         }
 
-        let post_actual = self.collect_graph_quads(GraphKind::Actual)?;
-        if post_actual != snap_actual {
-            let _ = restore_all();
+        let post_actual_digest = compute_graph_multiset_digest(
+            tx.quads_for_pattern(None, None, None, Some(actual_ref)),
+        )?;
+        if post_actual_digest != pre_actual_digest {
             return Err(StoreError::ProtectedGraphMutation(
                 GraphKind::Actual.iri().to_string(),
             ));
         }
 
-        let post_vocabulary = self.collect_graph_quads(GraphKind::Vocabulary)?;
-        let post_semantic = self.collect_graph_quads(GraphKind::Semantic)?;
-        let post_desired = self.collect_graph_quads(GraphKind::Desired)?;
+        let post_vocabulary = collect_tx_graph_quads(&tx, GraphKind::Vocabulary)?;
+        let post_semantic = collect_tx_graph_quads(&tx, GraphKind::Semantic)?;
+        let post_desired = collect_tx_graph_quads(&tx, GraphKind::Desired)?;
 
-        if post_vocabulary != snap_vocabulary {
-            self.write_through_vocabulary(&post_vocabulary)?;
-        }
-        if post_semantic != snap_semantic {
-            self.write_through_semantic(&post_semantic)?;
-        }
-        if post_desired != snap_desired {
-            self.write_through_desired(&post_desired)?;
+        tx.commit()?;
+
+        let write_res: Result<(), StoreError> = (|| {
+            if post_vocabulary != snap_vocabulary {
+                self.write_through_vocabulary(&post_vocabulary)?;
+            }
+            if post_semantic != snap_semantic {
+                self.write_through_semantic(&post_semantic)?;
+            }
+            if post_desired != snap_desired {
+                self.write_through_desired(&post_desired)?;
+            }
+            Ok(())
+        })();
+        if let Err(err) = write_res {
+            let _ = restore_canonical();
+            return Err(err);
         }
 
         Ok(GraphQuadCounts {
             ontology: post_ontology.len(),
             vocabulary: post_vocabulary.len(),
-            actual: post_actual.len(),
+            actual: post_actual_digest.count,
             semantic: post_semantic.len(),
             desired: post_desired.len(),
         })
@@ -620,6 +640,169 @@ impl GrafrStore {
         self.record_canonical_digests();
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GraphMultisetDigest {
+    count: usize,
+    xor: [u8; 32],
+    sum: [u64; 4],
+}
+
+fn compute_graph_multiset_digest(
+    iter: impl Iterator<Item = Result<Quad, StorageError>>,
+) -> Result<GraphMultisetDigest, StoreError> {
+    use std::fmt::Write as _;
+
+    let mut count = 0usize;
+    let mut xor = [0u8; 32];
+    let mut sum = [0u64; 4];
+    let mut buf = String::with_capacity(256);
+
+    for item in iter {
+        let quad = item?;
+        validate_quad_no_blank_nodes(&quad, GraphKind::Actual.iri())?;
+
+        buf.clear();
+        let _ = write!(
+            buf,
+            "{}\0{}\0{}\0{}",
+            quad.graph_name, quad.subject, quad.predicate, quad.object
+        );
+        let hash = *blake3::hash(buf.as_bytes()).as_bytes();
+        count += 1;
+        for (acc, byte) in xor.iter_mut().zip(hash.iter()) {
+            *acc ^= *byte;
+        }
+        for (lane, chunk) in sum.iter_mut().zip(hash.chunks_exact(8)) {
+            let word = u64::from_le_bytes(chunk.try_into().expect("8-byte BLAKE3 chunk"));
+            *lane = lane.wrapping_add(word);
+        }
+    }
+
+    Ok(GraphMultisetDigest { count, xor, sum })
+}
+
+fn collect_tx_graph_quads(tx: &Transaction<'_>, kind: GraphKind) -> Result<Vec<Quad>, StoreError> {
+    let graph_ref = GraphNameRef::NamedNode(NamedNodeRef::new_unchecked(kind.iri()));
+    let mut quads = Vec::new();
+    for item in tx.quads_for_pattern(None, None, None, Some(graph_ref)) {
+        let quad = item?;
+        validate_quad_no_blank_nodes(&quad, "SPARQL update")?;
+        quads.push(quad);
+    }
+    quads.sort_by(cmp_quads);
+    quads.dedup();
+    Ok(quads)
+}
+
+fn validate_mutable_graph_iri(iri: &str) -> Result<(), StoreError> {
+    match GraphKind::from_iri(iri) {
+        Some(GraphKind::Vocabulary | GraphKind::Semantic | GraphKind::Desired) => Ok(()),
+        Some(GraphKind::Ontology | GraphKind::Actual) | None => {
+            Err(StoreError::ProtectedGraphMutation(iri.to_string()))
+        }
+    }
+}
+
+fn validate_graph_target_clause(target: &str) -> Result<(), StoreError> {
+    match target {
+        "DEFAULT" => Err(StoreError::ProtectedGraphMutation(
+            "default (unnamed) graph".to_string(),
+        )),
+        "ALL" => Err(StoreError::ProtectedGraphMutation("ALL graphs".to_string())),
+        "NAMED" => Err(StoreError::ProtectedGraphMutation(
+            "NAMED graphs".to_string(),
+        )),
+        _ => {
+            if let Some(iri) = target
+                .strip_prefix("GRAPH <")
+                .and_then(|s| s.strip_suffix('>'))
+            {
+                validate_mutable_graph_iri(iri)
+            } else {
+                Err(StoreError::ProtectedGraphMutation(target.to_string()))
+            }
+        }
+    }
+}
+
+fn validate_update_targets_static(sparql_update: &str) -> Result<(), StoreError> {
+    #[allow(deprecated)]
+    let parsed_ast = oxigraph::sparql::Update::parse(sparql_update, None)
+        .map_err(|err| StoreError::SparqlParse(err.to_string()))?;
+    let canonical = parsed_ast.to_string();
+
+    let mut in_write_block = false;
+    for line in canonical.lines() {
+        if in_write_block {
+            if line == "}" || line == "} ;" {
+                in_write_block = false;
+                continue;
+            }
+            if let Some(after_graph) = line.strip_prefix("\tGRAPH ") {
+                if let Some(rest) = after_graph.strip_prefix('<')
+                    && let Some((iri, _)) = rest.split_once('>')
+                {
+                    validate_mutable_graph_iri(iri)?;
+                } else {
+                    return Err(StoreError::ProtectedGraphMutation(
+                        "dynamic graph target in SPARQL update".to_string(),
+                    ));
+                }
+            } else if line.starts_with('\t') {
+                return Err(StoreError::ProtectedGraphMutation(
+                    "default (unnamed) graph".to_string(),
+                ));
+            } else {
+                return Err(StoreError::ProtectedGraphMutation(
+                    "unexpected update write clause".to_string(),
+                ));
+            }
+            continue;
+        }
+
+        if matches!(
+            line,
+            "INSERT DATA {" | "DELETE DATA {" | "DELETE {" | "INSERT {"
+        ) {
+            in_write_block = true;
+            continue;
+        }
+
+        if let Some(rest) = line
+            .strip_prefix("CLEAR ")
+            .or_else(|| line.strip_prefix("DROP "))
+        {
+            let rest = rest.strip_prefix("SILENT ").unwrap_or(rest);
+            let target = rest.strip_suffix(" ;").unwrap_or(rest).trim();
+            validate_graph_target_clause(target)?;
+        } else if let Some(rest) = line.strip_prefix("CREATE ") {
+            let rest = rest.strip_prefix("SILENT ").unwrap_or(rest);
+            let target = rest.strip_suffix(" ;").unwrap_or(rest).trim();
+            validate_graph_target_clause(target)?;
+        } else if let Some(rest) = line.strip_prefix("LOAD ") {
+            let rest = rest.strip_prefix("SILENT ").unwrap_or(rest);
+            let rest = rest.strip_suffix(" ;").unwrap_or(rest).trim();
+            let after_src = rest
+                .strip_prefix('<')
+                .and_then(|s| s.split_once('>'))
+                .map(|(_, tail)| tail.trim())
+                .unwrap_or("");
+            if after_src.is_empty() {
+                return Err(StoreError::ProtectedGraphMutation(
+                    "default (unnamed) graph".to_string(),
+                ));
+            }
+            if let Some(dest) = after_src.strip_prefix("INTO ") {
+                validate_graph_target_clause(dest.trim())?;
+            } else {
+                return Err(StoreError::ProtectedGraphMutation(after_src.to_string()));
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn compute_canonical_grafr_digests(grafr_dir: &Path) -> BTreeMap<PathBuf, blake3::Hash> {

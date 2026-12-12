@@ -338,9 +338,16 @@ impl DaemonClient {
             }
         };
 
+        tokio::pin!(stdin_to_daemon);
+        tokio::pin!(daemon_to_stdout);
+
         tokio::select! {
-            () = stdin_to_daemon => {}
-            () = daemon_to_stdout => {}
+            () = &mut daemon_to_stdout => {}
+            () = &mut stdin_to_daemon => {
+                // `stdin` hit EOF and closed the socket write half (`write_half.shutdown()`);
+                // keep awaiting `daemon_to_stdout` so piped one-shot clients get full responses.
+                daemon_to_stdout.await;
+            }
         }
 
         Ok(())

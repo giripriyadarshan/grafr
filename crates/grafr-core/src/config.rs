@@ -200,6 +200,11 @@ impl GrafrConfig {
     }
 
     pub fn parse_toml(raw: &str, path_label: &str) -> Result<Self, ConfigError> {
+        let doc: toml::Value = toml::from_str(raw).map_err(|err| ConfigError::Parse {
+            path: path_label.to_string(),
+            message: err.to_string(),
+        })?;
+        validate_toml_value_no_secrets(&doc, "")?;
         let cfg: Self = toml::from_str(raw).map_err(|err| ConfigError::Parse {
             path: path_label.to_string(),
             message: err.to_string(),
@@ -210,26 +215,42 @@ impl GrafrConfig {
 
     pub fn validate_no_embedded_secrets(&self) -> Result<(), ConfigError> {
         for key in self.enrichment.extra_fields.keys() {
-            let lower = key.to_ascii_lowercase();
-            if lower.contains("key")
-                || lower.contains("secret")
-                || lower.contains("token")
-                || lower.contains("password")
-                || lower.contains("credential")
-                || lower.contains("bearer")
-                || lower.contains("auth")
-            {
+            if is_secret_like_key(key) {
                 return Err(ConfigError::EmbeddedSecretForbidden { key: key.clone() });
             }
         }
-        if let Some(ref endpoint) = self.enrichment.endpoint
-            && let Some((_, rest)) = endpoint.split_once("://")
-        {
-            let authority = rest.split('/').next().unwrap_or(rest);
-            if authority.contains('@') {
-                return Err(ConfigError::EmbeddedSecretForbidden {
-                    key: "enrichment.endpoint (embedded URL userinfo credentials)".to_string(),
-                });
+        if let Some(ref endpoint) = self.enrichment.endpoint {
+            if let Some((_, rest)) = endpoint.split_once("://") {
+                let authority = rest.split('/').next().unwrap_or(rest);
+                if authority.contains('@') {
+                    return Err(ConfigError::EmbeddedSecretForbidden {
+                        key: "enrichment.endpoint (embedded URL userinfo credentials)".to_string(),
+                    });
+                }
+            }
+            if let Some((_, query_and_frag)) = endpoint.split_once('?') {
+                let query = query_and_frag.split('#').next().unwrap_or(query_and_frag);
+                for param in query.split('&') {
+                    let name = param.split('=').next().unwrap_or("").trim().to_ascii_lowercase();
+                    if matches!(
+                        name.as_str(),
+                        "key"
+                            | "api_key"
+                            | "api-key"
+                            | "apikey"
+                            | "token"
+                            | "access_token"
+                            | "secret"
+                            | "password"
+                            | "auth"
+                    ) {
+                        return Err(ConfigError::EmbeddedSecretForbidden {
+                            key: format!(
+                                "enrichment.endpoint (embedded query parameter '{name}')"
+                            ),
+                        });
+                    }
+                }
             }
         }
         Ok(())
@@ -244,4 +265,41 @@ impl GrafrConfig {
         let rendered = self.to_canonical_toml()?;
         atomic_write_str(config_path, &rendered).map_err(|err| ConfigError::Write(err.to_string()))
     }
+}
+
+fn is_secret_like_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.contains("key")
+        || lower.contains("secret")
+        || lower.contains("token")
+        || lower.contains("password")
+        || lower.contains("credential")
+        || lower.contains("bearer")
+        || lower.contains("auth")
+}
+
+fn validate_toml_value_no_secrets(val: &toml::Value, path_prefix: &str) -> Result<(), ConfigError> {
+    match val {
+        toml::Value::Table(table) => {
+            for (k, v) in table {
+                let full_key = if path_prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path_prefix}.{k}")
+                };
+                if is_secret_like_key(k) {
+                    return Err(ConfigError::EmbeddedSecretForbidden { key: full_key });
+                }
+                validate_toml_value_no_secrets(v, &full_key)?;
+            }
+        }
+        toml::Value::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                let item_path = format!("{path_prefix}[{idx}]");
+                validate_toml_value_no_secrets(item, &item_path)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }

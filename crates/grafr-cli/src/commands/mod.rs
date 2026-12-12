@@ -7,6 +7,7 @@ pub mod mcp;
 pub mod merge_driver;
 pub mod plan;
 pub mod query;
+pub mod secret;
 pub mod serve;
 pub mod shapes;
 pub mod sparql;
@@ -52,6 +53,9 @@ pub enum Commands {
     /// Manage per-repository human trust confirmation for Behavioral Gate command execution
     Trust(trust::TrustArgs),
 
+    /// Manage BYOK LLM provider credentials in the OS keyring and inspect credential status
+    Secret(secret::SecretArgs),
+
     /// List SHACL Architectural Invariants or install built-in zero-blank-identifier shape templates
     Shapes(shapes::ShapesArgs),
 
@@ -81,6 +85,7 @@ pub fn dispatch(cli: Cli) -> anyhow::Result<()> {
         Commands::MergeDriver(args) => merge_driver::run(args),
         Commands::Verify(args) => verify::run(args),
         Commands::Trust(args) => trust::run(args),
+        Commands::Secret(args) => secret::run(args),
         Commands::Shapes(args) => shapes::run(args),
         Commands::Enrich(args) => enrich::run(args),
         Commands::Curate(args) => curate::run(args),

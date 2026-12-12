@@ -10,8 +10,10 @@ use anyhow::Context;
 use clap::Args;
 use grafr_core::daemon::client::DaemonClient;
 use grafr_core::daemon::protocol::{DaemonMetadata, IpcPayload, IpcRequest};
-use grafr_core::daemon::server::{DaemonServerOptions, run_worktree_daemon_with_options};
-use grafr_core::scaffold::{find_worktree_root, scaffold_worktree};
+use grafr_core::daemon::server::{DaemonServerOptions, run_worktree_daemon_foreground};
+use grafr_core::scaffold::{
+    ensure_git_merge_driver_configured, find_worktree_root, scaffold_worktree,
+};
 use grafr_mcp::make_mcp_stdio_handler;
 use grafr_semantic::SemanticIndexer;
 use grafr_server::make_http_router_factory;
@@ -59,6 +61,8 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
     let worktree_root = find_worktree_root(&start_dir)?;
     if !worktree_root.join(".grafr/ontology.ttl").is_file() {
         scaffold_worktree(&worktree_root)?;
+    } else {
+        let _ = ensure_git_merge_driver_configured(&worktree_root);
     }
 
     let client = DaemonClient::for_worktree(&worktree_root);
@@ -101,12 +105,7 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
             http_router_factory: Some(make_http_router_factory()),
             mcp_stdio_handler: Some(make_mcp_stdio_handler()),
         };
-        rt.block_on(async move {
-            tokio::select! {
-                res = run_worktree_daemon_with_options(&worktree_root, options) => res,
-                _ = tokio::signal::ctrl_c() => Ok(()),
-            }
-        })?;
+        rt.block_on(run_worktree_daemon_foreground(&worktree_root, options))?;
         return Ok(());
     }
 

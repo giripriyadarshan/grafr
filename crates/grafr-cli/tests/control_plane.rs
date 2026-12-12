@@ -866,3 +866,499 @@ fn canonical_rdf_files_are_byte_identical_across_insertion_orders_and_prune_empt
         "stale empty semantic shard billing.trig must be pruned on write-through"
     );
 }
+
+fn send_raw_http_probe(port: u16, raw_request: &str) -> String {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    let mut stream =
+        TcpStream::connect(("127.0.0.1", port)).expect("connect loopback daemon TCP port");
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .expect("set read timeout");
+    stream
+        .write_all(raw_request.as_bytes())
+        .expect("write raw HTTP request");
+    stream.flush().expect("flush raw HTTP request");
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    response
+}
+
+fn parse_http_status_code(raw_response: &str) -> u16 {
+    let first_line = raw_response.lines().next().unwrap_or("");
+    first_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_else(|| panic!("malformed HTTP status line: '{first_line}'\n{raw_response}"))
+        .parse::<u16>()
+        .unwrap_or_else(|e| panic!("invalid status code in '{first_line}': {e}"))
+}
+
+#[test]
+fn exact_port_host_origin_pinning_and_authenticated_delete_session() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.run_grafr(&["init"]).assert_success();
+    assert!(
+        repo.grafr_dir().join("queries").is_dir(),
+        "scaffold_worktree must create .grafr/queries/ idempotently"
+    );
+
+    let meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("parse daemon.json");
+    let port = meta["port"].as_u64().expect("daemon port") as u16;
+    let token = meta["token"].as_str().expect("daemon token");
+    let other_port = if port == 7999 { 7998 } else { 7999 };
+
+    // Cross-port and portless loopback `Host` headers must be rejected with 403 even with valid Bearer auth.
+    for bad_host in [
+        format!("127.0.0.1:{other_port}"),
+        format!("localhost:{other_port}"),
+        format!("[::1]:{other_port}"),
+        "127.0.0.1".to_string(),
+        "localhost".to_string(),
+    ] {
+        let resp = send_raw_http_probe(
+            port,
+            &format!(
+                "GET /health HTTP/1.1\r\nHost: {bad_host}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        assert_eq!(
+            parse_http_status_code(&resp),
+            403,
+            "Host '{bad_host}' on daemon port {port} must return 403 Forbidden:\n{resp}"
+        );
+    }
+
+    // Cross-port and portless loopback `Origin` headers must also return 403 Forbidden.
+    for bad_origin in [
+        format!("http://127.0.0.1:{other_port}"),
+        format!("http://localhost:{other_port}"),
+        format!("http://[::1]:{other_port}"),
+        "http://127.0.0.1".to_string(),
+        "http://localhost".to_string(),
+    ] {
+        let resp = send_raw_http_probe(
+            port,
+            &format!(
+                "POST /api/v1/auth/session HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {bad_origin}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            ),
+        );
+        assert_eq!(
+            parse_http_status_code(&resp),
+            403,
+            "Origin '{bad_origin}' on daemon port {port} must return 403 Forbidden:\n{resp}"
+        );
+    }
+
+    // Exact-port `127.0.0.1`, `localhost`, and `[::1]` Host + Origin remain allowed.
+    for (good_host, good_origin) in [
+        (format!("127.0.0.1:{port}"), format!("http://127.0.0.1:{port}")),
+        (format!("localhost:{port}"), format!("http://localhost:{port}")),
+        (format!("[::1]:{port}"), format!("http://[::1]:{port}")),
+    ] {
+        let resp = send_raw_http_probe(
+            port,
+            &format!(
+                "GET /health HTTP/1.1\r\nHost: {good_host}\r\nOrigin: {good_origin}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        assert_eq!(
+            parse_http_status_code(&resp),
+            200,
+            "Host '{good_host}' + Origin '{good_origin}' must return 200 OK:\n{resp}"
+        );
+    }
+
+    // `DELETE /api/v1/auth/session` must require authentication (401 without token/cookie, 200 with auth).
+    let unauth_delete = send_raw_http_probe(
+        port,
+        &format!(
+            "DELETE /api/v1/auth/session HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(
+        parse_http_status_code(&unauth_delete),
+        401,
+        "unauthenticated DELETE /api/v1/auth/session must return 401 Unauthorized:\n{unauth_delete}"
+    );
+
+    let auth_delete = send_raw_http_probe(
+        port,
+        &format!(
+            "DELETE /api/v1/auth/session HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(
+        parse_http_status_code(&auth_delete),
+        200,
+        "authenticated DELETE /api/v1/auth/session must return 200 OK:\n{auth_delete}"
+    );
+}
+
+#[test]
+fn sequential_port_fallback_probes_preferred_plus_one_through_sixty_four() {
+    use std::net::TcpListener;
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    // Reserve a contiguous triple `(p, p+1, p+2)` in a non-ephemeral range so `p+2` is predictable.
+    let mut held_listeners: Option<(u16, TcpListener, TcpListener)> = None;
+    for candidate in (19100u16..19600u16).step_by(3) {
+        if let (Ok(l0), Ok(l1), Ok(l2)) = (
+            TcpListener::bind(("127.0.0.1", candidate)),
+            TcpListener::bind(("127.0.0.1", candidate + 1)),
+            TcpListener::bind(("127.0.0.1", candidate + 2)),
+        ) {
+            drop(l2);
+            held_listeners = Some((candidate, l0, l1));
+            break;
+        }
+    }
+    let (preferred_port, _hold0, _hold1) =
+        held_listeners.expect("find 3 consecutive free loopback ports for sequential fallback test");
+
+    repo.run_grafr_with_env(
+        &["init"],
+        &[("GRAFR_PREFERRED_PORT", &preferred_port.to_string())],
+    )
+    .assert_success();
+
+    let meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("parse daemon.json");
+    let bound_port = meta["port"].as_u64().expect("bound port") as u16;
+    assert_eq!(
+        bound_port,
+        preferred_port + 2,
+        "expected sequential port fallback from {preferred_port} -> +1 -> +2, got {bound_port}"
+    );
+}
+
+#[test]
+fn foreground_serve_disables_idle_timeout_and_cleans_up_socket_and_metadata_on_ctrl_c() {
+    use std::process::Stdio;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.run_grafr(&["init"]).assert_success();
+    repo.run_grafr(&["daemon", "stop"]).assert_success();
+
+    // Configure an aggressive 120ms idle timeout to prove `--foreground` disables idle shutdown.
+    let updated_cfg = repo
+        .read_file(".grafr/config.toml")
+        .replace("idle_timeout_secs = 900", "idle_timeout_secs = 900\nidle_timeout_ms = 120");
+    repo.write_file(".grafr/config.toml", updated_cfg);
+
+    let mut child = Command::new(ws.grafr_bin())
+        .current_dir(repo.path())
+        .env("GRAFR_DAEMON_IDLE_TIMEOUT_MS", "120")
+        .args(["serve", "--foreground", "--no-open", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn foreground grafr serve");
+    let child_pid = child.id();
+
+    let meta_path = repo.grafr_dir().join("daemon.json");
+    let sock_path = repo.grafr_dir().join("daemon.sock");
+    let ready_deadline = Instant::now() + Duration::from_secs(10);
+    let meta: serde_json::Value = loop {
+        if let Ok(raw) = std::fs::read_to_string(&meta_path)
+            && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw)
+            && parsed["pid"].as_u64() == Some(u64::from(child_pid))
+            && sock_path.exists()
+        {
+            break parsed;
+        }
+        if let Some(status) = child.try_wait().expect("poll foreground serve child") {
+            let out = child.wait_with_output().expect("collect failed child output");
+            panic!(
+                "foreground `grafr serve` exited unexpectedly ({status}):\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        assert!(
+            Instant::now() < ready_deadline,
+            "timed out waiting for foreground `grafr serve` metadata & socket"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+
+    // Wait longer than the 120ms idle timeout and confirm foreground server remains alive.
+    thread::sleep(Duration::from_millis(400));
+    assert!(
+        child.try_wait().expect("poll foreground child").is_none(),
+        "foreground `grafr serve` must disable idle timeout and remain running"
+    );
+
+    let port = meta["port"].as_u64().expect("port") as u16;
+    let token = meta["token"].as_str().expect("token");
+    let health = send_raw_http_probe(
+        port,
+        &format!(
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(parse_http_status_code(&health), 200);
+
+    #[cfg(unix)]
+    {
+        let sig_out = Command::new("kill")
+            .args(["-INT", &child_pid.to_string()])
+            .output()
+            .expect("send SIGINT to foreground grafr serve");
+        assert!(sig_out.status.success(), "kill -INT failed: {sig_out:?}");
+
+        let exit_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = child.try_wait().expect("wait for Ctrl-C exit") {
+                assert!(
+                    status.success(),
+                    "foreground `grafr serve` should exit cleanly on Ctrl-C, got {status}"
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < exit_deadline,
+                "foreground `grafr serve` did not exit promptly after SIGINT"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        assert!(
+            !sock_path.exists(),
+            "Ctrl-C graceful teardown must remove .grafr/daemon.sock"
+        );
+        assert!(
+            !meta_path.exists(),
+            "Ctrl-C graceful teardown must remove .grafr/daemon.json"
+        );
+    }
+
+    #[cfg(not(unix))]
+    {
+        repo.run_grafr(&["daemon", "stop"]).assert_success();
+        let _ = child.wait();
+        assert!(!meta_path.exists());
+    }
+}
+
+#[test]
+fn full_toml_secret_validation_secret_cli_status_mcp_eof_and_store_update_safety() {
+    use grafr_core::config::GrafrConfig;
+    use grafr_core::store::GrafrStore;
+    use std::io::Write;
+    use std::process::Stdio;
+
+    // 1. Full-TOML secret-like key rejection across arbitrary tables and endpoint query parameters.
+    for invalid_toml in [
+        "[project]\napi_key = \"sk-leak\"\n",
+        "[daemon]\nauth = \"secret\"\n",
+        "[verification]\ntoken = \"ghp_123\"\n",
+        "[custom]\npassword = \"hunter2\"\n",
+        "[custom.nested]\nbearer_header = \"xyz\"\n",
+        "credential = \"top-level\"\n",
+        "[enrichment]\nprovider = \"gemini\"\nmodel = \"gemini-2.5-flash\"\nendpoint = \"https://generativelanguage.googleapis.com/v1beta?key=AIzaFake\"\n",
+        "[enrichment]\nprovider = \"openai\"\nmodel = \"gpt-4o-mini\"\nendpoint = \"https://api.openai.com/v1?foo=bar&api_key=sk-123\"\n",
+        "[enrichment]\nprovider = \"openai\"\nmodel = \"gpt-4o-mini\"\nendpoint = \"https://api.openai.com/v1?token=tok\"\n",
+    ] {
+        assert!(
+            GrafrConfig::parse_toml(invalid_toml, "test.toml").is_err(),
+            "expected config secret validation to reject:\n{invalid_toml}"
+        );
+    }
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"core-hardening\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file("src/lib.rs", "pub fn ok() -> bool { true }\n");
+    repo.run_grafr(&["init"]).assert_success();
+
+    // 2. CLI `grafr secret status` and `grafr secret set` input hygiene.
+    let secret_val = "sk-test-secret-never-leak-98765";
+    let status_out = repo
+        .run_grafr_with_env(
+            &["secret", "status", "--json"],
+            &[("OPENAI_API_KEY", secret_val)],
+        )
+        .assert_success()
+        .clone();
+    assert!(
+        !status_out.stdout.contains(secret_val) && !status_out.stderr.contains(secret_val),
+        "`grafr secret status` must never echo secret values"
+    );
+    let status_json = status_out.stdout_json();
+    let providers = status_json["providers"]
+        .as_array()
+        .expect("providers array in secret status");
+    let openai = providers
+        .iter()
+        .find(|p| p["provider"] == "openai")
+        .expect("openai entry");
+    assert_eq!(openai["configured"], true);
+    assert_eq!(openai["source"], "env");
+    let ollama = providers
+        .iter()
+        .find(|p| p["provider"] == "ollama")
+        .expect("ollama entry");
+    assert_eq!(ollama["required"], false);
+
+    // Passing `ollama` or empty stdin to `grafr secret set` fails cleanly without CLI secret arg.
+    repo.run_grafr(&["secret", "set", "ollama"]).assert_failure();
+    let empty_set = Command::new(ws.grafr_bin())
+        .current_dir(repo.path())
+        .args(["secret", "set", "openai"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn grafr secret set openai")
+        .wait_with_output()
+        .expect("wait empty secret set");
+    assert!(!empty_set.status.success(), "empty stdin must fail `grafr secret set`");
+
+    // 3. Piped one-shot `grafr mcp` client (closes stdin immediately before response arrives) still receives full reply.
+    let mut mcp_child = Command::new(ws.grafr_bin())
+        .current_dir(repo.path())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn grafr mcp");
+    {
+        let mut stdin = mcp_child.stdin.take().expect("mcp child stdin");
+        stdin
+            .write_all(
+                br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"oneshot-eof","version":"0.1.0"}}}"#,
+            )
+            .expect("write MCP initialize");
+        stdin.write_all(b"\n").expect("write newline");
+        stdin.flush().expect("flush MCP initialize");
+        // Drop stdin immediately -> triggers EOF before server replies!
+    }
+    let mcp_out = mcp_child
+        .wait_with_output()
+        .expect("wait piped grafr mcp output");
+    let mcp_stdout = String::from_utf8_lossy(&mcp_out.stdout);
+    let mcp_stderr = String::from_utf8_lossy(&mcp_out.stderr);
+    assert!(
+        mcp_out.status.success(),
+        "piped `grafr mcp` failed:\nstdout: {mcp_stdout}\nstderr: {mcp_stderr}"
+    );
+    assert!(
+        mcp_stdout.contains("\"id\":1") && mcp_stdout.contains("\"serverInfo\""),
+        "piped `grafr mcp` must receive full JSON-RPC initialize response after stdin EOF, got:\n{mcp_stdout}"
+    );
+
+    // 4. Static rejection of protected/wildcard SPARQL update targets + read-only actual in WHERE + write-through rollback.
+    for forbidden_update in [
+        "CLEAR ALL",
+        "CLEAR NAMED",
+        "CLEAR DEFAULT",
+        "DROP ALL",
+        "INSERT DATA { <urn:x> <urn:y> <urn:z> . }",
+        "WITH <urn:grafr:graph:actual> DELETE { ?s ?p ?o } WHERE { ?s ?p ?o }",
+        "DELETE { GRAPH ?g { ?s ?p ?o } } WHERE { GRAPH ?g { ?s ?p ?o } }",
+    ] {
+        repo.run_grafr(&["sparql", "update", "--confirm", forbidden_update])
+            .assert_failure();
+    }
+
+    // String literals mentioning `CLEAR ALL` or `actual` inside a mutable graph must NOT be falsely rejected,
+    // and reading `graph:actual` in `WHERE` while inserting into `graph:semantic` must succeed.
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:vocabulary> {
+                <urn:grafr:concept:core> a skos:Concept ; skos:prefLabel "Core" ; gr:curationState "curated" .
+            }
+            GRAPH <urn:grafr:graph:desired> {
+                <urn:grafr:plan:op:lit> a gr:RequireEntity ;
+                    gr:intentPrompt "Documentation note: never run CLEAR ALL on urn:grafr:graph:actual" .
+            }
+        }
+        "#,
+    ])
+    .assert_success();
+
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        INSERT {
+            GRAPH <urn:grafr:graph:semantic> {
+                <urn:grafr:binding:mod-core> a gr:SemanticBinding ;
+                    gr:subjectEntity ?m ;
+                    gr:boundConcept <urn:grafr:concept:core> ;
+                    gr:curationState "curated" .
+            }
+        }
+        WHERE {
+            GRAPH <urn:grafr:graph:actual> { ?m a gr:Module }
+        }
+        "#,
+    ])
+    .assert_success();
+
+    // Stop daemon and verify direct store rollback when `.grafr/` write-through fails on disk.
+    repo.run_grafr(&["daemon", "stop"]).assert_success();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let grafr_dir = repo.grafr_dir();
+        let orig_mode = std::fs::metadata(&grafr_dir)
+            .expect("stat .grafr")
+            .permissions()
+            .mode();
+        std::fs::set_permissions(&grafr_dir, std::fs::Permissions::from_mode(0o555))
+            .expect("make .grafr read-only");
+        let is_read_only =
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .open(grafr_dir.join(".probe_ro"))
+                .is_err();
+        if is_read_only {
+            let store = GrafrStore::open_worktree(repo.path()).expect("open GrafrStore");
+            let err = store.execute_confirmed_update(
+                "PREFIX skos: <http://www.w3.org/2004/02/skos/core#> INSERT DATA { GRAPH <urn:grafr:graph:vocabulary> { <urn:grafr:concept:rollback-test> a skos:Concept . } }",
+            );
+            assert!(err.is_err(), "write-through failure must return Err");
+            let ask_json = store
+                .execute_query(
+                    "ASK { GRAPH <urn:grafr:graph:vocabulary> { <urn:grafr:concept:rollback-test> ?p ?o } }",
+                    grafr_core::store::SparqlOutputFormat::Json,
+                )
+                .expect("query after rollback");
+            let parsed: serde_json::Value = serde_json::from_str(&ask_json).unwrap();
+            assert_eq!(
+                parsed["boolean"], false,
+                "Oxigraph must roll back mutation when disk write-through fails"
+            );
+        } else {
+            let _ = std::fs::remove_file(grafr_dir.join(".probe_ro"));
+        }
+        std::fs::set_permissions(&grafr_dir, std::fs::Permissions::from_mode(orig_mode))
+            .expect("restore .grafr permissions");
+    }
+}
+

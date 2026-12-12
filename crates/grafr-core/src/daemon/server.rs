@@ -70,16 +70,18 @@ struct ActivityTracker {
     has_served_session: AtomicBool,
     last_activity: Mutex<Instant>,
     idle_timeout: Mutex<Duration>,
+    idle_disabled: bool,
     wakeup: Notify,
 }
 
 impl ActivityTracker {
-    fn new(initial_idle_timeout: Duration) -> Self {
+    fn new(initial_idle_timeout: Duration, idle_disabled: bool) -> Self {
         Self {
             active_sessions: AtomicUsize::new(0),
             has_served_session: AtomicBool::new(false),
             last_activity: Mutex::new(Instant::now()),
             idle_timeout: Mutex::new(initial_idle_timeout),
+            idle_disabled,
             wakeup: Notify::new(),
         }
     }
@@ -103,6 +105,9 @@ impl ActivityTracker {
     }
 
     fn idle_remaining(&self) -> Option<Duration> {
+        if self.idle_disabled {
+            return Some(Duration::from_secs(86_400));
+        }
         let configured = *self.idle_timeout.lock().expect("lock idle_timeout");
         let effective = if self.has_served_session.load(Ordering::SeqCst) {
             configured
@@ -178,6 +183,9 @@ struct SharedDaemonState {
     events_tx: broadcast::Sender<ControlPlaneEvent>,
     event_seq: AtomicU64,
     cached_verification: Mutex<CachedVerificationSummary>,
+    watcher_running: AtomicBool,
+    watcher_dirty: AtomicBool,
+    watcher_pending_paths: Mutex<BTreeSet<PathBuf>>,
 }
 
 /// Thread-safe handle to the running per-worktree daemon state shared with MCP and HTTP handlers.
@@ -333,6 +341,24 @@ pub async fn run_worktree_daemon_with_options(
     worktree_root: &Path,
     options: DaemonServerOptions,
 ) -> Result<(), DaemonServerError> {
+    run_worktree_daemon_inner(worktree_root, options, false).await
+}
+
+/// Runs the per-worktree daemon in foreground mode (`grafr serve --foreground`), disabling
+/// the inactivity idle timeout and handling Ctrl-C cleanly inside the daemon event loop so
+/// `.grafr/daemon.sock` and `.grafr/daemon.json` are removed during graceful teardown.
+pub async fn run_worktree_daemon_foreground(
+    worktree_root: &Path,
+    options: DaemonServerOptions,
+) -> Result<(), DaemonServerError> {
+    run_worktree_daemon_inner(worktree_root, options, true).await
+}
+
+async fn run_worktree_daemon_inner(
+    worktree_root: &Path,
+    options: DaemonServerOptions,
+    foreground: bool,
+) -> Result<(), DaemonServerError> {
     let DaemonServerOptions {
         indexer,
         http_router_factory,
@@ -355,6 +381,9 @@ pub async fn run_worktree_daemon_with_options(
         Err(std::fs::TryLockError::Error(io_err)) => return Err(DaemonServerError::Io(io_err)),
     }
 
+    // Non-fatally wire local `merge.grafr-rdf.driver` on fresh teammate clones running `grafr verify` or `grafr serve`.
+    let _ = crate::scaffold::ensure_git_merge_driver_configured(&canonical_root);
+
     // 2. Load `.grafr/config.toml` (falling back to defaults if absent).
     let config_path = grafr_dir.join("config.toml");
     let config = if config_path.is_file() {
@@ -368,11 +397,8 @@ pub async fn run_worktree_daemon_with_options(
     // 3. Exclusively open the worktree's RocksDB-backed Oxigraph cache.
     let store = GrafrStore::open_worktree(&canonical_root)?;
 
-    // 4. Bind `127.0.0.1:<preferred_port>`, automatically falling back to a free loopback port if occupied.
-    let tcp_listener = match TcpListener::bind(("127.0.0.1", preferred_port)).await {
-        Ok(listener) => listener,
-        Err(_) => TcpListener::bind(("127.0.0.1", 0)).await?,
-    };
+    // 4. Bind `127.0.0.1:<preferred_port>`, probing sequentially `preferred_port + 1 ..= + 64` before OS port `0`.
+    let tcp_listener = bind_loopback_tcp_listener(preferred_port).await?;
     let bound_port = tcp_listener.local_addr()?.port();
 
     // 5. Bind per-worktree local IPC endpoint (Unix socket `.grafr/daemon.sock` with `0600`
@@ -394,7 +420,7 @@ pub async fn run_worktree_daemon_with_options(
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let (events_tx, _) = broadcast::channel(256);
-    let activity = Arc::new(ActivityTracker::new(idle_timeout));
+    let activity = Arc::new(ActivityTracker::new(idle_timeout, foreground));
     let (_fs_watcher, mut watch_rx) =
         start_worktree_watcher(&canonical_root, &config.project.exclude);
     let state = Arc::new(SharedDaemonState {
@@ -413,6 +439,9 @@ pub async fn run_worktree_daemon_with_options(
         events_tx,
         event_seq: AtomicU64::new(0),
         cached_verification: Mutex::new(CachedVerificationSummary::default()),
+        watcher_running: AtomicBool::new(false),
+        watcher_dirty: AtomicBool::new(false),
+        watcher_pending_paths: Mutex::new(BTreeSet::new()),
     });
 
     let daemon_handle = DaemonHandle {
@@ -427,6 +456,15 @@ pub async fn run_worktree_daemon_with_options(
             })
             .await;
     });
+
+    let ctrl_c_fut = async {
+        if foreground {
+            let _ = tokio::signal::ctrl_c().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(ctrl_c_fut);
 
     // 7. Accept IPC clients, debounced filesystem/Git events, shutdown notifications,
     // and idle expiration while `axum` serves loopback HTTP (`/health`, `/mcp`, `/api/v1`).
@@ -443,6 +481,11 @@ pub async fn run_worktree_daemon_with_options(
                 if changed.is_err() || *shutdown_rx.borrow() {
                     break;
                 }
+            }
+
+            _ = &mut ctrl_c_fut, if foreground => {
+                let _ = state.shutdown_tx.send(true);
+                break;
             }
 
             accept_res = accept_ipc_connection(&mut ipc_listener) => {
@@ -462,7 +505,7 @@ pub async fn run_worktree_daemon_with_options(
                         changed_paths.extend(more);
                     }
                 }
-                handle_watched_filesystem_batch(&state, &changed_paths);
+                schedule_watched_filesystem_batch(&state, changed_paths, &mut active_tasks);
             }
 
             () = activity.wakeup.notified() => {
@@ -471,7 +514,7 @@ pub async fn run_worktree_daemon_with_options(
                 }
             }
 
-            () = tokio::time::sleep(sleep_dur) => {
+            () = tokio::time::sleep(sleep_dur), if !foreground => {
                 if activity.idle_remaining().is_none() {
                     break;
                 }
@@ -733,6 +776,92 @@ fn is_relevant_watched_path(
     }
 
     true
+}
+
+async fn bind_loopback_tcp_listener(preferred_port: u16) -> Result<TcpListener, std::io::Error> {
+    for offset in 0..=64u16 {
+        let Some(candidate) = preferred_port.checked_add(offset) else {
+            break;
+        };
+        if candidate == 0 {
+            continue;
+        }
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", candidate)).await {
+            return Ok(listener);
+        }
+    }
+    TcpListener::bind(("127.0.0.1", 0)).await
+}
+
+fn schedule_watched_filesystem_batch(
+    state: &Arc<SharedDaemonState>,
+    changed_paths: Vec<PathBuf>,
+    active_tasks: &mut tokio::task::JoinSet<()>,
+) {
+    if changed_paths.is_empty() {
+        return;
+    }
+    {
+        let mut pending = state
+            .watcher_pending_paths
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        pending.extend(changed_paths);
+    }
+    state.watcher_dirty.store(true, Ordering::SeqCst);
+
+    if state
+        .watcher_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        let st = Arc::clone(state);
+        active_tasks.spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || run_coalesced_watcher_batches(st)).await;
+        });
+    }
+}
+
+struct WatcherRunningGuard<'a>(&'a AtomicBool);
+
+impl Drop for WatcherRunningGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn run_coalesced_watcher_batches(state: Arc<SharedDaemonState>) {
+    let mut running_guard = Some(WatcherRunningGuard(&state.watcher_running));
+    loop {
+        if *state.shutdown_tx.borrow() {
+            break;
+        }
+        state.watcher_dirty.store(false, Ordering::SeqCst);
+        let batch: Vec<PathBuf> = {
+            let mut pending = state
+                .watcher_pending_paths
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            std::mem::take(&mut *pending).into_iter().collect()
+        };
+        if !batch.is_empty() {
+            handle_watched_filesystem_batch(&state, &batch);
+        }
+        if !state.watcher_dirty.load(Ordering::SeqCst) {
+            drop(running_guard.take());
+            if !state.watcher_dirty.load(Ordering::SeqCst) || *state.shutdown_tx.borrow() {
+                break;
+            }
+            if state
+                .watcher_running
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                break;
+            }
+            running_guard = Some(WatcherRunningGuard(&state.watcher_running));
+        }
+    }
 }
 
 fn handle_watched_filesystem_batch(state: &SharedDaemonState, changed_paths: &[PathBuf]) {
@@ -1009,11 +1138,12 @@ async fn loopback_auth_and_activity_middleware(
 ) -> Response {
     let _session_guard = handle.enter_activity_session();
     let headers = req.headers();
+    let expected_port = handle.port();
 
-    if !is_allowed_loopback_host(headers) {
+    if !is_allowed_loopback_host(headers, expected_port) {
         return forbidden_json_response("forbidden: missing or non-loopback Host header");
     }
-    if !is_allowed_loopback_origin(headers) {
+    if !is_allowed_loopback_origin(headers, expected_port) {
         return forbidden_json_response("forbidden: cross-origin or null Origin header");
     }
 
@@ -1031,7 +1161,7 @@ async fn loopback_auth_and_activity_middleware(
 }
 
 fn is_unauthenticated_bootstrap_route(method: &Method, path: &str) -> bool {
-    if (method == Method::POST || method == Method::DELETE) && path == "/api/v1/auth/session" {
+    if method == Method::POST && path == "/api/v1/auth/session" {
         return true;
     }
     if (method == Method::GET || method == Method::HEAD)
@@ -1092,21 +1222,29 @@ fn unauthorized_json_response(reason: &str) -> Response {
         .into_response()
 }
 
-fn is_allowed_loopback_host(headers: &HeaderMap) -> bool {
-    let Some(host_val) = headers.get(header::HOST) else {
+fn is_allowed_loopback_host(headers: &HeaderMap, expected_port: u16) -> bool {
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let Some(host_val) = hosts.next() else {
         return false;
     };
+    if hosts.next().is_some() {
+        return false;
+    }
     let Ok(host_str) = host_val.to_str() else {
         return false;
     };
     let trimmed = host_str.trim();
-    !trimmed.is_empty() && is_loopback_authority(trimmed)
+    !trimmed.is_empty() && is_loopback_authority_for_port(trimmed, expected_port, Some(80))
 }
 
-fn is_allowed_loopback_origin(headers: &HeaderMap) -> bool {
-    let Some(origin_val) = headers.get(header::ORIGIN) else {
+fn is_allowed_loopback_origin(headers: &HeaderMap, expected_port: u16) -> bool {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let Some(origin_val) = origins.next() else {
         return true;
     };
+    if origins.next().is_some() {
+        return false;
+    }
     let Ok(origin_str) = origin_val.to_str() else {
         return false;
     };
@@ -1114,23 +1252,63 @@ fn is_allowed_loopback_origin(headers: &HeaderMap) -> bool {
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
         return false;
     }
+
+    #[cfg(debug_assertions)]
+    if matches_vite_dev_origin(trimmed) {
+        return true;
+    }
+
     let Some((scheme, rest)) = trimmed.split_once("://") else {
         return false;
     };
-    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
-        return false;
-    }
-    if let Some((authority, tail)) = rest.split_once('/') {
-        tail.is_empty() && is_loopback_authority(authority)
+    let default_port = if scheme.eq_ignore_ascii_case("http") {
+        Some(80)
+    } else if scheme.eq_ignore_ascii_case("https") {
+        Some(443)
     } else {
-        is_loopback_authority(rest)
+        return false;
+    };
+    if let Some((authority, tail)) = rest.split_once('/') {
+        tail.is_empty() && is_loopback_authority_for_port(authority, expected_port, default_port)
+    } else {
+        is_loopback_authority_for_port(rest, expected_port, default_port)
     }
 }
 
-fn is_loopback_authority(authority: &str) -> bool {
+#[cfg(debug_assertions)]
+fn matches_vite_dev_origin(origin: &str) -> bool {
+    let Ok(raw_dev) = std::env::var("GRAFR_VITE_DEV_URL") else {
+        return false;
+    };
+    let candidate = raw_dev.trim().trim_end_matches('/');
+    if candidate.is_empty() || candidate.eq_ignore_ascii_case("null") {
+        return false;
+    }
+    let Some((scheme, rest)) = candidate.split_once("://") else {
+        return false;
+    };
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        || rest.is_empty()
+        || rest.contains('/')
+        || rest.contains('?')
+        || rest.contains('#')
+        || rest.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    origin == candidate
+}
+
+fn is_loopback_authority_for_port(
+    authority: &str,
+    expected_port: u16,
+    default_port: Option<u16>,
+) -> bool {
     if authority.is_empty()
         || authority.contains('@')
         || authority.contains('/')
+        || authority.contains('?')
+        || authority.contains('#')
         || authority.chars().any(char::is_whitespace)
     {
         return false;
@@ -1143,8 +1321,8 @@ fn is_loopback_authority(authority: &str) -> bool {
             return false;
         }
         return match rest.strip_prefix(':') {
-            None => rest.is_empty(),
-            Some(port_str) => !port_str.is_empty() && port_str.parse::<u16>().is_ok(),
+            None => rest.is_empty() && default_port == Some(expected_port),
+            Some(port_str) => parse_exact_port(port_str, expected_port),
         };
     }
     let (host, opt_port) = match authority.split_once(':') {
@@ -1155,9 +1333,13 @@ fn is_loopback_authority(authority: &str) -> bool {
         return false;
     }
     match opt_port {
-        None => true,
-        Some(port_str) => !port_str.is_empty() && port_str.parse::<u16>().is_ok(),
+        None => default_port == Some(expected_port),
+        Some(port_str) => parse_exact_port(port_str, expected_port),
     }
+}
+
+fn parse_exact_port(port_str: &str, expected_port: u16) -> bool {
+    !port_str.is_empty() && !port_str.starts_with('0') && port_str.parse::<u16>() == Ok(expected_port)
 }
 
 #[cfg(unix)]
