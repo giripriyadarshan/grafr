@@ -8,7 +8,8 @@ use crate::contracts::{
     normalize_rpc_or_topic_key,
 };
 use crate::languages::queries::{
-    apply_custom_scm_queries, bundled_typescript_query, run_bundled_query,
+    BundledQueryIndex, apply_custom_scm_queries, bundled_typescript_query,
+    collect_bundled_query_index,
 };
 use crate::languages::{
     blake3_digest, find_next_top_level_decl_offset, node_text, normalize_code_fragment,
@@ -59,10 +60,19 @@ pub fn extract_ts_or_js_with_queries(
 
     let root = tree.root_node();
     let has_parse_error = root.has_error();
-    let _ = run_bundled_query(bundled_typescript_query(kind), root, source);
+    let query_index = collect_bundled_query_index(bundled_typescript_query(kind), root, source);
     let mut imports = Vec::new();
     let mut items = Vec::new();
-    collect_ts_items(root, source, 0, kind, false, &mut imports, &mut items);
+    collect_ts_items(
+        root,
+        source,
+        0,
+        kind,
+        false,
+        &query_index,
+        &mut imports,
+        &mut items,
+    );
     if has_parse_error {
         resync_ts_errored_siblings(root, source, 0, kind, &lang, &mut imports, &mut items);
     }
@@ -110,239 +120,326 @@ pub fn extract_ts_or_js_with_queries(
     }
 }
 
-fn collect_ts_items(
-    parent: Node<'_>,
+fn collect_ts_items<'tree>(
+    parent: Node<'tree>,
     source: &str,
     base_offset: usize,
     kind: FileKind,
     exported: bool,
+    query_index: &BundledQueryIndex<'_, 'tree>,
     imports: &mut Vec<RawImport>,
     out: &mut Vec<TsEntityItem>,
 ) {
     let mut cursor = parent.walk();
     for child in parent.children(&mut cursor) {
-        match child.kind() {
-            "import_statement" => {
-                parse_ts_import_statement(child, source, imports);
-            }
-            "export_statement" => {
-                if child.child_by_field_name("source").is_some() {
-                    parse_ts_reexport_statement(child, source, imports);
-                } else {
-                    collect_ts_items(child, source, base_offset, kind, true, imports, out);
+        if let Some(qmatch) = query_index.match_for_node(child) {
+            match qmatch.tag {
+                "import" => {
+                    parse_ts_import_statement(
+                        child,
+                        qmatch.sub_capture("import_source"),
+                        source,
+                        imports,
+                    );
                 }
-            }
-            "interface_declaration" | "type_alias_declaration" | "enum_declaration" => {
-                if let Some(name_node) = child.child_by_field_name("name") {
-                    let short_name = node_text(name_node, source).trim().to_string();
-                    if !short_name.is_empty() {
-                        let sig = normalize_code_fragment(node_text(child, source), kind);
-                        let body_norm = child
-                            .child_by_field_name("body")
-                            .or_else(|| child.child_by_field_name("value"))
-                            .map(|b| normalize_code_fragment(node_text(b, source), kind))
-                            .unwrap_or_else(|| sig.clone());
-                        let mut refs = Vec::new();
-                        collect_ts_type_refs(child, source, &short_name, &mut refs);
-                        out.push(TsEntityItem {
-                            entity: ExtractedEntity {
-                                qualified_name: short_name.clone(),
-                                short_name,
-                                enclosing_type: None,
-                                kind: EntityKind::TypeDefinition,
-                                visibility: if exported {
-                                    Visibility::Public
-                                } else {
-                                    Visibility::Private
-                                },
-                                signature: sig,
-                                body_digest: blake3_digest(&body_norm),
-                                references: refs,
-                                local_var_types: Vec::new(),
-                                role_signals: Vec::new(),
-                                contracts: Vec::new(),
-                            },
-                            span: (
-                                base_offset + child.start_byte(),
-                                base_offset + child.end_byte(),
-                            ),
-                            has_body: true,
-                        });
+                "export" => {
+                    if child.child_by_field_name("source").is_some() {
+                        parse_ts_reexport_statement(child, source, imports);
+                    } else {
+                        collect_ts_items(
+                            child,
+                            source,
+                            base_offset,
+                            kind,
+                            true,
+                            query_index,
+                            imports,
+                            out,
+                        );
                     }
                 }
-            }
-            "class_declaration" => {
-                if let Some(name_node) = child.child_by_field_name("name") {
-                    let class_name = node_text(name_node, source).trim().to_string();
-                    if !class_name.is_empty() {
-                        let body_node = child.child_by_field_name("body");
-                        let header_raw = match body_node {
-                            Some(b) => source.get(child.start_byte()..b.start_byte()).unwrap_or(""),
-                            None => node_text(child, source),
-                        };
-                        let sig = normalize_code_fragment(header_raw, kind);
-                        let body_norm = body_node
-                            .map(|b| normalize_code_fragment(node_text(b, source), kind))
-                            .unwrap_or_else(|| sig.clone());
-                        let class_vis = if exported {
-                            Visibility::Public
-                        } else {
-                            Visibility::Private
-                        };
-                        let mut class_refs = Vec::new();
-                        collect_ts_type_refs(child, source, &class_name, &mut class_refs);
-                        out.push(TsEntityItem {
-                            entity: ExtractedEntity {
-                                qualified_name: class_name.clone(),
-                                short_name: class_name.clone(),
-                                enclosing_type: None,
-                                kind: EntityKind::TypeDefinition,
-                                visibility: class_vis,
-                                signature: sig,
-                                body_digest: blake3_digest(&body_norm),
-                                references: class_refs,
-                                local_var_types: Vec::new(),
-                                role_signals: Vec::new(),
-                                contracts: Vec::new(),
-                            },
-                            span: (
-                                base_offset + child.start_byte(),
-                                base_offset + child.end_byte(),
-                            ),
-                            has_body: true,
-                        });
-
-                        if let Some(body) = body_node {
-                            collect_ts_class_methods(
-                                body,
-                                source,
-                                base_offset,
-                                kind,
-                                &class_name,
-                                class_vis,
-                                out,
-                            );
+                "type_def" => {
+                    let name_opt = qmatch
+                        .sub_capture("type_name")
+                        .or_else(|| child.child_by_field_name("name"));
+                    if let Some(name_node) = name_opt {
+                        let short_name = node_text(name_node, source).trim().to_string();
+                        if !short_name.is_empty() {
+                            let sig = normalize_code_fragment(node_text(child, source), kind);
+                            let body_norm = child
+                                .child_by_field_name("body")
+                                .or_else(|| child.child_by_field_name("value"))
+                                .map(|b| normalize_code_fragment(node_text(b, source), kind))
+                                .unwrap_or_else(|| sig.clone());
+                            let mut refs = Vec::new();
+                            collect_ts_type_refs(child, source, &short_name, &mut refs);
+                            out.push(TsEntityItem {
+                                entity: ExtractedEntity {
+                                    qualified_name: short_name.clone(),
+                                    short_name,
+                                    enclosing_type: None,
+                                    kind: EntityKind::TypeDefinition,
+                                    visibility: if exported {
+                                        Visibility::Public
+                                    } else {
+                                        Visibility::Private
+                                    },
+                                    signature: sig,
+                                    body_digest: blake3_digest(&body_norm),
+                                    references: refs,
+                                    local_var_types: Vec::new(),
+                                    role_signals: Vec::new(),
+                                    contracts: Vec::new(),
+                                },
+                                span: (
+                                    base_offset + child.start_byte(),
+                                    base_offset + child.end_byte(),
+                                ),
+                                has_body: true,
+                            });
                         }
                     }
                 }
-            }
-            "function_declaration" | "generator_function_declaration" | "function_signature" => {
-                let body_node = child.child_by_field_name("body");
-                let is_sig_only = child.kind() == "function_signature";
-                if !(child.has_error() && body_node.is_none() && !is_sig_only)
-                    && let Some(name_node) = child.child_by_field_name("name")
-                {
-                    let short_name = node_text(name_node, source).trim().to_string();
-                    if !short_name.is_empty() {
-                        let header_raw = match body_node {
-                            Some(b) => source.get(child.start_byte()..b.start_byte()).unwrap_or(""),
-                            None => node_text(child, source),
-                        };
-                        let sig = normalize_code_fragment(header_raw, kind);
-                        let body_norm = body_node
-                            .map(|b| normalize_code_fragment(node_text(b, source), kind))
-                            .unwrap_or_else(|| sig.clone());
-
-                        let mut local_var_types = Vec::new();
-                        let mut references = Vec::new();
-                        let mut role_signals = Vec::new();
-                        let mut contracts = Vec::new();
-                        collect_ts_callable_refs(
-                            child,
-                            source,
-                            &mut role_signals,
-                            &mut contracts,
-                            &mut local_var_types,
-                            &mut references,
-                        );
-                        contracts.sort();
-                        contracts.dedup();
-
-                        out.push(TsEntityItem {
-                            entity: ExtractedEntity {
-                                qualified_name: short_name.clone(),
-                                short_name,
-                                enclosing_type: None,
-                                kind: EntityKind::Callable,
-                                visibility: if exported {
-                                    Visibility::Public
-                                } else {
-                                    Visibility::Private
+                "class_def" => {
+                    let name_opt = qmatch
+                        .sub_capture("class_name")
+                        .or_else(|| child.child_by_field_name("name"));
+                    if let Some(name_node) = name_opt {
+                        let class_name = node_text(name_node, source).trim().to_string();
+                        if !class_name.is_empty() {
+                            let body_node = child.child_by_field_name("body");
+                            let header_raw = match body_node {
+                                Some(b) => source.get(child.start_byte()..b.start_byte()).unwrap_or(""),
+                                None => node_text(child, source),
+                            };
+                            let sig = normalize_code_fragment(header_raw, kind);
+                            let body_norm = body_node
+                                .map(|b| normalize_code_fragment(node_text(b, source), kind))
+                                .unwrap_or_else(|| sig.clone());
+                            let class_vis = if exported {
+                                Visibility::Public
+                            } else {
+                                Visibility::Private
+                            };
+                            let mut class_refs = Vec::new();
+                            collect_ts_type_refs(child, source, &class_name, &mut class_refs);
+                            out.push(TsEntityItem {
+                                entity: ExtractedEntity {
+                                    qualified_name: class_name.clone(),
+                                    short_name: class_name.clone(),
+                                    enclosing_type: None,
+                                    kind: EntityKind::TypeDefinition,
+                                    visibility: class_vis,
+                                    signature: sig,
+                                    body_digest: blake3_digest(&body_norm),
+                                    references: class_refs,
+                                    local_var_types: Vec::new(),
+                                    role_signals: Vec::new(),
+                                    contracts: Vec::new(),
                                 },
-                                signature: sig,
-                                body_digest: blake3_digest(&body_norm),
-                                references,
-                                local_var_types,
-                                role_signals,
-                                contracts,
-                            },
-                            span: (
-                                base_offset + child.start_byte(),
-                                base_offset + child.end_byte(),
-                            ),
-                            has_body: body_node.is_some(),
-                        });
+                                span: (
+                                    base_offset + child.start_byte(),
+                                    base_offset + child.end_byte(),
+                                ),
+                                has_body: true,
+                            });
+
+                            if let Some(body) = body_node {
+                                collect_ts_class_methods(
+                                    body,
+                                    source,
+                                    base_offset,
+                                    kind,
+                                    &class_name,
+                                    class_vis,
+                                    query_index,
+                                    out,
+                                );
+                            }
+                        }
                     }
                 }
-                if child.has_error() {
-                    recover_ts_errored_subtree(child, source, base_offset, kind, imports, out);
+                "callable" | "callable_sig" => {
+                    let body_node = child.child_by_field_name("body");
+                    let is_sig_only =
+                        qmatch.tag == "callable_sig" || child.kind() == "function_signature";
+                    let name_opt = qmatch
+                        .sub_capture("fn_name")
+                        .or_else(|| child.child_by_field_name("name"));
+                    if !(child.has_error() && body_node.is_none() && !is_sig_only)
+                        && let Some(name_node) = name_opt
+                    {
+                        let short_name = node_text(name_node, source).trim().to_string();
+                        if !short_name.is_empty() {
+                            let header_raw = match body_node {
+                                Some(b) => source.get(child.start_byte()..b.start_byte()).unwrap_or(""),
+                                None => node_text(child, source),
+                            };
+                            let sig = normalize_code_fragment(header_raw, kind);
+                            let body_norm = body_node
+                                .map(|b| normalize_code_fragment(node_text(b, source), kind))
+                                .unwrap_or_else(|| sig.clone());
+
+                            let mut local_var_types = Vec::new();
+                            let mut references = Vec::new();
+                            let mut role_signals = Vec::new();
+                            let mut contracts = Vec::new();
+                            collect_ts_callable_refs(
+                                child,
+                                source,
+                                &mut role_signals,
+                                &mut contracts,
+                                &mut local_var_types,
+                                &mut references,
+                            );
+                            contracts.sort();
+                            contracts.dedup();
+
+                            out.push(TsEntityItem {
+                                entity: ExtractedEntity {
+                                    qualified_name: short_name.clone(),
+                                    short_name,
+                                    enclosing_type: None,
+                                    kind: EntityKind::Callable,
+                                    visibility: if exported {
+                                        Visibility::Public
+                                    } else {
+                                        Visibility::Private
+                                    },
+                                    signature: sig,
+                                    body_digest: blake3_digest(&body_norm),
+                                    references,
+                                    local_var_types,
+                                    role_signals,
+                                    contracts,
+                                },
+                                span: (
+                                    base_offset + child.start_byte(),
+                                    base_offset + child.end_byte(),
+                                ),
+                                has_body: body_node.is_some(),
+                            });
+                        }
+                    }
+                    if child.has_error() {
+                        recover_ts_errored_subtree(
+                            child,
+                            source,
+                            base_offset,
+                            kind,
+                            query_index,
+                            imports,
+                            out,
+                        );
+                    }
                 }
-            }
-            "lexical_declaration" | "variable_declaration" => {
-                collect_ts_variable_callables_and_requires(
-                    child,
-                    source,
-                    base_offset,
-                    kind,
-                    exported,
-                    imports,
-                    out,
-                );
-                if child.has_error() {
-                    recover_ts_errored_subtree(child, source, base_offset, kind, imports, out);
+                "var_decl" => {
+                    collect_ts_variable_callables_and_requires(
+                        child,
+                        source,
+                        base_offset,
+                        kind,
+                        exported,
+                        imports,
+                        out,
+                    );
+                    if child.has_error() {
+                        recover_ts_errored_subtree(
+                            child,
+                            source,
+                            base_offset,
+                            kind,
+                            query_index,
+                            imports,
+                            out,
+                        );
+                    }
                 }
+                _ => {}
             }
-            _ if child.has_error() => {
-                recover_ts_errored_subtree(child, source, base_offset, kind, imports, out);
-            }
-            _ => {}
+        } else if child.has_error() {
+            recover_ts_errored_subtree(
+                child,
+                source,
+                base_offset,
+                kind,
+                query_index,
+                imports,
+                out,
+            );
         }
     }
 }
 
-fn recover_ts_errored_subtree(
-    node: Node<'_>,
+fn recover_ts_errored_subtree<'tree>(
+    node: Node<'tree>,
     source: &str,
     base_offset: usize,
     kind: FileKind,
+    query_index: &BundledQueryIndex<'_, 'tree>,
     imports: &mut Vec<RawImport>,
     out: &mut Vec<TsEntityItem>,
 ) {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
+        if let Some(qmatch) = query_index.match_for_node(child) {
+            match qmatch.tag {
+                "export" => {
+                    collect_ts_items(
+                        child,
+                        source,
+                        base_offset,
+                        kind,
+                        true,
+                        query_index,
+                        imports,
+                        out,
+                    );
+                    continue;
+                }
+                "class_def" | "type_def" | "callable" | "callable_sig" => {
+                    collect_ts_items(
+                        node,
+                        source,
+                        base_offset,
+                        kind,
+                        false,
+                        query_index,
+                        imports,
+                        out,
+                    );
+                    return;
+                }
+                _ => {}
+            }
+        }
         match child.kind() {
-            "export_statement" => {
-                collect_ts_items(child, source, base_offset, kind, true, imports, out);
-            }
-            "class_declaration"
-            | "interface_declaration"
-            | "type_alias_declaration"
-            | "enum_declaration"
-            | "function_declaration"
-            | "function_signature" => {
-                collect_ts_items(node, source, base_offset, kind, false, imports, out);
-                return;
-            }
             "ERROR"
             | "statement_block"
             | "formal_parameters"
             | "object"
             | "expression_statement"
             | "parenthesized_expression" => {
-                recover_ts_errored_subtree(child, source, base_offset, kind, imports, out);
+                recover_ts_errored_subtree(
+                    child,
+                    source,
+                    base_offset,
+                    kind,
+                    query_index,
+                    imports,
+                    out,
+                );
             }
             _ if child.has_error() => {
-                recover_ts_errored_subtree(child, source, base_offset, kind, imports, out);
+                recover_ts_errored_subtree(
+                    child,
+                    source,
+                    base_offset,
+                    kind,
+                    query_index,
+                    imports,
+                    out,
+                );
             }
             _ => {}
         }
@@ -538,12 +635,15 @@ fn resync_ts_errored_siblings(
             let _ = parser.set_language(lang);
             if let Some(sub_tree) = parser.parse(suffix, None) {
                 let sub_root = sub_tree.root_node();
+                let sub_index =
+                    collect_bundled_query_index(bundled_typescript_query(kind), sub_root, suffix);
                 collect_ts_items(
                     sub_root,
                     suffix,
                     next_base,
                     kind,
                     false,
+                    &sub_index,
                     imports,
                     entities,
                 );
@@ -563,8 +663,13 @@ fn resync_ts_errored_siblings(
     }
 }
 
-fn parse_ts_import_statement(node: Node<'_>, source: &str, imports: &mut Vec<RawImport>) {
-    let Some(src_node) = node.child_by_field_name("source") else {
+fn parse_ts_import_statement(
+    node: Node<'_>,
+    source_cap: Option<Node<'_>>,
+    source: &str,
+    imports: &mut Vec<RawImport>,
+) {
+    let Some(src_node) = source_cap.or_else(|| node.child_by_field_name("source")) else {
         return;
     };
     let module_spec = unquote_string(node_text(src_node, source));
@@ -676,21 +781,23 @@ fn parse_ts_import_clause(clause: &str, module_spec: &str, imports: &mut Vec<Raw
     }
 }
 
-fn collect_ts_class_methods(
-    body: Node<'_>,
+fn collect_ts_class_methods<'tree>(
+    body: Node<'tree>,
     source: &str,
     base_offset: usize,
     kind: FileKind,
     class_name: &str,
     class_vis: Visibility,
+    query_index: &BundledQueryIndex<'_, 'tree>,
     out: &mut Vec<TsEntityItem>,
 ) {
     let mut cursor = body.walk();
     for member in body.children(&mut cursor) {
-        if matches!(
-            member.kind(),
-            "method_definition" | "method_signature" | "abstract_method_signature"
-        ) && let Some(name_node) = member.child_by_field_name("name")
+        if let Some(qmatch) = query_index.match_for_node(member)
+            && matches!(qmatch.tag, "method" | "method_sig")
+            && let Some(name_node) = qmatch
+                .sub_capture("method_name")
+                .or_else(|| member.child_by_field_name("name"))
         {
             let method_name = node_text(name_node, source).trim().to_string();
             if method_name.is_empty() || method_name == "constructor" {

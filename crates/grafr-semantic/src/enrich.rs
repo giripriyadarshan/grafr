@@ -568,6 +568,7 @@ fn parse_actual_enrichment_entities(
         }
         .to_string();
 
+        let outbound_rels = outbound_resolved.remove(&iri).unwrap_or_default();
         let input = EnrichmentEntityInput {
             entity_iri: iri,
             entity_kind,
@@ -575,10 +576,7 @@ fn parse_actual_enrichment_entities(
             qualified_name: raw.qualified_name,
             signature: raw.signature,
             interface_fingerprint: raw.fp,
-            outbound_resolved_relations: outbound_resolved
-                .get(&raw.repo_path)
-                .cloned()
-                .unwrap_or_default(),
+            outbound_resolved_relations: outbound_rels,
         };
 
         if is_module {
@@ -589,18 +587,9 @@ fn parse_actual_enrichment_entities(
         }
     }
 
-    // Fix outbound_resolved lookup key (was entity_iri, not repo_path!).
-    for item in &mut non_module_inputs {
-        item.outbound_resolved_relations = outbound_resolved
-            .remove(&item.entity_iri)
-            .unwrap_or_default();
-    }
     for item in module_inputs {
         if !files_with_symbols.contains(&item.repo_path) {
-            let mut m = item;
-            m.outbound_resolved_relations =
-                outbound_resolved.remove(&m.entity_iri).unwrap_or_default();
-            non_module_inputs.push(m);
+            non_module_inputs.push(item);
         }
     }
 

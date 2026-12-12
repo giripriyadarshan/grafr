@@ -1462,3 +1462,630 @@ export class BillingClient {
         "expected custom rust.scm @role.repository on store_invoice_record, got {role_rows:?}"
     );
 }
+
+#[test]
+fn bundled_scm_capture_parity_extracts_all_captured_rust_ts_js_and_python_constructs() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"scm-parity\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file("src/sub.rs", "pub fn sub_fn() -> bool {\n    true\n}\n");
+    repo.write_file(
+        "src/lib.rs",
+        r#"pub mod sub;
+use crate::sub::sub_fn;
+
+pub struct OrderItem {
+    pub id: u64,
+}
+
+pub enum ItemStatus {
+    Pending,
+    Shipped,
+}
+
+pub trait Chargeable {
+    fn amount_cents(&self) -> i64;
+    fn is_positive(&self) -> bool {
+        self.amount_cents() > 0
+    }
+}
+
+pub type OrderId = u64;
+
+impl Chargeable for OrderItem {
+    fn amount_cents(&self) -> i64 {
+        100
+    }
+}
+
+pub mod nested {
+    pub fn inner_helper() -> bool {
+        true
+    }
+}
+
+pub fn run_parity() -> bool {
+    sub_fn()
+}
+"#,
+    );
+
+    repo.write_file(
+        "web/package.json",
+        "{\n  \"name\": \"scm-web\",\n  \"version\": \"0.1.0\"\n}\n",
+    );
+    repo.write_file(
+        "web/src/helpers.ts",
+        "export function sharedHelper(): number {\n  return 1;\n}\n",
+    );
+    repo.write_file(
+        "web/src/parity.ts",
+        r#"import { sharedHelper } from './helpers';
+export { sharedHelper as reexportedHelper } from './helpers';
+
+export interface ParitySpec {
+  id: string;
+}
+
+export type ParityAlias = string | number;
+
+export enum ParityMode {
+  Fast,
+  Safe,
+}
+
+export function declaredSignature(x: number): number;
+export function declaredSignature(x: number | string): number {
+  return Number(x);
+}
+
+export function* genSequence(): Generator<number> {
+  yield sharedHelper();
+}
+
+export class ParityClient {
+  ping(): boolean {
+    return true;
+  }
+}
+
+export const arrowHelper = (): number => sharedHelper();
+"#,
+    );
+    repo.write_file(
+        "web/src/legacy.js",
+        r#"import { sharedHelper } from './helpers';
+
+export class JsRunner {
+  run() {
+    return sharedHelper();
+  }
+}
+
+export function* jsGen() {
+  yield 1;
+}
+
+export var legacyArrow = () => 42;
+"#,
+    );
+
+    repo.write_file(
+        "worker/pyproject.toml",
+        "[project]\nname = \"scm-worker\"\nversion = \"0.1.0\"\ndependencies = []\n",
+    );
+    repo.write_file("worker/util.py", "def util_step() -> int:\n    return 1\n");
+    repo.write_file(
+        "worker/parity.py",
+        r#"import math
+from .util import util_step
+
+
+def identity_dec(fn):
+    return fn
+
+
+class PyService:
+    @identity_dec
+    def execute(self) -> int:
+        return util_step()
+"#,
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    let entity_rows = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?ent WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?ent a gr:CodeEntity .
+            }
+        }
+        "#,
+    );
+    let entities: BTreeSet<String> = entity_rows.into_iter().map(|r| r["ent"].clone()).collect();
+
+    for expected in [
+        "urn:grafr:entity:src/lib.rs#OrderItem",
+        "urn:grafr:entity:src/lib.rs#ItemStatus",
+        "urn:grafr:entity:src/lib.rs#Chargeable",
+        "urn:grafr:entity:src/lib.rs#Chargeable::amount_cents",
+        "urn:grafr:entity:src/lib.rs#Chargeable::is_positive",
+        "urn:grafr:entity:src/lib.rs#OrderId",
+        "urn:grafr:entity:src/lib.rs#OrderItem::amount_cents",
+        "urn:grafr:entity:src/lib.rs#nested::inner_helper",
+        "urn:grafr:entity:src/lib.rs#run_parity",
+        "urn:grafr:entity:web/src/parity.ts#ParitySpec",
+        "urn:grafr:entity:web/src/parity.ts#ParityAlias",
+        "urn:grafr:entity:web/src/parity.ts#ParityMode",
+        "urn:grafr:entity:web/src/parity.ts#declaredSignature%28number%7Cstring%29",
+        "urn:grafr:entity:web/src/parity.ts#genSequence",
+        "urn:grafr:entity:web/src/parity.ts#ParityClient",
+        "urn:grafr:entity:web/src/parity.ts#ParityClient::ping",
+        "urn:grafr:entity:web/src/parity.ts#arrowHelper",
+        "urn:grafr:entity:web/src/legacy.js#JsRunner",
+        "urn:grafr:entity:web/src/legacy.js#JsRunner::run",
+        "urn:grafr:entity:web/src/legacy.js#jsGen",
+        "urn:grafr:entity:web/src/legacy.js#legacyArrow",
+        "urn:grafr:entity:worker/parity.py#PyService",
+        "urn:grafr:entity:worker/parity.py#PyService::execute",
+    ] {
+        assert!(
+            entities.contains(expected),
+            "missing expected bundled .scm extracted entity {expected}; entities={entities:?}"
+        );
+    }
+
+    let parity_ask = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            ASK {
+                GRAPH <urn:grafr:graph:actual> {
+                    <urn:grafr:entity:src/lib.rs> gr:dependsOn <urn:grafr:entity:src/sub.rs> .
+                    <urn:grafr:entity:src/lib.rs#run_parity> gr:calls <urn:grafr:entity:src/sub.rs#sub_fn> .
+                    <urn:grafr:entity:web/src/parity.ts> gr:dependsOn <urn:grafr:entity:web/src/helpers.ts> .
+                    <urn:grafr:entity:web/src/parity.ts#genSequence> gr:calls <urn:grafr:entity:web/src/helpers.ts#sharedHelper> .
+                    <urn:grafr:entity:web/src/parity.ts#arrowHelper> gr:calls <urn:grafr:entity:web/src/helpers.ts#sharedHelper> .
+                    <urn:grafr:entity:web/src/legacy.js#JsRunner::run> gr:calls <urn:grafr:entity:web/src/helpers.ts#sharedHelper> .
+                    <urn:grafr:entity:worker/parity.py> gr:dependsOn <urn:grafr:entity:worker/util.py> .
+                    <urn:grafr:entity:worker/parity.py#PyService::execute> gr:calls <urn:grafr:entity:worker/util.py#util_step> .
+                }
+            }
+            "#,
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(parity_ask["boolean"], true);
+}
+
+#[test]
+fn cargo_workspace_internal_crates_excluded_from_external_symbols_and_typedef_never_emits_calls() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        r#"[workspace]
+members = ["crates/*"]
+
+[workspace.dependencies]
+ws-core = { path = "crates/ws-core" }
+ws-shared = { path = "crates/ws-shared" }
+serde = "1.0"
+"#,
+    );
+    repo.write_file(
+        "crates/ws-core/Cargo.toml",
+        r#"[package]
+name = "ws-core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde.workspace = true
+"#,
+    );
+    repo.write_file(
+        "crates/ws-core/src/lib.rs",
+        r#"use serde::Serialize;
+
+#[derive(Serialize)]
+pub struct CoreRecord {
+    pub id: String,
+}
+
+pub fn core_helper() -> bool {
+    true
+}
+"#,
+    );
+    repo.write_file(
+        "crates/ws-api/Cargo.toml",
+        r#"[package]
+name = "ws-api"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ws-core.workspace = true
+ws-shared.workspace = true
+serde.workspace = true
+sqlx = "0.8"
+"#,
+    );
+    repo.write_file(
+        "crates/ws-api/src/lib.rs",
+        r#"use sqlx::PgPool;
+use ws_core::{CoreRecord, core_helper};
+use ws_shared::missing_subpath;
+
+pub struct ApiRepository {
+    pub pool: PgPool,
+    pub record: CoreRecord,
+    pub ext_pool: sqlx::PgPool,
+}
+
+pub fn handle_api() -> bool {
+    let _ = missing_subpath;
+    core_helper()
+}
+"#,
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    let ext_rows = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?ext ?pkg WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?ext a gr:ExternalSymbol ;
+                     gr:packageName ?pkg .
+            }
+        }
+        "#,
+    );
+    let pkgs: BTreeSet<String> = ext_rows.iter().map(|r| r["pkg"].clone()).collect();
+    assert!(
+        !pkgs.contains("ws-core")
+            && !pkgs.contains("ws_core")
+            && !pkgs.contains("ws-shared")
+            && !pkgs.contains("ws_shared"),
+        "internal workspace crates must never be minted as ExternalSymbols; got pkgs={pkgs:?}"
+    );
+    assert!(pkgs.contains("serde") && pkgs.contains("sqlx"));
+
+    // Verify no `dependsOn` from `crates/ws-api/Cargo.toml` points to internal Cargo ExternalSymbols,
+    // while in-repo cross-crate dependencies & calls resolve cleanly.
+    let ws_ask = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            ASK {
+                GRAPH <urn:grafr:graph:actual> {
+                    <urn:grafr:entity:crates/ws-api/src/lib.rs> gr:dependsOn <urn:grafr:entity:crates/ws-core/src/lib.rs> .
+                    <urn:grafr:entity:crates/ws-api/src/lib.rs#handle_api> gr:calls <urn:grafr:entity:crates/ws-core/src/lib.rs#core_helper> .
+                    <urn:grafr:entity:crates/ws-api/src/lib.rs#ApiRepository> gr:dependsOn <urn:grafr:ext:cargo:sqlx#PgPool> .
+                    <urn:grafr:entity:crates/ws-api/src/lib.rs#ApiRepository> gr:dependsOn <urn:grafr:entity:crates/ws-core/src/lib.rs#CoreRecord> .
+                }
+            }
+            "#,
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(ws_ask["boolean"], true);
+
+    // `gr:calls` has `rdfs:domain gr:Callable`: TypeDefinitions, Modules, and DataStores must NEVER emit `gr:calls`!
+    let bad_calls_rows = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?src ?dst WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                {
+                    ?src gr:calls ?dst .
+                } UNION {
+                    ?rel a gr:StructuralRelation ;
+                         gr:relationKind "calls" ;
+                         gr:relationSource ?src ;
+                         gr:relationTarget ?dst .
+                }
+                FILTER NOT EXISTS { ?src a gr:Callable . }
+            }
+        }
+        "#,
+    );
+    assert!(
+        bad_calls_rows.is_empty(),
+        "non-Callable entities must never emit gr:calls (ontology domain violation): {bad_calls_rows:?}"
+    );
+}
+
+#[test]
+fn python_overload_preserves_concrete_implementation_and_body_calls() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "worker/pyproject.toml",
+        "[project]\nname = \"py-overload\"\nversion = \"0.1.0\"\ndependencies = []\n",
+    );
+    repo.write_file(
+        "worker/parser.py",
+        r#"from typing import overload
+import typing
+
+
+def normalize_token(raw: str) -> str:
+    return raw.strip()
+
+
+@overload
+def parse_value(val: int) -> int: ...
+
+
+@typing.overload
+def parse_value(val: str) -> str: ...
+
+
+def parse_value(val: int | str) -> int | str:
+    return normalize_token(str(val))
+
+
+class RecordCodec:
+    @overload
+    def encode(self, item: int) -> str: ...
+
+    @overload
+    def encode(self, item: str) -> str: ...
+
+    def encode(self, item: int | str) -> str:
+        return normalize_token(str(item))
+"#,
+    );
+    repo.write_file(
+        "worker/stubs_only.py",
+        r#"from typing import overload
+
+
+@overload
+def stub_only(val: int) -> int: ...
+
+
+@overload
+def stub_only(val: str) -> str: ...
+"#,
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    let parser_ask = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            ASK {
+                GRAPH <urn:grafr:graph:actual> {
+                    <urn:grafr:entity:worker/parser.py#parse_value> a gr:Callable ;
+                        gr:calls <urn:grafr:entity:worker/parser.py#normalize_token> .
+                    <urn:grafr:entity:worker/parser.py#RecordCodec::encode> a gr:Callable ;
+                        gr:calls <urn:grafr:entity:worker/parser.py#normalize_token> .
+                }
+            }
+            "#,
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(
+        parser_ask["boolean"], true,
+        "concrete Python @overload implementations must preserve their calls and canonical IRIs"
+    );
+
+    let initial_meta = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?sig ?body WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                <urn:grafr:entity:worker/parser.py#parse_value> gr:signature ?sig ;
+                    gr:bodyDigest ?body .
+            }
+        }
+        "#,
+    );
+    assert_eq!(initial_meta.len(), 1);
+    assert!(
+        initial_meta[0]["sig"].contains("int | str"),
+        "expected concrete implementation signature rather than @overload stub, got {}",
+        initial_meta[0]["sig"]
+    );
+    let initial_body = initial_meta[0]["body"].clone();
+
+    // Edit concrete body and verify `bodyDigest` updates (proving concrete body is tracked, not `...` stub).
+    repo.write_file(
+        "worker/parser.py",
+        r#"from typing import overload
+import typing
+
+
+def normalize_token(raw: str) -> str:
+    return raw.strip()
+
+
+@overload
+def parse_value(val: int) -> int: ...
+
+
+@typing.overload
+def parse_value(val: str) -> str: ...
+
+
+def parse_value(val: int | str) -> int | str:
+    return normalize_token(str(val)).upper()
+
+
+class RecordCodec:
+    @overload
+    def encode(self, item: int) -> str: ...
+
+    @overload
+    def encode(self, item: str) -> str: ...
+
+    def encode(self, item: int | str) -> str:
+        return normalize_token(str(item))
+"#,
+    );
+    repo.run_grafr(&["index"]).assert_success();
+    let updated_meta = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?body WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                <urn:grafr:entity:worker/parser.py#parse_value> gr:bodyDigest ?body .
+            }
+        }
+        "#,
+    );
+    assert_ne!(updated_meta[0]["body"], initial_body);
+
+    // When only `@overload` stubs exist (no concrete impl), distinct overloads are disambiguated.
+    let stub_rows = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?ent WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?ent a gr:Callable .
+                FILTER(STRSTARTS(STR(?ent), "urn:grafr:entity:worker/stubs_only.py#stub_only%28"))
+            }
+        }
+        "#,
+    );
+    assert_eq!(stub_rows.len(), 2);
+}
+
+#[test]
+fn sql_custom_scm_binds_to_exact_statement_span_and_extracts_dml_queries() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "db/schema.sql",
+        r#"CREATE TABLE users (
+    id BIGINT PRIMARY KEY,
+    email TEXT NOT NULL
+);
+
+CREATE TABLE orders (
+    id BIGINT PRIMARY KEY,
+    user_id BIGINT NOT NULL
+);
+"#,
+    );
+    repo.write_file(
+        "db/queries.sql",
+        r#"SELECT id, user_id FROM orders WHERE user_id = 1;
+
+INSERT INTO orders (id, user_id) VALUES (1, 2);
+
+UPDATE users SET email = 'updated@example.com' WHERE id = 1;
+"#,
+    );
+    repo.write_file(
+        "worker/reader.py",
+        r#"def read_users(cur):
+    cur.execute("SELECT id, email FROM users")
+"#,
+    );
+    repo.write_file(
+        ".grafr/queries/sql.scm",
+        r#"
+(create_table
+  (object_reference name: (identifier) @tbl)
+  (#eq? @tbl "orders")) @role.repository
+"#,
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    // 1. Custom `sql.scm` must bind `@role.repository` strictly to `orders` (2nd statement), NOT `users` (1st)!
+    let sql_role_ask = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            ASK {
+                GRAPH <urn:grafr:graph:actual> {
+                    <urn:grafr:entity:db/schema.sql#orders> a gr:DataStore ;
+                        gr:hasRole gr:Repository .
+                }
+            }
+            "#,
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(sql_role_ask["boolean"], true);
+
+    let users_role_ask = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            ASK {
+                GRAPH <urn:grafr:graph:actual> {
+                    <urn:grafr:entity:db/schema.sql#users> gr:hasRole gr:Repository .
+                }
+            }
+            "#,
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(
+        users_role_ask["boolean"], false,
+        "custom sql.scm targeting `orders` must not bleed onto `users` due to coarse file spans"
+    );
+
+    // 2. Standalone DML `.sql` queries become `Callable` entities with `sql:<table>` contracts
+    // and cross-language `gr:communicatesVia` links to DDL `DataStore`s and app readers.
+    let dml_links_ask = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            ASK {
+                GRAPH <urn:grafr:graph:actual> {
+                    <urn:grafr:entity:db/queries.sql#select_orders> a gr:Callable ;
+                        gr:contractKey "sql:orders" ;
+                        gr:communicatesVia <urn:grafr:entity:db/schema.sql#orders> .
+                    <urn:grafr:entity:db/queries.sql#insert_orders> a gr:Callable ;
+                        gr:contractKey "sql:orders" ;
+                        gr:communicatesVia <urn:grafr:entity:db/schema.sql#orders> .
+                    <urn:grafr:entity:db/queries.sql#update_users> a gr:Callable ;
+                        gr:contractKey "sql:users" ;
+                        gr:communicatesVia <urn:grafr:entity:db/schema.sql#users> ;
+                        gr:communicatesVia <urn:grafr:entity:worker/reader.py#read_users> .
+                }
+            }
+            "#,
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(dml_links_ask["boolean"], true);
+}

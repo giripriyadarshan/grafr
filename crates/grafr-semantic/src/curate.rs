@@ -124,11 +124,8 @@ pub fn curate_promote(
                 continue;
             }
 
-            // Check if target is a `CodeEntity` IRI owning one or more bindings.
-            let entity_bindings: Vec<(&String, &BindingRecord)> = bindings
-                .iter()
-                .filter(|(_, b)| b.is_binding && b.subject_entity.as_deref() == Some(trimmed))
-                .collect();
+            // Check if target is a `CodeEntity` IRI (or Module IRI expanding to child entities).
+            let entity_bindings = collect_entity_or_module_bindings(&bindings, trimmed);
             if !entity_bindings.is_empty() {
                 for (b_iri, b) in entity_bindings {
                     target_bindings.insert(b_iri.clone());
@@ -308,10 +305,7 @@ pub fn curate_reject(
                 continue;
             }
 
-            let entity_bindings: Vec<(&String, &BindingRecord)> = bindings
-                .iter()
-                .filter(|(_, b)| b.is_binding && b.subject_entity.as_deref() == Some(trimmed))
-                .collect();
+            let entity_bindings = collect_entity_or_module_bindings(&bindings, trimmed);
             if !entity_bindings.is_empty() {
                 for (b_iri, b) in entity_bindings {
                     if !force && b.curation_state.as_deref() == Some("curated") {
@@ -634,6 +628,32 @@ pub fn curate_merge(
         preserved_alt_labels: preserved_alts,
         rewritten_bindings,
     })
+}
+
+fn collect_entity_or_module_bindings<'a>(
+    bindings: &'a BTreeMap<String, BindingRecord>,
+    target: &str,
+) -> Vec<(&'a String, &'a BindingRecord)> {
+    let direct: Vec<(&'a String, &'a BindingRecord)> = bindings
+        .iter()
+        .filter(|(_, b)| b.is_binding && b.subject_entity.as_deref() == Some(target))
+        .collect();
+    if !direct.is_empty() {
+        return direct;
+    }
+    if target.starts_with("urn:grafr:entity:") && !target.contains('#') {
+        let member_prefix = format!("{target}#");
+        return bindings
+            .iter()
+            .filter(|(_, b)| {
+                b.is_binding
+                    && b.subject_entity
+                        .as_deref()
+                        .is_some_and(|s| s == target || s.starts_with(&member_prefix))
+            })
+            .collect();
+    }
+    Vec::new()
 }
 
 fn parse_concepts(vocab_triples: &[Triple]) -> BTreeMap<String, ConceptRecord> {

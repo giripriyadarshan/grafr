@@ -1,13 +1,21 @@
 use std::collections::BTreeSet;
 
-use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator};
+use tree_sitter::{Language, Node, Parser, Query};
 
-use crate::languages::queries::{apply_custom_scm_queries, bundled_sql_query};
-use crate::languages::{blake3_digest, normalize_code_fragment};
+use crate::contracts::extract_embedded_sql_contracts;
+use crate::languages::queries::{
+    apply_custom_scm_queries, bundled_sql_query, collect_bundled_query_index,
+};
+use crate::languages::{blake3_digest, node_text, normalize_code_fragment};
 use crate::model::{
     ContractPolarity, ContractRecord, EntityKind, ExtractedEntity, ExtractedFile, FileKind,
     Visibility,
 };
+
+struct SqlEntityItem {
+    entity: ExtractedEntity,
+    span: (usize, usize),
+}
 
 pub fn extract_sql(repo_rel_path: &str, source: &str) -> ExtractedFile {
     extract_sql_with_queries(repo_rel_path, source, &[])
@@ -22,60 +30,120 @@ pub fn extract_sql_with_queries(
     let mut parser = Parser::new();
     let _ = parser.set_language(&lang);
 
-    let mut ts_tables = BTreeSet::new();
     let parsed_tree = parser.parse(source, None);
-    let has_parse_error = match parsed_tree.as_ref() {
-        Some(tree) => {
-            let query = bundled_sql_query();
-            let capture_names = query.capture_names();
-            let mut cursor = QueryCursor::new();
-            let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
-            while let Some(m) = matches.next() {
-                for cap in m.captures() {
-                    if capture_names[cap.index as usize] == "tbl"
-                        && let Ok(txt) = cap.node.utf8_text(source.as_bytes())
-                        && let Some(clean) = clean_sql_table_identifier(txt)
-                    {
-                        ts_tables.insert(clean);
-                    }
-                }
-            }
-            tree.root_node().has_error()
-        }
-        None => true,
-    };
+    let has_parse_error = parsed_tree
+        .as_ref()
+        .is_none_or(|tree| tree.root_node().has_error());
 
-    let normalized_file = normalize_code_fragment(source, FileKind::Sql);
-    let mut entities = extract_sql_datastores(source);
-    for tbl in ts_tables {
-        if !entities.iter().any(|e| e.qualified_name == tbl) {
-            let sig = format!("CREATE TABLE {tbl}");
-            entities.push(ExtractedEntity {
-                qualified_name: tbl.clone(),
-                short_name: tbl.clone(),
-                enclosing_type: None,
-                kind: EntityKind::DataStore,
-                visibility: Visibility::Public,
-                body_digest: blake3_digest(&sig),
-                signature: sig,
-                references: Vec::new(),
-                local_var_types: Vec::new(),
-                role_signals: Vec::new(),
-                contracts: vec![ContractRecord {
-                    key: format!("sql:{tbl}"),
-                    polarity: ContractPolarity::Provider,
-                }],
-            });
+    let mut items: Vec<SqlEntityItem> = Vec::new();
+    let mut seen_datastores: BTreeSet<String> = BTreeSet::new();
+    let mut used_names: BTreeSet<String> = BTreeSet::new();
+
+    if let Some(ref tree) = parsed_tree {
+        let query_index = collect_bundled_query_index(bundled_sql_query(), tree.root_node(), source);
+
+        let mut ddl_entries: Vec<((usize, usize), String)> = Vec::new();
+        for m in query_index.matches_with_tag("ddl") {
+            if let Some(tbl_node) = m.sub_capture("tbl")
+                && let Some(clean) = clean_sql_table_identifier(node_text(tbl_node, source))
+            {
+                ddl_entries.push(((m.start_byte, m.end_byte), clean));
+            }
         }
+
+        let mut top_statements: Vec<_> = query_index
+            .matches_with_tag("statement")
+            .filter(|m| is_top_level_sql_statement(m.node))
+            .collect();
+        top_statements.sort_by_key(|m| (m.start_byte, m.end_byte));
+
+        for stmt in top_statements {
+            let span = (stmt.start_byte, stmt.end_byte);
+            let raw_stmt = source.get(span.0..span.1).unwrap_or("");
+            let norm_stmt = normalize_code_fragment(raw_stmt, FileKind::Sql);
+            if norm_stmt.is_empty() {
+                continue;
+            }
+
+            let ddl_name = parse_ddl_datastore_name(&norm_stmt).or_else(|| {
+                ddl_entries
+                    .iter()
+                    .find(|((ds, de), _)| span.0 <= *ds && *de <= span.1)
+                    .map(|(_, name)| name.clone())
+            });
+
+            if let Some(table_name) = ddl_name {
+                if seen_datastores.insert(table_name.clone()) {
+                    used_names.insert(table_name.clone());
+                    items.push(build_datastore_item(table_name, norm_stmt, span));
+                }
+            } else if is_standalone_sql_dml(&norm_stmt) {
+                items.push(build_dml_callable_item(norm_stmt, span, &mut used_names));
+            }
+        }
+
+        // Preserve any `@ddl` capture not covered by a top-level `statement` node (e.g. inside ERROR).
+        for ((ds, de), table_name) in ddl_entries {
+            if seen_datastores.insert(table_name.clone()) {
+                used_names.insert(table_name.clone());
+                let raw_ddl = source.get(ds..de).unwrap_or("");
+                let norm = normalize_code_fragment(raw_ddl, FileKind::Sql);
+                let sig = if norm.is_empty() {
+                    format!("CREATE TABLE {table_name}")
+                } else {
+                    norm
+                };
+                items.push(build_datastore_item(table_name, sig, (ds, de)));
+            }
+        }
+    }
+
+    // Fallback byte-span scan for statements that failed AST `statement` recovery or when parser failed.
+    for (raw_start, raw_end) in scan_sql_statement_byte_spans(source) {
+        if items
+            .iter()
+            .any(|item| item.span.0 < raw_end && raw_start < item.span.1)
+        {
+            continue;
+        }
+        let raw_slice = source.get(raw_start..raw_end).unwrap_or("");
+        let norm_stmt = normalize_code_fragment(raw_slice, FileKind::Sql);
+        if norm_stmt.is_empty() {
+            continue;
+        }
+        if let Some(table_name) = parse_ddl_datastore_name(&norm_stmt) {
+            if seen_datastores.insert(table_name.clone()) {
+                used_names.insert(table_name.clone());
+                items.push(build_datastore_item(
+                    table_name,
+                    norm_stmt,
+                    (raw_start, raw_end),
+                ));
+            }
+        } else if is_standalone_sql_dml(&norm_stmt) {
+            items.push(build_dml_callable_item(
+                norm_stmt,
+                (raw_start, raw_end),
+                &mut used_names,
+            ));
+        }
+    }
+
+    items.sort_by_key(|item| item.span);
+    let mut spans = Vec::with_capacity(items.len());
+    let mut entities = Vec::with_capacity(items.len());
+    for item in items {
+        spans.push(item.span);
+        entities.push(item.entity);
     }
 
     if let Some(ref tree) = parsed_tree
         && !custom_queries.is_empty()
     {
-        let spans = vec![(0, source.len()); entities.len()];
         apply_custom_scm_queries(custom_queries, tree.root_node(), source, &spans, &mut entities);
     }
 
+    let normalized_file = normalize_code_fragment(source, FileKind::Sql);
     ExtractedFile {
         repo_rel_path: repo_rel_path.to_string(),
         kind: FileKind::Sql,
@@ -88,37 +156,200 @@ pub fn extract_sql_with_queries(
     }
 }
 
-fn extract_sql_datastores(source: &str) -> Vec<ExtractedEntity> {
-    let mut out = Vec::new();
-    let cleaned = normalize_code_fragment(source, FileKind::Sql);
+fn is_top_level_sql_statement(mut node: Node<'_>) -> bool {
+    while let Some(parent) = node.parent() {
+        if matches!(
+            parent.kind(),
+            "statement" | "create_table" | "create_view" | "create_materialized_view"
+        ) {
+            return false;
+        }
+        node = parent;
+    }
+    true
+}
 
-    for stmt in cleaned.split(';') {
-        let trimmed = stmt.trim();
-        if trimmed.is_empty() {
+fn build_datastore_item(table_name: String, signature: String, span: (usize, usize)) -> SqlEntityItem {
+    let contract_key = format!("sql:{table_name}");
+    SqlEntityItem {
+        entity: ExtractedEntity {
+            qualified_name: table_name.clone(),
+            short_name: table_name,
+            enclosing_type: None,
+            kind: EntityKind::DataStore,
+            visibility: Visibility::Public,
+            body_digest: blake3_digest(&signature),
+            signature,
+            references: Vec::new(),
+            local_var_types: Vec::new(),
+            role_signals: Vec::new(),
+            contracts: vec![ContractRecord {
+                key: contract_key,
+                polarity: ContractPolarity::Provider,
+            }],
+        },
+        span,
+    }
+}
+
+fn build_dml_callable_item(
+    norm_stmt: String,
+    span: (usize, usize),
+    used_names: &mut BTreeSet<String>,
+) -> SqlEntityItem {
+    let contracts = extract_embedded_sql_contracts(&norm_stmt);
+    let qname = derive_sql_query_name(&norm_stmt, &contracts, used_names);
+    SqlEntityItem {
+        entity: ExtractedEntity {
+            qualified_name: qname.clone(),
+            short_name: qname,
+            enclosing_type: None,
+            kind: EntityKind::Callable,
+            visibility: Visibility::Public,
+            body_digest: blake3_digest(&norm_stmt),
+            signature: norm_stmt,
+            references: Vec::new(),
+            local_var_types: Vec::new(),
+            role_signals: Vec::new(),
+            contracts,
+        },
+        span,
+    }
+}
+
+fn is_standalone_sql_dml(norm_stmt: &str) -> bool {
+    let first_tok = norm_stmt
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    matches!(
+        first_tok.as_str(),
+        "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "WITH"
+    )
+}
+
+fn derive_sql_query_name(
+    norm_stmt: &str,
+    contracts: &[ContractRecord],
+    used_names: &mut BTreeSet<String>,
+) -> String {
+    let verb = norm_stmt
+        .split_whitespace()
+        .next()
+        .unwrap_or("query")
+        .to_ascii_lowercase();
+    let verb_clean = match verb.as_str() {
+        "select" | "insert" | "update" | "delete" | "with" => verb.as_str(),
+        _ => "query",
+    };
+
+    let primary_table = contracts
+        .iter()
+        .find(|c| c.polarity == ContractPolarity::Producer)
+        .or_else(|| contracts.first())
+        .and_then(|c| c.key.strip_prefix("sql:"));
+
+    let base = match primary_table {
+        Some(tbl) if !tbl.is_empty() => format!("{verb_clean}_{tbl}"),
+        _ => format!("{verb_clean}_query"),
+    };
+
+    if used_names.insert(base.clone()) {
+        return base;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}_{suffix}");
+        if used_names.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn scan_sql_statement_byte_spans(source: &str) -> Vec<(usize, usize)> {
+    let bytes = source.as_bytes();
+    let mut spans = Vec::new();
+    let mut stmt_start = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if matches!(b, b'\'' | b'"') {
+            let quote = b;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == quote {
+                    if i + 1 < bytes.len() && bytes[i + 1] == quote {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
             continue;
         }
-        if let Some(table_name) = parse_ddl_datastore_name(trimmed) {
-            let contract_key = format!("sql:{table_name}");
-            out.push(ExtractedEntity {
-                qualified_name: table_name.clone(),
-                short_name: table_name,
-                enclosing_type: None,
-                kind: EntityKind::DataStore,
-                visibility: Visibility::Public,
-                signature: trimmed.to_string(),
-                body_digest: blake3_digest(trimmed),
-                references: Vec::new(),
-                local_var_types: Vec::new(),
-                role_signals: Vec::new(),
-                contracts: vec![ContractRecord {
-                    key: contract_key,
-                    polarity: ContractPolarity::Provider,
-                }],
-            });
+        if i + 1 < bytes.len() && b == b'-' && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
         }
+        if i + 1 < bytes.len() && b == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if b == b';' {
+            if let Some(span) = trim_sql_span(source, stmt_start, i) {
+                spans.push(span);
+            }
+            stmt_start = i + 1;
+        }
+        i += 1;
     }
 
-    out
+    if stmt_start < bytes.len()
+        && let Some(span) = trim_sql_span(source, stmt_start, bytes.len())
+    {
+        spans.push(span);
+    }
+    spans
+}
+
+fn trim_sql_span(source: &str, start: usize, end: usize) -> Option<(usize, usize)> {
+    let bytes = source.as_bytes();
+    let mut s = start;
+    while s < end {
+        if bytes[s].is_ascii_whitespace() {
+            s += 1;
+        } else if s + 1 < end && bytes[s] == b'-' && bytes[s + 1] == b'-' {
+            s += 2;
+            while s < end && bytes[s] != b'\n' {
+                s += 1;
+            }
+        } else if s + 1 < end && bytes[s] == b'/' && bytes[s + 1] == b'*' {
+            s += 2;
+            while s + 1 < end && !(bytes[s] == b'*' && bytes[s + 1] == b'/') {
+                s += 1;
+            }
+            s = (s + 2).min(end);
+        } else {
+            break;
+        }
+    }
+    let mut e = end;
+    while e > s && bytes[e - 1].is_ascii_whitespace() {
+        e -= 1;
+    }
+    (s < e).then_some((s, e))
 }
 
 pub fn parse_ddl_datastore_name(stmt: &str) -> Option<String> {

@@ -41,9 +41,7 @@ impl<'a> SemanticBackend<'a> {
                     store
                         .reload_canonical_graphs()
                         .map_err(|e| e.to_string())?;
-                    SemanticIndexer::new()
-                        .index_and_reconcile(worktree_root, store)
-                        .map_err(|e| e.to_string())?;
+                    handle.indexer().index_worktree(worktree_root, store)?;
                     Ok(())
                 })
                 .map_err(SemanticError::InvalidInput),

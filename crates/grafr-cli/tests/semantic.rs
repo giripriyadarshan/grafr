@@ -1381,6 +1381,7 @@ pub fn refund(amount_cents: i64) -> bool {
             &base_url,
             "--module",
             "src/shipping",
+            "--yes",
             "--json",
         ],
         &[("OPENAI_API_KEY", "sk-openai-test-key")],
@@ -1398,6 +1399,7 @@ pub fn refund(amount_cents: i64) -> bool {
             &base_url,
             "--module",
             "src/shipping",
+            "--yes",
             "--json",
         ],
         &[("ANTHROPIC_API_KEY", "sk-ant-test-key")],
@@ -1415,6 +1417,7 @@ pub fn refund(amount_cents: i64) -> bool {
             &base_url,
             "--module",
             "src/shipping",
+            "--yes",
             "--json",
         ],
         &[("GEMINI_API_KEY", "gem-test-key")],
@@ -1851,4 +1854,328 @@ fn drifted_only_enrichment_bulk_curation_and_injected_adapter_seams_work_end_to_
         .assert_success()
         .stdout_json();
     assert_eq!(post_drifted_dry["entities_count"].as_u64(), Some(0));
+}
+
+#[test]
+fn deleted_bound_entity_flags_semantic_binding_as_drifted() {
+    use grafr_core::adapters::{DomainConceptProposal, SemanticBindingProposal};
+    use grafr_core::daemon::client::DaemonClient;
+    use grafr_semantic::backend::{SemanticBackend, provenance_agent_iri};
+    use grafr_semantic::enrich::propose_inferred_semantic_bindings;
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"drift-delete\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file(
+        "src/billing.rs",
+        r#"pub fn charge_card(cents: i64) -> bool {
+    cents > 0
+}
+
+pub fn legacy_refund(cents: i64) -> bool {
+    cents > 100
+}
+"#,
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    let charge_iri = "urn:grafr:entity:src/billing.rs#charge_card";
+    let refund_iri = "urn:grafr:entity:src/billing.rs#legacy_refund";
+    let client = DaemonClient::for_worktree(repo.path());
+    let backend = SemanticBackend::Daemon {
+        client: &client,
+        daemon_exe: ws.grafr_bin(),
+    };
+    let agent = provenance_agent_iri("ollama", "qwen2.5-coder:7b");
+    propose_inferred_semantic_bindings(
+        repo.path(),
+        &backend,
+        &[DomainConceptProposal {
+            slug: "billing".to_string(),
+            pref_label: "Billing".to_string(),
+            alt_labels: vec![],
+            broader_slugs: vec![],
+            definition: None,
+        }],
+        &[
+            SemanticBindingProposal {
+                subject_entity_iri: charge_iri.to_string(),
+                concept_slug: "billing".to_string(),
+                rationale: None,
+            },
+            SemanticBindingProposal {
+                subject_entity_iri: refund_iri.to_string(),
+                concept_slug: "billing".to_string(),
+                rationale: None,
+            },
+        ],
+        &agent,
+    )
+    .expect("seed bindings");
+
+    repo.run_grafr(&["curate", "promote", "--all"]).assert_success();
+
+    // Delete `legacy_refund` completely without moving it anywhere.
+    repo.write_file(
+        "src/billing.rs",
+        "pub fn charge_card(cents: i64) -> bool {\n    cents > 0\n}\n",
+    );
+    let idx_json = repo
+        .run_grafr(&["index", "--json"])
+        .assert_success()
+        .stdout_json();
+
+    let refund_binding =
+        grafr_core::iri::semantic_binding_iri(refund_iri, "urn:grafr:concept:billing");
+    let charge_binding =
+        grafr_core::iri::semantic_binding_iri(charge_iri, "urn:grafr:concept:billing");
+
+    let newly_drifted: Vec<&str> = idx_json["newly_drifted_bindings"]
+        .as_array()
+        .expect("newly_drifted_bindings array")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        newly_drifted.contains(&refund_binding.as_str()),
+        "deleted bound entity must be included in newly_drifted_bindings; got={newly_drifted:?}"
+    );
+    assert!(
+        !newly_drifted.contains(&charge_binding.as_str()),
+        "surviving unchanged entity must remain verified; got={newly_drifted:?}"
+    );
+
+    let drift_rows = sparql_rows(
+        repo,
+        &format!(
+            "PREFIX gr: <https://grafr.dev/ontology/core#> SELECT ?d WHERE {{ GRAPH <urn:grafr:graph:semantic> {{ <{}> gr:driftState ?d }} }}",
+            refund_binding.as_str()
+        ),
+    );
+    assert_eq!(drift_rows[0]["d"], "drifted");
+}
+
+#[test]
+fn module_level_curate_promote_and_reject_expand_to_member_entity_bindings() {
+    use grafr_core::adapters::{DomainConceptProposal, SemanticBindingProposal};
+    use grafr_core::daemon::client::DaemonClient;
+    use grafr_semantic::backend::{SemanticBackend, provenance_agent_iri};
+    use grafr_semantic::enrich::propose_inferred_semantic_bindings;
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "src/payments.rs",
+        r#"pub fn authorize(cents: i64) -> bool {
+    cents > 0
+}
+
+pub fn capture(cents: i64) -> bool {
+    cents > 0
+}
+"#,
+    );
+    repo.write_file(
+        "src/orders.rs",
+        "pub fn create_order(id: &str) -> bool {\n    !id.is_empty()\n}\n",
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    let auth_iri = "urn:grafr:entity:src/payments.rs#authorize";
+    let cap_iri = "urn:grafr:entity:src/payments.rs#capture";
+    let order_iri = "urn:grafr:entity:src/orders.rs#create_order";
+    let client = DaemonClient::for_worktree(repo.path());
+    let backend = SemanticBackend::Daemon {
+        client: &client,
+        daemon_exe: ws.grafr_bin(),
+    };
+    let agent = provenance_agent_iri("ollama", "qwen2.5-coder:7b");
+    propose_inferred_semantic_bindings(
+        repo.path(),
+        &backend,
+        &[
+            DomainConceptProposal {
+                slug: "payments-cap".to_string(),
+                pref_label: "Payments".to_string(),
+                alt_labels: vec![],
+                broader_slugs: vec![],
+                definition: None,
+            },
+            DomainConceptProposal {
+                slug: "orders-cap".to_string(),
+                pref_label: "Orders".to_string(),
+                alt_labels: vec![],
+                broader_slugs: vec![],
+                definition: None,
+            },
+        ],
+        &[
+            SemanticBindingProposal {
+                subject_entity_iri: auth_iri.to_string(),
+                concept_slug: "payments-cap".to_string(),
+                rationale: None,
+            },
+            SemanticBindingProposal {
+                subject_entity_iri: cap_iri.to_string(),
+                concept_slug: "payments-cap".to_string(),
+                rationale: None,
+            },
+            SemanticBindingProposal {
+                subject_entity_iri: order_iri.to_string(),
+                concept_slug: "orders-cap".to_string(),
+                rationale: None,
+            },
+        ],
+        &agent,
+    )
+    .expect("seed inferred bindings");
+
+    // 1. Module-level `curate promote` expands `urn:grafr:entity:src/payments.rs` to both member bindings.
+    let promote_res = repo
+        .run_grafr(&["curate", "promote", "urn:grafr:entity:src/payments.rs", "--json"])
+        .assert_success()
+        .stdout_json();
+    let promoted_bindings: Vec<&str> = promote_res["promoted_bindings"]
+        .as_array()
+        .expect("promoted_bindings")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(promoted_bindings.len(), 2);
+
+    // 2. Module-level `curate reject` removes inferred bindings in `src/orders.rs`.
+    let reject_orders = repo
+        .run_grafr(&["curate", "reject", "urn:grafr:entity:src/orders.rs", "--json"])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(
+        reject_orders["rejected_bindings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // 3. Module-level `curate reject` refuses curated bindings in `src/payments.rs` without `--force`,
+    // and deletes both when `--force` is provided.
+    repo.run_grafr(&["curate", "reject", "urn:grafr:entity:src/payments.rs"])
+        .assert_failure();
+    let forced_reject = repo
+        .run_grafr(&[
+            "curate",
+            "reject",
+            "--force",
+            "urn:grafr:entity:src/payments.rs",
+            "--json",
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(
+        forced_reject["rejected_bindings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn paid_byok_cli_enrichment_refuses_non_interactive_without_yes_and_proceeds_with_yes() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "src/orders.rs",
+        "pub fn settle_order(id: &str) -> bool {\n    !id.is_empty()\n}\n",
+    );
+    repo.run_grafr(&["init"]).assert_success();
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock server");
+    let port = listener.local_addr().unwrap().port();
+    let base_url = format!("http://127.0.0.1:{port}");
+    let hit_count = Arc::new(Mutex::new(0usize));
+    let hit_count_srv = Arc::clone(&hit_count);
+
+    let srv = thread::spawn(move || {
+        // Expect exactly 1 request (the `--yes` run; the non-`--yes` run must refuse before HTTP I/O).
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            *hit_count_srv.lock().unwrap() += 1;
+            let content = serde_json::json!({
+                "proposed_concepts": [],
+                "proposed_bindings": []
+            })
+            .to_string();
+            let body = serde_json::json!({
+                "choices": [{ "message": { "content": content } }],
+                "usage": { "prompt_tokens": 50, "completion_tokens": 10 }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    // Non-interactive paid BYOK without `--yes` must fail cleanly and advise `--dry-run` / `--yes`.
+    let refused = repo.run_grafr_with_env(
+        &[
+            "enrich",
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-4o-mini",
+            "--endpoint",
+            &base_url,
+        ],
+        &[("OPENAI_API_KEY", "sk-test-confirm")],
+    );
+    refused.assert_failure();
+    assert!(
+        refused.stderr.contains("--dry-run") && refused.stderr.contains("--yes"),
+        "expected non-interactive refusal advising --dry-run and --yes, got: {}",
+        refused.stderr
+    );
+    assert_eq!(
+        *hit_count.lock().unwrap(),
+        0,
+        "refused enrich must not hit external HTTP endpoint"
+    );
+
+    // Passing `--yes` proceeds cleanly to the endpoint.
+    repo.run_grafr_with_env(
+        &[
+            "enrich",
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-4o-mini",
+            "--endpoint",
+            &base_url,
+            "--yes",
+            "--json",
+        ],
+        &[("OPENAI_API_KEY", "sk-test-confirm")],
+    )
+    .assert_success();
+    assert_eq!(*hit_count.lock().unwrap(), 1);
+
+    let _ = srv.join();
 }

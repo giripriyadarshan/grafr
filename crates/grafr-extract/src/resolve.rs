@@ -61,8 +61,10 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
 
     // Workspace & manifest package registries
     let mut cargo_in_repo_crates: BTreeMap<String, String> = BTreeMap::new();
+    let mut cargo_internal_names: BTreeSet<String> = BTreeSet::new();
     let mut cargo_manifest_dirs: Vec<String> = Vec::new();
     let mut cargo_external_by_ident: BTreeMap<String, String> = BTreeMap::new();
+    let mut cargo_pending_deps: Vec<(String, String)> = Vec::new();
 
     let mut npm_in_repo_packages: BTreeMap<String, String> = BTreeMap::new();
     let mut npm_manifest_dirs: Vec<String> = Vec::new();
@@ -100,18 +102,31 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                 FileKind::CargoToml => {
                     cargo_manifest_dirs.push(dir.clone());
                     if let Some(ref pkg_name) = manifest.package_name {
-                        cargo_in_repo_crates.insert(pkg_name.replace('-', "_"), dir);
+                        let ident = pkg_name.replace('-', "_");
+                        cargo_in_repo_crates.insert(ident.clone(), dir.clone());
+                        cargo_internal_names.insert(pkg_name.clone());
+                        cargo_internal_names.insert(ident);
+                    }
+                    for path_dep in &file.imports {
+                        let resolved_dir =
+                            normalize_rel_segments(&join_rel_path(&dir, &path_dep.local_alias));
+                        cargo_internal_names.insert(path_dep.module_spec.clone());
+                        let ident = path_dep.module_spec.replace('-', "_");
+                        cargo_internal_names.insert(ident.clone());
+                        cargo_in_repo_crates
+                            .entry(ident)
+                            .or_insert_with(|| resolved_dir.clone());
+                        if let Some(ref real_pkg) = path_dep.imported_symbol {
+                            cargo_internal_names.insert(real_pkg.clone());
+                            let real_ident = real_pkg.replace('-', "_");
+                            cargo_internal_names.insert(real_ident.clone());
+                            cargo_in_repo_crates
+                                .entry(real_ident)
+                                .or_insert_with(|| resolved_dir.clone());
+                        }
                     }
                     for dep in &manifest.external_packages {
-                        cargo_external_by_ident.insert(dep.replace('-', "_"), dep.clone());
-                        let rec = ExternalSymbolRecord {
-                            ecosystem: "cargo".to_string(),
-                            package: dep.clone(),
-                            symbol: None,
-                        };
-                        let ext_iri = external_symbol_iri("cargo", dep, None).as_str().to_string();
-                        external_set.insert(rec);
-                        record_relation(mod_iri.clone(), "dependsOn", ext_iri, ResolutionConfidence::Resolved);
+                        cargo_pending_deps.push((mod_iri.clone(), dep.clone()));
                     }
                 }
                 FileKind::PackageJson => {
@@ -188,14 +203,36 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
         }
     }
 
-    // Remove workspace-internal crates from external map if also declared in `[workspace.dependencies]`
-    for internal_crate in cargo_in_repo_crates.keys() {
-        cargo_external_by_ident.remove(internal_crate);
+    // Exclude internal workspace crates (from any discovered `[package].name` or
+    // `[workspace.dependencies]` `path = ...` entry) from `external_set` and external `dependsOn`.
+    for (mod_iri, dep) in cargo_pending_deps {
+        let ident = dep.replace('-', "_");
+        if cargo_internal_names.contains(&dep)
+            || cargo_internal_names.contains(&ident)
+            || cargo_in_repo_crates.contains_key(&ident)
+        {
+            continue;
+        }
+        cargo_external_by_ident.insert(ident, dep.clone());
+        let rec = ExternalSymbolRecord {
+            ecosystem: "cargo".to_string(),
+            package: dep.clone(),
+            symbol: None,
+        };
+        let ext_iri = external_symbol_iri("cargo", &dep, None).as_str().to_string();
+        external_set.insert(rec);
+        record_relation(
+            mod_iri,
+            "dependsOn",
+            ext_iri,
+            ResolutionConfidence::Resolved,
+        );
     }
 
     let ctx = ModuleResolutionContext {
         files_by_path: &files_by_path,
         cargo_in_repo_crates: &cargo_in_repo_crates,
+        cargo_internal_names: &cargo_internal_names,
         cargo_manifest_dirs: &cargo_manifest_dirs,
         cargo_external_by_ident: &cargo_external_by_ident,
         npm_in_repo_packages: &npm_in_repo_packages,
@@ -360,6 +397,21 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
 
         // 2. Resolve entity-level calls, member calls, and type/symbol references
         for ent in &file.entities {
+            let source_is_callable = matches!(ent.kind, EntityKind::Callable | EntityKind::Endpoint);
+            let call_rel_for_target = |target_kind: EntityKind| -> &'static str {
+                if source_is_callable
+                    && matches!(target_kind, EntityKind::Callable | EntityKind::Endpoint)
+                {
+                    "calls"
+                } else {
+                    "dependsOn"
+                }
+            };
+            let direct_call_rel = if source_is_callable {
+                "calls"
+            } else {
+                "dependsOn"
+            };
             let ent_iri = code_entity_iri(&file.repo_rel_path, &ent.qualified_name)
                 .as_str()
                 .to_string();
@@ -379,11 +431,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                             &entities_by_file_qname,
                             &entities_by_file_short,
                         ) {
-                            let rel_kind = if matches!(kind, EntityKind::Callable | EntityKind::Endpoint) {
-                                "calls"
-                            } else {
-                                "dependsOn"
-                            };
+                            let rel_kind = call_rel_for_target(kind);
                             record_relation(
                                 ent_iri.clone(),
                                 rel_kind,
@@ -397,12 +445,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                                     entity_iri: target_iri,
                                     kind,
                                 } => {
-                                    let rel_kind =
-                                        if matches!(kind, EntityKind::Callable | EntityKind::Endpoint) {
-                                            "calls"
-                                        } else {
-                                            "dependsOn"
-                                        };
+                                    let rel_kind = call_rel_for_target(*kind);
                                     record_relation(
                                         ent_iri.clone(),
                                         rel_kind,
@@ -427,14 +470,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                                         &entities_by_file_qname,
                                         &entities_by_file_short,
                                     ) {
-                                        let rel_kind = if matches!(
-                                            kind,
-                                            EntityKind::Callable | EntityKind::Endpoint
-                                        ) {
-                                            "calls"
-                                        } else {
-                                            "dependsOn"
-                                        };
+                                        let rel_kind = call_rel_for_target(kind);
                                         record_relation(
                                             ent_iri.clone(),
                                             rel_kind,
@@ -458,12 +494,14 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                                         external_symbol_iri(ecosystem, package, Some(sym))
                                             .as_str()
                                             .to_string();
-                                    record_relation(
-                                        ent_iri.clone(),
-                                        "calls",
-                                        ext_iri.clone(),
-                                        ResolutionConfidence::Resolved,
-                                    );
+                                    if source_is_callable {
+                                        record_relation(
+                                            ent_iri.clone(),
+                                            "calls",
+                                            ext_iri.clone(),
+                                            ResolutionConfidence::Resolved,
+                                        );
+                                    }
                                     record_relation(
                                         ent_iri.clone(),
                                         "dependsOn",
@@ -480,14 +518,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                                     &entities_by_file_qname,
                                     &entities_by_file_short,
                                 ) {
-                                    let rel_kind = if matches!(
-                                        kind,
-                                        EntityKind::Callable | EntityKind::Endpoint
-                                    ) {
-                                        "calls"
-                                    } else {
-                                        "dependsOn"
-                                    };
+                                    let rel_kind = call_rel_for_target(kind);
                                     record_relation(
                                         ent_iri.clone(),
                                         rel_kind,
@@ -559,12 +590,14 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                             let ext_iri = external_symbol_iri("cargo", pkg, Some(member))
                                 .as_str()
                                 .to_string();
-                            record_relation(
-                                ent_iri.clone(),
-                                "calls",
-                                ext_iri.clone(),
-                                ResolutionConfidence::Resolved,
-                            );
+                            if source_is_callable {
+                                record_relation(
+                                    ent_iri.clone(),
+                                    "calls",
+                                    ext_iri.clone(),
+                                    ResolutionConfidence::Resolved,
+                                );
+                            }
                             record_relation(
                                 ent_iri.clone(),
                                 "dependsOn",
@@ -630,12 +663,14 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                                         external_symbol_iri(ecosystem, package, Some(sym))
                                             .as_str()
                                             .to_string();
-                                    record_relation(
-                                        ent_iri.clone(),
-                                        "calls",
-                                        ext_iri.clone(),
-                                        ResolutionConfidence::Resolved,
-                                    );
+                                    if source_is_callable {
+                                        record_relation(
+                                            ent_iri.clone(),
+                                            "calls",
+                                            ext_iri.clone(),
+                                            ResolutionConfidence::Resolved,
+                                        );
+                                    }
                                     record_relation(
                                         ent_iri.clone(),
                                         "dependsOn",
@@ -665,7 +700,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                             {
                                 record_relation(
                                     ent_iri.clone(),
-                                    "calls",
+                                    direct_call_rel,
                                     target_iri.clone(),
                                     ResolutionConfidence::Resolved,
                                 );
@@ -689,7 +724,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                                 {
                                     record_relation(
                                         ent_iri.clone(),
-                                        "calls",
+                                        direct_call_rel,
                                         method_iri.clone(),
                                         ResolutionConfidence::Resolved,
                                     );
@@ -708,7 +743,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                                         {
                                             record_relation(
                                                 ent_iri.clone(),
-                                                "calls",
+                                                direct_call_rel,
                                                 method_iri.clone(),
                                                 ResolutionConfidence::Resolved,
                                             );
@@ -765,14 +800,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                                         &entities_by_file_qname,
                                         &entities_by_file_short,
                                     ) {
-                                        let rel_kind = if matches!(
-                                            kind,
-                                            EntityKind::Callable | EntityKind::Endpoint
-                                        ) {
-                                            "calls"
-                                        } else {
-                                            "dependsOn"
-                                        };
+                                        let rel_kind = call_rel_for_target(kind);
                                         record_relation(
                                             ent_iri.clone(),
                                             rel_kind,
@@ -793,7 +821,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                                     {
                                         record_relation(
                                             ent_iri.clone(),
-                                            "calls",
+                                            direct_call_rel,
                                             method_iri.clone(),
                                             ResolutionConfidence::Resolved,
                                         );
@@ -823,12 +851,14 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                                         external_symbol_iri(ecosystem, package, Some(sym))
                                             .as_str()
                                             .to_string();
-                                    record_relation(
-                                        ent_iri.clone(),
-                                        "calls",
-                                        ext_iri.clone(),
-                                        ResolutionConfidence::Resolved,
-                                    );
+                                    if source_is_callable {
+                                        record_relation(
+                                            ent_iri.clone(),
+                                            "calls",
+                                            ext_iri.clone(),
+                                            ResolutionConfidence::Resolved,
+                                        );
+                                    }
                                     record_relation(
                                         ent_iri.clone(),
                                         "dependsOn",
@@ -846,14 +876,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                             if let Some((kind, target_iri)) = entities_by_file_qname
                                 .get(&(file.repo_rel_path.clone(), qname))
                             {
-                                let rel_kind = if matches!(
-                                    kind,
-                                    EntityKind::Callable | EntityKind::Endpoint
-                                ) {
-                                    "calls"
-                                } else {
-                                    "dependsOn"
-                                };
+                                let rel_kind = call_rel_for_target(*kind);
                                 record_relation(
                                     ent_iri.clone(),
                                     rel_kind,
@@ -883,12 +906,14 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                             let ext_iri = external_symbol_iri("cargo", pkg, Some(member))
                                 .as_str()
                                 .to_string();
-                            record_relation(
-                                ent_iri.clone(),
-                                "calls",
-                                ext_iri.clone(),
-                                ResolutionConfidence::Resolved,
-                            );
+                            if source_is_callable {
+                                record_relation(
+                                    ent_iri.clone(),
+                                    "calls",
+                                    ext_iri.clone(),
+                                    ResolutionConfidence::Resolved,
+                                );
+                            }
                             record_relation(
                                 ent_iri.clone(),
                                 "dependsOn",
@@ -905,7 +930,8 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                         }
 
                         // E. Fallback: Unbound receiver method call -> `Heuristic` name match within language family
-                        if !statically_resolved
+                        if source_is_callable
+                            && !statically_resolved
                             && !*is_static_path
                             && let Some(candidates) = callables_by_family_short
                                 .get(&(file.kind.language_family(), member.clone()))
@@ -954,6 +980,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
 struct ModuleResolutionContext<'a> {
     files_by_path: &'a BTreeMap<String, &'a ExtractedFile>,
     cargo_in_repo_crates: &'a BTreeMap<String, String>,
+    cargo_internal_names: &'a BTreeSet<String>,
     cargo_manifest_dirs: &'a [String],
     cargo_external_by_ident: &'a BTreeMap<String, String>,
     npm_in_repo_packages: &'a BTreeMap<String, String>,
@@ -1035,6 +1062,10 @@ fn resolve_rust_module(
         {
             return found;
         }
+    }
+
+    if ctx.cargo_internal_names.contains(first) {
+        return ModuleTarget::StdlibOrIgnored;
     }
 
     if let Some(pkg) = ctx.cargo_external_by_ident.get(first) {

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -60,16 +60,157 @@ pub fn bundled_sql_query() -> &'static Query {
     })
 }
 
+/// A single capture recorded from running a compiled `tree-sitter` `.scm` query.
+#[derive(Debug, Clone)]
+pub struct BundledQueryCapture<'q, 'tree> {
+    pub tag: &'q str,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub node: Node<'tree>,
+}
+
+/// A matched declaration/import pattern from a bundled `.scm` query together with its
+/// primary captured AST node and any nested field sub-captures (e.g. `@fn_name`, `@type_name`).
+#[derive(Debug, Clone)]
+pub struct BundledQueryMatch<'q, 'tree> {
+    pub tag: &'q str,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub node: Node<'tree>,
+    pub sub_captures: Vec<(&'q str, Node<'tree>)>,
+}
+
+impl<'q, 'tree> BundledQueryMatch<'q, 'tree> {
+    pub fn sub_capture(&self, tag: &str) -> Option<Node<'tree>> {
+        self.sub_captures
+            .iter()
+            .find(|(t, _)| *t == tag)
+            .map(|(_, node)| *node)
+    }
+}
+
+/// Index of captured declaration/import AST nodes and byte spans produced by a `StreamingIterator`
+/// pass over a bundled `.scm` query.
+#[derive(Debug, Default)]
+pub struct BundledQueryIndex<'q, 'tree> {
+    captures: Vec<BundledQueryCapture<'q, 'tree>>,
+    matches: Vec<BundledQueryMatch<'q, 'tree>>,
+    by_node_id: HashMap<usize, usize>,
+}
+
+impl<'q, 'tree> BundledQueryIndex<'q, 'tree> {
+    pub fn capture_count(&self) -> usize {
+        self.captures.len()
+    }
+
+    pub fn captures(&self) -> &[BundledQueryCapture<'q, 'tree>] {
+        &self.captures
+    }
+
+    pub fn matches(&self) -> &[BundledQueryMatch<'q, 'tree>] {
+        &self.matches
+    }
+
+    pub fn match_for_node(&self, node: Node<'_>) -> Option<&BundledQueryMatch<'q, 'tree>> {
+        self.by_node_id
+            .get(&node.id())
+            .and_then(|&idx| self.matches.get(idx))
+    }
+
+    pub fn matches_for_span(
+        &self,
+        start_byte: usize,
+        end_byte: usize,
+    ) -> impl Iterator<Item = &BundledQueryMatch<'q, 'tree>> {
+        self.matches
+            .iter()
+            .filter(move |m| m.start_byte == start_byte && m.end_byte == end_byte)
+    }
+
+    pub fn captures_with_tag<'a>(
+        &'a self,
+        tag: &'a str,
+    ) -> impl Iterator<Item = &'a BundledQueryCapture<'q, 'tree>> + 'a {
+        self.captures.iter().filter(move |c| c.tag == tag)
+    }
+
+    pub fn matches_with_tag<'a>(
+        &'a self,
+        tag: &'a str,
+    ) -> impl Iterator<Item = &'a BundledQueryMatch<'q, 'tree>> + 'a {
+        self.matches.iter().filter(move |m| m.tag == tag)
+    }
+}
+
+/// Executes a compiled `.scm` `Query` over `root` via `StreamingIterator`, collecting all
+/// captured declaration/import node byte spans and capture tags into a `BundledQueryIndex`.
+pub fn collect_bundled_query_index<'q, 'tree>(
+    query: &'q Query,
+    root: Node<'tree>,
+    source: &str,
+) -> BundledQueryIndex<'q, 'tree> {
+    let capture_names = query.capture_names();
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(query, root, source.as_bytes());
+    let mut index = BundledQueryIndex::default();
+
+    while let Some(m) = matches.next() {
+        let caps = m.captures();
+        if caps.is_empty() {
+            continue;
+        }
+
+        // Record every capture and choose the outermost enclosing capture in the match
+        // (breaking equal-span ties in favor of the trailing outer pattern capture).
+        let mut primary_pos = 0usize;
+        let mut primary_len = 0usize;
+        for (pos, cap) in caps.iter().enumerate() {
+            let tag = capture_names[cap.index as usize];
+            let start_byte = cap.node.start_byte();
+            let end_byte = cap.node.end_byte();
+            let len = end_byte.saturating_sub(start_byte);
+            if pos == 0 || len >= primary_len {
+                primary_len = len;
+                primary_pos = pos;
+            }
+            index.captures.push(BundledQueryCapture {
+                tag,
+                start_byte,
+                end_byte,
+                node: cap.node,
+            });
+        }
+
+        let primary_cap = caps[primary_pos];
+        let primary_tag = capture_names[primary_cap.index as usize];
+        let primary_node = primary_cap.node;
+        let start_byte = primary_node.start_byte();
+        let end_byte = primary_node.end_byte();
+        let mut sub_captures = Vec::with_capacity(caps.len().saturating_sub(1));
+        for (pos, cap) in caps.iter().enumerate() {
+            if pos != primary_pos {
+                sub_captures.push((capture_names[cap.index as usize], cap.node));
+            }
+        }
+
+        let match_idx = index.matches.len();
+        index.by_node_id.entry(primary_node.id()).or_insert(match_idx);
+        index.matches.push(BundledQueryMatch {
+            tag: primary_tag,
+            start_byte,
+            end_byte,
+            node: primary_node,
+            sub_captures,
+        });
+    }
+
+    index
+}
+
 /// Executes a compiled `OnceLock<Query>` over `root` via `StreamingIterator`, returning the
 /// count of structural captures matched.
 pub fn run_bundled_query(query: &Query, root: Node<'_>, source: &str) -> usize {
-    let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(query, root, source.as_bytes());
-    let mut count = 0usize;
-    while let Some(m) = matches.next() {
-        count += m.captures().len();
-    }
-    count
+    collect_bundled_query_index(query, root, source).capture_count()
 }
 
 #[derive(Debug, Default)]

@@ -412,6 +412,21 @@ pub fn compute_tier2_contract_link_quads(files: &[ExtractedFile]) -> Vec<Quad> {
     quads
 }
 
+/// Returns `true` when at least one `.grafr/queries/*.rq` override exists in `worktree_root`.
+pub(crate) fn has_custom_sparql_queries(worktree_root: &Path) -> bool {
+    let queries_dir = worktree_root.join(".grafr/queries");
+    if !queries_dir.is_dir() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(&queries_dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let p = entry.path();
+        p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("rq")
+    })
+}
+
 /// Executes any optional project-specific `.grafr/queries/*.rq` SPARQL `INSERT` overrides
 /// (followed by built-in consistency rules if custom overrides added endpoints or datastore links)
 /// against `urn:grafr:graph:actual`. When no custom `.rq` files exist, built-in Tier-2 roles and

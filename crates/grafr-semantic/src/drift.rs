@@ -19,7 +19,7 @@ pub struct DriftSummary {
 /// Evaluates every `gr:SemanticBinding` in `urn:grafr:graph:semantic` against the current
 /// `gr:interfaceFingerprint` in `urn:grafr:graph:actual`.
 ///
-/// - When `actual_fp != binding_fp`, sets `gr:driftState "drifted"`.
+/// - When the bound entity is absent from `graph:actual` (deleted and not relocated) or `actual_fp != binding_fp`, sets `gr:driftState "drifted"`.
 /// - When `actual_fp == binding_fp` and binding was `"drifted"`, restores `gr:driftState "verified"`.
 /// - When `actual_fp == binding_fp` and binding is not `"drifted"`, performs zero mutations or disk writes.
 pub fn reconcile_semantic_drift(store: &GrafrStore) -> Result<DriftSummary, StoreError> {
@@ -119,10 +119,19 @@ pub fn reconcile_semantic_drift(store: &GrafrStore) -> Result<DriftSummary, Stor
         if !st.is_binding {
             continue;
         }
-        let (Some(entity_iri), Some(bound_fp)) = (&st.subject_entity, &st.fingerprint) else {
+        let Some(entity_iri) = &st.subject_entity else {
             continue;
         };
         let Some(actual_fp) = actual_fingerprints.get(entity_iri) else {
+            summary.bindings_checked += 1;
+            summary.drifted_bindings.push(binding_iri.clone());
+            if st.drift_state.as_deref() != Some("drifted") {
+                summary.newly_drifted_bindings.push(binding_iri.clone());
+                updates.insert(binding_iri.clone(), "drifted");
+            }
+            continue;
+        };
+        let Some(bound_fp) = &st.fingerprint else {
             continue;
         };
 

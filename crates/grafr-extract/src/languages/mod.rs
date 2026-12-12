@@ -24,19 +24,6 @@ pub fn record_messaging_method_signal(member: &str, signals: &mut Vec<RoleSignal
     }
 }
 
-pub fn looks_like_embedded_sql(raw_literal: &str) -> bool {
-    let trimmed = raw_literal
-        .trim()
-        .trim_start_matches(['r', 'b', 'f', '#'])
-        .trim_matches(['"', '\'', '`', '#'])
-        .trim();
-    let upper = trimmed.to_ascii_uppercase();
-    (upper.starts_with("SELECT ") && upper.contains(" FROM "))
-        || upper.starts_with("INSERT INTO ")
-        || (upper.starts_with("UPDATE ") && upper.contains(" SET "))
-        || upper.starts_with("DELETE FROM ")
-}
-
 pub fn blake3_digest(normalized: &str) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"grafr:body:v1\0");
