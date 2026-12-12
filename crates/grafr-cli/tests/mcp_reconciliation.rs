@@ -534,6 +534,44 @@ async fn mcp_stdio_and_streamable_http_transports_enforce_bearer_auth_serve_reso
         "unauthenticated Streamable HTTP MCP client must be rejected"
     );
 
+    // 1b. Verify `2025-03-26` raw initialize + stateless follow-up POSTs succeed with `200 OK`,
+    // emit NO `Mcp-Session-Id` header (`legacy_session_mode: false`), and advertise `grafr` `0.1.0`.
+    let raw_init_2025 = http_client
+        .post(&mcp_url)
+        .bearer_auth(&token)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .body(r#"{"jsonrpc":"2.0","id":10,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"raw-2025","version":"0.1.0"}}}"#)
+        .send()
+        .await
+        .expect("POST /mcp raw 2025-03-26 initialize");
+    assert_eq!(raw_init_2025.status(), reqwest::StatusCode::OK);
+    assert!(
+        raw_init_2025.headers().get("mcp-session-id").is_none(),
+        "stateless /mcp must not emit Mcp-Session-Id for 2025-03-26 initialize"
+    );
+    let raw_init_body = raw_init_2025.text().await.expect("read raw initialize body");
+    assert!(
+        raw_init_body.contains("\"name\":\"grafr\""),
+        "expected serverInfo.name == \"grafr\" in raw 2025-03-26 response, got: {raw_init_body}"
+    );
+
+    let raw_tools_list = http_client
+        .post(&mcp_url)
+        .bearer_auth(&token)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-03-26")
+        .body(r#"{"jsonrpc":"2.0","id":11,"method":"tools/list","params":{}}"#)
+        .send()
+        .await
+        .expect("POST /mcp raw 2025-03-26 stateless tools/list");
+    assert_eq!(raw_tools_list.status(), reqwest::StatusCode::OK);
+    assert!(
+        raw_tools_list.headers().get("mcp-session-id").is_none(),
+        "stateless /mcp must not emit Mcp-Session-Id on tools/list"
+    );
+
     // 2. Connect simultaneous real MCP clients over `grafr mcp` (stdio) AND `/mcp` (Streamable HTTP)!
     let mut stdio_cmd = tokio::process::Command::new(ws.grafr_bin());
     stdio_cmd.current_dir(repo.path()).arg("mcp");
@@ -551,8 +589,24 @@ async fn mcp_stdio_and_streamable_http_transports_enforce_bearer_auth_serve_reso
         .await
         .expect("handshake Streamable HTTP MCP client");
 
-    // 3. Verify all 7 required MCP tools and all 3 required MCP resources are listed on both transports.
+    // 3. Verify `serverInfo` reports `grafr` `0.1.0` plus all 7 MCP tools and 3 MCP resources on both transports.
     for (label, client) in [("stdio", &stdio_client), ("http", &http_client_mcp)] {
+        let peer_info = client
+            .peer_info()
+            .unwrap_or_else(|| panic!("{label} missing peer_info"));
+        let server_info = peer_info
+            .server_info
+            .as_ref()
+            .unwrap_or_else(|| panic!("{label} missing server_info"));
+        assert_eq!(
+            server_info.name, "grafr",
+            "{label} expected server_info.name == 'grafr'"
+        );
+        assert_eq!(
+            server_info.version, "0.1.0",
+            "{label} expected server_info.version == '0.1.0'"
+        );
+
         let tools_res = client
             .list_tools(None)
             .await
@@ -924,7 +978,24 @@ async fn mcp_end_to_end_agent_reconciliation_workflow_converges_across_all_three
     assert_eq!(bind_json["satisfied"], true);
     assert_eq!(bind_json["entity_exists_in_actual"], true);
 
-    // Step 5: Verify tampering with plan requirements or `.grafr/shapes/*` FAILS Governance check!
+    // Step 5: Verify tampering with plan requirements or `.grafr/shapes/*` FAILS Governance check
+    // AND attempting to spoof `verify_changes` with an older/non-HEAD `baseline` is REJECTED!
+    let spoof_baseline_res = mcp
+        .call_tool(
+            CallToolRequestParams::new("verify_changes").with_arguments(json_args(
+                serde_json::json!({
+                    "baseline": "HEAD~1"
+                }),
+            )),
+        )
+        .await
+        .expect("call verify_changes with non-HEAD baseline");
+    assert_eq!(
+        spoof_baseline_res.is_error,
+        Some(true),
+        "verify_changes MUST reject non-HEAD baseline overrides: {spoof_baseline_res:?}"
+    );
+
     let clean_bound_desired = repo.read_file(".grafr/desired.trig");
     repo.write_file(
         ".grafr/desired.trig",
@@ -1445,6 +1516,93 @@ async fn mcp_cold_start_idle_keepalive_direct_entity_matching_and_plan_force_com
         assert_zero_blank_nodes_in_trig("desired.trig", &repo.read_file(".grafr/desired.trig"))
             .is_empty()
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_get_semantic_context_includes_heuristic_inbound_callers_only_when_requested() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"heuristic-ctx\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file(
+        "src/lib.rs",
+        "pub mod target;\npub mod resolved;\npub mod heuristic;\n",
+    );
+    repo.write_file("src/target.rs", "pub fn target_op() {}\n");
+    repo.write_file(
+        "src/resolved.rs",
+        "use crate::target::target_op;\n\npub fn resolved_caller() {\n    target_op();\n}\n",
+    );
+    repo.write_file(
+        "src/heuristic.rs",
+        "pub struct DynCtx;\n\npub fn heuristic_caller(ctx: DynCtx) {\n    ctx.target_op();\n}\n",
+    );
+    repo.run_grafr(&["init"]).assert_success();
+
+    let mut stdio_cmd = tokio::process::Command::new(ws.grafr_bin());
+    stdio_cmd.current_dir(repo.path()).arg("mcp");
+    let mcp = ()
+        .serve(TokioChildProcess::new(stdio_cmd).expect("spawn grafr mcp"))
+        .await
+        .expect("connect MCP client");
+
+    let default_ctx = extract_tool_json(
+        &mcp.call_tool(
+            CallToolRequestParams::new("get_semantic_context").with_arguments(json_args(
+                serde_json::json!({
+                    "target": "urn:grafr:entity:src/target.rs#target_op",
+                    "hops": 1,
+                    "include_heuristic": false
+                }),
+            )),
+        )
+        .await
+        .expect("get_semantic_context default"),
+    );
+    let default_callers: Vec<&str> = default_ctx["inbound_callers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["entity_iri"].as_str().unwrap())
+        .collect();
+    assert!(
+        default_callers.contains(&"urn:grafr:entity:src/resolved.rs#resolved_caller"),
+        "expected resolved_caller in default inbound_callers: {default_ctx}"
+    );
+    assert!(
+        !default_callers.contains(&"urn:grafr:entity:src/heuristic.rs#heuristic_caller"),
+        "include_heuristic=false must exclude heuristic inbound_callers: {default_ctx}"
+    );
+
+    let heuristic_ctx = extract_tool_json(
+        &mcp.call_tool(
+            CallToolRequestParams::new("get_semantic_context").with_arguments(json_args(
+                serde_json::json!({
+                    "target": "urn:grafr:entity:src/target.rs#target_op",
+                    "hops": 1,
+                    "include_heuristic": true
+                }),
+            )),
+        )
+        .await
+        .expect("get_semantic_context include_heuristic=true"),
+    );
+    let heuristic_callers: Vec<&str> = heuristic_ctx["inbound_callers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["entity_iri"].as_str().unwrap())
+        .collect();
+    assert!(heuristic_callers.contains(&"urn:grafr:entity:src/resolved.rs#resolved_caller"));
+    assert!(
+        heuristic_callers.contains(&"urn:grafr:entity:src/heuristic.rs#heuristic_caller"),
+        "include_heuristic=true must include heuristic inbound_callers: {heuristic_ctx}"
+    );
+
+    let _ = mcp.cancel().await;
 }
 
 

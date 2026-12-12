@@ -12,8 +12,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use grafr_core::iri::{DESIRED_GRAPH_IRI, GR_NAMESPACE, RDF_TYPE_IRI};
-use grafr_core::rdf::parse_canonical_trig;
+use grafr_core::iri::{DESIRED_GRAPH_IRI, GR_NAMESPACE, RDF_TYPE_IRI, canonical_prefixes};
+use grafr_core::rdf::{RdfError, parse_canonical_trig, serialize_canonical_trig};
 use oxrdf::{GraphName, NamedOrBlankNode, Quad, Term};
 
 use crate::report::{
@@ -27,11 +27,33 @@ const PROTECTED_SINGLE_FILES: [&str; 3] = [
 ];
 const PROTECTED_SHAPES_DIR: &str = ".grafr/shapes";
 
+/// Computes a deterministic `blake3:<64-hex>` digest over all protected Governance Artifacts
+/// (`.grafr/config.toml`, `.grafr/ontology.ttl`, `.grafr/shapes/**`, and `.grafr/desired.trig`
+/// excluding valid `gr:realizedBy` quads on `gr:RequireEntity` operations).
+pub fn compute_governance_baseline_hash(worktree_root: &Path) -> Result<String, VerifyError> {
+    if !worktree_root.join(".grafr/ontology.ttl").is_file() {
+        return Err(VerifyError::NotInitialized(
+            worktree_root.display().to_string(),
+        ));
+    }
+    let (digest, _) = compute_working_governance_digest(worktree_root)?;
+    Ok(digest)
+}
+
 pub fn evaluate_governance_integrity(
     worktree_root: &Path,
     baseline: &str,
     allow_governance_edits: bool,
 ) -> Result<GovernanceReport, VerifyError> {
+    if let Some(expected_hex) = baseline.strip_prefix("blake3:") {
+        return evaluate_blake3_governance_baseline(
+            worktree_root,
+            baseline,
+            expected_hex,
+            allow_governance_edits,
+        );
+    }
+
     let resolved_rev = match resolve_git_commit(worktree_root, baseline) {
         Ok(sha) => sha,
         Err(msg) => {
@@ -157,7 +179,6 @@ fn verify_desired_plan_delta(
         })?;
 
     let realized_by_pred = format!("{GR_NAMESPACE}realizedBy");
-    let require_entity_cls = format!("{GR_NAMESPACE}RequireEntity");
 
     let (base_realized, base_requirements): (Vec<Quad>, Vec<Quad>) = base_quads
         .into_iter()
@@ -176,7 +197,143 @@ fn verify_desired_plan_delta(
         });
     }
 
-    let baseline_require_entities: BTreeSet<String> = base_requirements
+    let baseline_require_entities = collect_desired_require_entities(&base_requirements);
+
+    let mut newly_added_bindings = 0usize;
+    for q in &work_realized {
+        if base_realized.contains(q) {
+            continue;
+        }
+        if !is_valid_realized_by_quad(q, &baseline_require_entities) {
+            return Err(GovernanceViolation {
+                path: ".grafr/desired.trig".to_string(),
+                kind: GovernanceViolationKind::UnauthorizedPlanEdit,
+                message: format!(
+                    "unauthorized gr:realizedBy quad '{q}' in '.grafr/desired.trig': subject must be an existing baseline gr:RequireEntity in <{DESIRED_GRAPH_IRI}> and object must be a concrete CodeEntity IRI"
+                ),
+            });
+        }
+        newly_added_bindings += 1;
+    }
+
+    Ok(newly_added_bindings)
+}
+
+fn evaluate_blake3_governance_baseline(
+    worktree_root: &Path,
+    baseline: &str,
+    expected_hex: &str,
+    allow_governance_edits: bool,
+) -> Result<GovernanceReport, VerifyError> {
+    if expected_hex.len() != 64 || !expected_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(GovernanceReport {
+            passed: allow_governance_edits,
+            baseline: baseline.to_string(),
+            allow_governance_edits,
+            authorized_realized_by_count: 0,
+            violations: vec![GovernanceViolation {
+                path: ".grafr".to_string(),
+                kind: GovernanceViolationKind::InvalidBaseline,
+                message: format!(
+                    "invalid blake3 governance baseline '{baseline}': expected 'blake3:<64-hex>'"
+                ),
+            }],
+        });
+    }
+
+    let (actual_hash, authorized_realized_by_count) =
+        match compute_working_governance_digest(worktree_root) {
+            Ok(res) => res,
+            Err(VerifyError::Rdf(err)) => {
+                return Ok(GovernanceReport {
+                    passed: allow_governance_edits,
+                    baseline: baseline.to_string(),
+                    allow_governance_edits,
+                    authorized_realized_by_count: 0,
+                    violations: vec![GovernanceViolation {
+                        path: ".grafr/desired.trig".to_string(),
+                        kind: GovernanceViolationKind::ParseError,
+                        message: format!("failed parsing working-tree .grafr/desired.trig: {err}"),
+                    }],
+                });
+            }
+            Err(err) => return Err(err),
+        };
+
+    if actual_hash.eq_ignore_ascii_case(baseline) {
+        return Ok(GovernanceReport {
+            passed: true,
+            baseline: baseline.to_string(),
+            allow_governance_edits,
+            authorized_realized_by_count,
+            violations: Vec::new(),
+        });
+    }
+
+    Ok(GovernanceReport {
+        passed: allow_governance_edits,
+        baseline: baseline.to_string(),
+        allow_governance_edits,
+        authorized_realized_by_count,
+        violations: vec![GovernanceViolation {
+            path: ".grafr".to_string(),
+            kind: GovernanceViolationKind::Modified,
+            message: format!(
+                "working-tree Governance Artifacts digest '{actual_hash}' does not match baseline '{baseline}'"
+            ),
+        }],
+    })
+}
+
+fn compute_working_governance_digest(worktree_root: &Path) -> Result<(String, usize), VerifyError> {
+    let working_paths = list_working_governance_paths(worktree_root)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"grafr:governance-baseline:v1\0");
+    hasher.update(&(working_paths.len() as u64).to_le_bytes());
+
+    let mut valid_realized_by_count = 0usize;
+    let prefixes = canonical_prefixes();
+
+    for rel_path in &working_paths {
+        hasher.update(&(rel_path.len() as u64).to_le_bytes());
+        hasher.update(rel_path.as_bytes());
+        hasher.update(b"\0");
+
+        let raw_bytes = fs::read(worktree_root.join(rel_path))?;
+        if rel_path == ".grafr/desired.trig" {
+            let raw_str = std::str::from_utf8(&raw_bytes).map_err(|_| RdfError::Parse {
+                context: ".grafr/desired.trig".to_string(),
+                message: "working-tree .grafr/desired.trig is not valid UTF-8".to_string(),
+            })?;
+            let quads = parse_canonical_trig(raw_str, ".grafr/desired.trig")?;
+            let require_entities = collect_desired_require_entities(&quads);
+            let mut protected_quads = Vec::with_capacity(quads.len());
+            for q in quads {
+                if is_valid_realized_by_quad(&q, &require_entities) {
+                    valid_realized_by_count += 1;
+                } else {
+                    protected_quads.push(q);
+                }
+            }
+            let canonical_desired = serialize_canonical_trig(&protected_quads, &prefixes)?;
+            let desired_bytes = canonical_desired.as_bytes();
+            hasher.update(&(desired_bytes.len() as u64).to_le_bytes());
+            hasher.update(desired_bytes);
+        } else {
+            hasher.update(&(raw_bytes.len() as u64).to_le_bytes());
+            hasher.update(&raw_bytes);
+        }
+    }
+
+    Ok((
+        format!("blake3:{}", hasher.finalize().to_hex()),
+        valid_realized_by_count,
+    ))
+}
+
+fn collect_desired_require_entities(quads: &[Quad]) -> BTreeSet<String> {
+    let require_entity_cls = format!("{GR_NAMESPACE}RequireEntity");
+    quads
         .iter()
         .filter_map(|q| {
             if q.predicate.as_str() == RDF_TYPE_IRI
@@ -193,33 +350,18 @@ fn verify_desired_plan_delta(
                 None
             }
         })
-        .collect();
+        .collect()
+}
 
-    let mut newly_added_bindings = 0usize;
-    for q in &work_realized {
-        if base_realized.contains(q) {
-            continue;
-        }
-        let valid_graph = matches!(&q.graph_name, GraphName::NamedNode(g) if g.as_str() == DESIRED_GRAPH_IRI);
-        let valid_subject = matches!(
+fn is_valid_realized_by_quad(q: &Quad, require_entities: &BTreeSet<String>) -> bool {
+    let realized_by_pred = format!("{GR_NAMESPACE}realizedBy");
+    q.predicate.as_str() == realized_by_pred
+        && matches!(&q.graph_name, GraphName::NamedNode(g) if g.as_str() == DESIRED_GRAPH_IRI)
+        && matches!(
             &q.subject,
-            NamedOrBlankNode::NamedNode(subj) if baseline_require_entities.contains(subj.as_str())
-        );
-        let valid_object = matches!(&q.object, Term::NamedNode(_));
-
-        if !(valid_graph && valid_subject && valid_object) {
-            return Err(GovernanceViolation {
-                path: ".grafr/desired.trig".to_string(),
-                kind: GovernanceViolationKind::UnauthorizedPlanEdit,
-                message: format!(
-                    "unauthorized gr:realizedBy quad '{q}' in '.grafr/desired.trig': subject must be an existing baseline gr:RequireEntity in <{DESIRED_GRAPH_IRI}> and object must be a concrete CodeEntity IRI"
-                ),
-            });
-        }
-        newly_added_bindings += 1;
-    }
-
-    Ok(newly_added_bindings)
+            NamedOrBlankNode::NamedNode(subj) if require_entities.contains(subj.as_str())
+        )
+        && matches!(&q.object, Term::NamedNode(_))
 }
 
 fn resolve_git_commit(worktree_root: &Path, baseline: &str) -> Result<String, String> {

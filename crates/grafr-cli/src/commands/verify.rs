@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use clap::Args;
 use grafr_core::scaffold::find_worktree_root;
+use grafr_verify::governance::compute_governance_baseline_hash;
 use grafr_verify::report::{VerificationOptions, VerificationReport};
 use grafr_verify::verify_worktree;
 
@@ -12,12 +13,16 @@ pub struct VerifyArgs {
     #[arg(long)]
     pub ci: bool,
 
-    /// Git revision to compare protected Governance Artifacts against
+    /// Git revision or pinned `blake3:<64-hex>` digest to compare protected Governance Artifacts against
     #[arg(long, default_value = "HEAD")]
     pub baseline: String,
 
-    /// Explicitly authorize uncommitted working-tree Governance Artifact edits
+    /// Compute and print the deterministic `blake3:<64-hex>` Governance Artifact baseline hash and exit
     #[arg(long)]
+    pub print_baseline_hash: bool,
+
+    /// Explicitly authorize uncommitted working-tree Governance Artifact edits (incompatible with `--ci`)
+    #[arg(long, conflicts_with = "ci")]
     pub allow_governance_edits: bool,
 
     /// Include Heuristic Structural Relations during SHACL validation (excluded by default)
@@ -38,11 +43,31 @@ pub struct VerifyArgs {
 }
 
 pub fn run(args: VerifyArgs) -> anyhow::Result<()> {
+    if args.ci && args.allow_governance_edits {
+        anyhow::bail!(
+            "--ci cannot be combined with --allow-governance-edits (CI verification must enforce Governance Artifact integrity)"
+        );
+    }
     let start_dir = match args.path {
         Some(p) => p,
         None => std::env::current_dir().context("determine current working directory")?,
     };
     let worktree_root = find_worktree_root(&start_dir)?;
+    if args.print_baseline_hash {
+        let digest = compute_governance_baseline_hash(&worktree_root)?;
+        if args.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "baseline": digest,
+                    "worktree": worktree_root,
+                }))?
+            );
+        } else {
+            println!("{digest}");
+        }
+        return Ok(());
+    }
     let exe = std::env::current_exe().context("resolve current grafr binary path")?;
     let extra_actual_ttl = args.actual_ttl.map(|p| {
         if p.is_absolute() {

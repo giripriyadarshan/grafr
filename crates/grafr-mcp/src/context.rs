@@ -1015,12 +1015,10 @@ impl GraphNeighborhoodSnapshot {
 
             adjacency.entry(src.clone()).or_default().insert(dst.clone());
             adjacency.entry(dst.clone()).or_default().insert(src.clone());
-            if !conf.eq_ignore_ascii_case("heuristic") {
-                inbound_edges
-                    .entry(dst.clone())
-                    .or_default()
-                    .push((src.clone(), kind.clone()));
-            }
+            inbound_edges
+                .entry(dst.clone())
+                .or_default()
+                .push((src.clone(), kind.clone()));
             relations.insert(ContextRelationSummary {
                 source_iri: src,
                 target_iri: dst,

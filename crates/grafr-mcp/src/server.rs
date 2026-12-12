@@ -29,7 +29,7 @@ use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     handler::server::wrapper::Parameters,
     model::{
-        CallToolResult, ContentBlock, ListResourcesResult, PaginatedRequestParams,
+        CallToolResult, ContentBlock, Implementation, ListResourcesResult, PaginatedRequestParams,
         ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
         ResourceContents, ServerCapabilities, ServerConfig,
     },
@@ -143,7 +143,7 @@ pub struct QuerySparqlArgs {
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct VerifyChangesArgs {
-    /// Git revision baseline for Stage 1 Governance Artifact tamper detection (defaults to `"HEAD"`)
+    /// Stage 1 Governance Artifact baseline is locked to `"HEAD"`; non-`"HEAD"` overrides are rejected
     #[serde(default)]
     pub baseline: Option<String>,
     /// Include Heuristic Structural Relations during Stage 2 Semantic Gate evaluation (defaults to false)
@@ -376,6 +376,7 @@ impl ServerHandler for GrafrMcpServer {
                 .enable_resources()
                 .build(),
         )
+        .with_server_info(Implementation::new("grafr", env!("CARGO_PKG_VERSION")))
     }
 
     async fn list_resources(
@@ -480,14 +481,17 @@ fn run_in_process_verification(
     handle: &DaemonHandle,
     args: VerifyChangesArgs,
 ) -> Result<VerificationReport, String> {
+    if let Some(requested) = args.baseline.as_deref().map(str::trim)
+        && !requested.is_empty()
+        && requested != "HEAD"
+    {
+        return Err(format!(
+            "verify_changes locks Stage 1 Governance baseline to \"HEAD\"; non-HEAD baseline '{requested}' is forbidden"
+        ));
+    }
+
     let root = handle.worktree_root().to_path_buf();
-    let baseline = args
-        .baseline
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("HEAD")
-        .to_string();
+    let baseline = "HEAD".to_string();
 
     let options = VerificationOptions {
         baseline,
@@ -577,7 +581,7 @@ fn json_or_tool_error<T: serde::Serialize>(res: Result<T, String>) -> Result<Cal
 
 /// Builds an `axum::Router` mounting `StreamableHttpService` at `/mcp` backed by `handle`.
 pub fn build_mcp_http_router(handle: DaemonHandle) -> Router {
-    let mcp_config = StreamableHttpServerConfig::default();
+    let mcp_config = StreamableHttpServerConfig::default().with_legacy_session_mode(false);
     let mcp_service = StreamableHttpService::new(
         move || Ok(GrafrMcpServer::new(handle.clone())),
         Arc::new(LocalSessionManager::default()),

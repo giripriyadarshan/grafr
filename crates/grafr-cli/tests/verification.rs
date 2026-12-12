@@ -612,6 +612,8 @@ fn governance_artifact_integrity_blocks_tampering_allows_realized_by_bindings_an
                     gr:targetEntity <urn:grafr:entity:src/billing/refund.rs#RefundService> ;
                     gr:intentPrompt "Implement RefundService::issue_refund" .
                 <urn:grafr:plan:forbid-relation:legacy> a gr:ForbidRelation ;
+                    gr:relationSource <urn:grafr:entity:src/billing/refund.rs> ;
+                    gr:relationTarget <urn:grafr:entity:src/billing/legacy.rs> ;
                     gr:intentPrompt "Remove direct legacy billing call" .
             }
         }
@@ -739,6 +741,8 @@ fn governance_artifact_integrity_blocks_tampering_allows_realized_by_bindings_an
         DELETE DATA {
             GRAPH <urn:grafr:graph:desired> {
                 <urn:grafr:plan:forbid-relation:legacy> a gr:ForbidRelation ;
+                    gr:relationSource <urn:grafr:entity:src/billing/refund.rs> ;
+                    gr:relationTarget <urn:grafr:entity:src/billing/legacy.rs> ;
                     gr:intentPrompt "Remove direct legacy billing call" .
             }
         }
@@ -1071,5 +1075,303 @@ fn multi_file_shapes_in_repo_trust_rejection_human_diagnostics_and_headless_ci_d
     assert_eq!(
         post_ci_daemon["running"], false,
         "cold `grafr verify --ci` must shut down its ephemeral daemon before exiting"
+    );
+}
+
+#[test]
+fn blake3_governance_baseline_hash_allows_realized_by_catches_tampering_and_ci_rejects_allow_governance_edits() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"hash-baseline\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file("src/lib.rs", "pub fn existing_fn() {}\n");
+    repo.git_commit_all("chore: initial Rust crate");
+
+    // Initialize Grafr and author an active Change Plan WITHOUT committing `.grafr/` to Git.
+    repo.run_grafr(&["init"]).assert_success();
+    let req_entity = repo
+        .run_grafr(&[
+            "plan",
+            "add",
+            "require-entity",
+            "--kind",
+            "Callable",
+            "--repo-path",
+            "src/payments.rs",
+            "--qualified-name",
+            "authorize",
+            "--json",
+        ])
+        .assert_success()
+        .stdout_json();
+    let req_entity_iri = req_entity["operation_iri"]
+        .as_str()
+        .expect("operation_iri")
+        .to_string();
+
+    repo.run_grafr(&[
+        "plan",
+        "add",
+        "forbid-relation",
+        "--from",
+        "src/lib.rs",
+        "--to",
+        "src/legacy.rs",
+    ])
+    .assert_success();
+
+    // Combining `--ci` and `--allow-governance-edits` must be rejected immediately.
+    repo.run_grafr(&["verify", "--ci", "--allow-governance-edits"])
+        .assert_failure();
+
+    // Compute and pin deterministic `blake3:<64-hex>` baseline hash before reconciliation.
+    let hash_out = repo.run_grafr(&["verify", "--print-baseline-hash"]);
+    hash_out.assert_success();
+    let baseline_hash = hash_out.stdout.trim().to_string();
+    assert!(
+        baseline_hash.starts_with("blake3:") && baseline_hash.len() == "blake3:".len() + 64,
+        "expected blake3:<64-hex>, got '{baseline_hash}'"
+    );
+
+    // Realize the required entity and bind `gr:realizedBy` without committing `.grafr/` to Git.
+    repo.write_file(
+        "src/lib.rs",
+        "pub mod payments;\npub fn existing_fn() {}\n",
+    );
+    repo.write_file("src/payments.rs", "pub fn authorize() -> bool { true }\n");
+    repo.run_grafr(&[
+        "plan",
+        "bind",
+        "--operation",
+        &req_entity_iri,
+        "--entity",
+        "urn:grafr:entity:src/payments.rs#authorize",
+    ])
+    .assert_success();
+
+    let realized_pass = repo
+        .run_grafr(&["verify", "--ci", "--baseline", &baseline_hash, "--json"])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(realized_pass["passed"], true);
+    assert_eq!(realized_pass["governance"]["passed"], true);
+    assert_eq!(
+        realized_pass["governance"]["authorized_realized_by_count"],
+        1
+    );
+
+    // Tampering with a shape file must fail against the pinned `blake3:` baseline with `modified`.
+    let orig_shapes = repo.read_file(".grafr/shapes/architecture.shacl.ttl");
+    repo.write_file(
+        ".grafr/shapes/architecture.shacl.ttl",
+        format!("{orig_shapes}\n# tampered\n"),
+    );
+    let shape_tamper = repo
+        .run_grafr(&["verify", "--ci", "--baseline", &baseline_hash, "--json"])
+        .assert_failure()
+        .stdout_json();
+    assert_eq!(shape_tamper["governance"]["passed"], false);
+    assert_eq!(shape_tamper["governance"]["violations"][0]["kind"], "modified");
+    repo.write_file(".grafr/shapes/architecture.shacl.ttl", &orig_shapes);
+
+    // Attaching `gr:realizedBy` to a non-RequireEntity operation in `.grafr/desired.trig` must also fail!
+    let orig_desired = repo.read_file(".grafr/desired.trig");
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:desired> {
+                <urn:grafr:plan:forbid-relation:bad> a gr:ForbidRelation ;
+                    gr:relationSource <urn:grafr:entity:src/lib.rs> ;
+                    gr:relationTarget <urn:grafr:entity:src/legacy.rs> ;
+                    gr:realizedBy <urn:grafr:entity:src/payments.rs#authorize> .
+            }
+        }
+        "#,
+    ])
+    .assert_success();
+    let bad_plan_tamper = repo
+        .run_grafr(&["verify", "--ci", "--baseline", &baseline_hash, "--json"])
+        .assert_failure()
+        .stdout_json();
+    assert_eq!(bad_plan_tamper["governance"]["passed"], false);
+    assert_eq!(
+        bad_plan_tamper["governance"]["violations"][0]["kind"],
+        "modified"
+    );
+    repo.write_file(".grafr/desired.trig", &orig_desired);
+}
+
+#[test]
+fn concept_missing_curation_state_fails_public_endpoint_invariant_malformed_forbid_relation_fails_and_empty_shapes_reindexes() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"verify-regressions\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file("src/lib.rs", "pub fn initial_symbol() {}\n");
+    repo.run_grafr(&["init"]).assert_success();
+    repo.run_grafr(&["shapes", "add-template", "require-endpoint-concept"])
+        .assert_success();
+    repo.git_commit_all("chore: baseline with require-endpoint-concept");
+
+    // 1. Public endpoint bound via curated SemanticBinding to a skos:Concept MISSING `gr:curationState` must FAIL.
+    repo.write_file(
+        "fixtures/missing_concept_state.ttl",
+        r#"@prefix gr: <https://grafr.dev/ontology/core#> .
+<urn:grafr:entity:src/api.rs> a gr:Module ;
+    gr:defines <urn:grafr:entity:src/api.rs#submit_order> .
+<urn:grafr:entity:src/api.rs#submit_order> a gr:Endpoint ;
+    gr:visibility "public" .
+"#,
+    );
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:vocabulary> {
+                <urn:grafr:concept:orders-uncurated> a skos:Concept ;
+                    skos:prefLabel "Orders Uncurated" .
+            }
+            GRAPH <urn:grafr:graph:semantic> {
+                <urn:grafr:binding:submit_order> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:src/api.rs#submit_order> ;
+                    gr:boundConcept <urn:grafr:concept:orders-uncurated> ;
+                    gr:interfaceFingerprint "blake3:1234" ;
+                    gr:curationState "curated" .
+            }
+        }
+        "#,
+    ])
+    .assert_success();
+
+    let missing_state_fail = repo
+        .run_grafr(&[
+            "verify",
+            "--ci",
+            "--actual-ttl",
+            "fixtures/missing_concept_state.ttl",
+            "--json",
+        ])
+        .assert_failure()
+        .stdout_json();
+    assert_eq!(missing_state_fail["semantic_gate"]["passed"], false);
+    assert!(
+        missing_state_fail["semantic_gate"]["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["focus_node"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("#submit_order")),
+        "expected PublicEndpointCuratedConcept violation when concept lacks gr:curationState: {missing_state_fail}"
+    );
+
+    // Adding explicit `gr:curationState "curated"` on the concept satisfies the invariant.
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:vocabulary> {
+                <urn:grafr:concept:orders-uncurated> gr:curationState "curated" .
+            }
+        }
+        "#,
+    ])
+    .assert_success();
+    repo.run_grafr(&[
+        "verify",
+        "--ci",
+        "--actual-ttl",
+        "fixtures/missing_concept_state.ttl",
+        "--json",
+    ])
+    .assert_success();
+
+    // 2. Malformed ForbidRelation missing `gr:relationSource` or `gr:relationTarget` must fail evaluation.
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:desired> {
+                <urn:grafr:plan:forbid-relation:malformed> a gr:ForbidRelation ;
+                    gr:relationSource <urn:grafr:entity:src/lib.rs> ;
+                    gr:intentPrompt "Missing relationTarget must fail" .
+            }
+        }
+        "#,
+    ])
+    .assert_success();
+    repo.git_commit_all("chore: commit malformed forbid-relation baseline");
+
+    let malformed_plan_fail = repo
+        .run_grafr(&["verify", "--ci", "--json"])
+        .assert_failure()
+        .stdout_json();
+    assert_eq!(malformed_plan_fail["semantic_gate"]["passed"], false);
+    let unsatisfied = malformed_plan_fail["semantic_gate"]["unsatisfied_plan_operations"]
+        .as_array()
+        .expect("unsatisfied_plan_operations");
+    assert_eq!(unsatisfied.len(), 1);
+    assert_eq!(
+        unsatisfied[0]["operation_iri"],
+        "urn:grafr:plan:forbid-relation:malformed"
+    );
+    assert_eq!(unsatisfied[0]["satisfied"], false);
+    assert!(
+        unsatisfied[0]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("relationSource or gr:relationTarget"),
+        "expected clear missing-endpoint message, got {}",
+        unsatisfied[0]
+    );
+
+    // 3. Even when `.grafr/shapes/` AND `.grafr/desired.trig` are both empty, `grafr verify` must
+    // still trigger incremental re-indexing of modified source files into `graph:actual`.
+    repo.run_grafr(&["plan", "complete", "--force"])
+        .assert_success();
+    repo.write_file(
+        ".grafr/shapes/architecture.shacl.ttl",
+        "@prefix gr: <https://grafr.dev/ontology/core#> .\n",
+    );
+    repo.git_commit_all("chore: empty shapes and empty desired plan");
+
+    repo.write_file(
+        "src/lib.rs",
+        "pub fn initial_symbol() {}\npub fn added_before_empty_verify() {}\n",
+    );
+    repo.run_grafr(&["verify", "--json"]).assert_success();
+
+    let ask_reindexed = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            "ASK { GRAPH <urn:grafr:graph:actual> { <urn:grafr:entity:src/lib.rs#added_before_empty_verify> ?p ?o } }",
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(
+        ask_reindexed["boolean"], true,
+        "empty-shapes + empty-plan `grafr verify` must still re-index modified source files"
     );
 }

@@ -295,10 +295,12 @@ WHERE {
             gr:boundConcept ?concept ;
             gr:curationState ?bindingState .
         FILTER (LCASE(STR(?bindingState)) = \"curated\")
-        ?concept a skos:Concept .
+        ?concept a skos:Concept ;
+            gr:curationState ?conceptState .
+        FILTER (LCASE(STR(?conceptState)) = \"curated\")
         FILTER NOT EXISTS {
-            ?concept gr:curationState ?conceptState .
-            FILTER (LCASE(STR(?conceptState)) != \"curated\")
+            ?concept gr:curationState ?otherConceptState .
+            FILTER (LCASE(STR(?otherConceptState)) != \"curated\")
         }
     }
 }";

@@ -1733,12 +1733,12 @@ fn evaluate_forbid_relation(
     placeholder_alias_map: &BTreeMap<String, String>,
 ) -> EvaluatedPlanOperation {
     let (Some(raw_src), Some(raw_dst)) = (&raw.relation_source, &raw.relation_target) else {
-        // An unconstrained/comment-only ForbidRelation (with no endpoints) has zero matching forbidden edges.
         return EvaluatedPlanOperation {
             operation_iri: op_iri.to_string(),
             kind: PlanOperationKind::ForbidRelation,
-            satisfied: true,
-            message: "No forbidden relation endpoints violated".to_string(),
+            satisfied: false,
+            message: "ForbidRelation is missing gr:relationSource or gr:relationTarget"
+                .to_string(),
             target_entity: None,
             entity_kind: None,
             repo_path: None,

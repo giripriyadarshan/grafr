@@ -94,6 +94,14 @@ pub fn prepare_semantic_gate_inputs(
     };
 
     if all_shape_triples.is_empty() && desired_empty_on_disk {
+        match backend {
+            VerifyBackend::Store { store, indexer } => {
+                sync_store_worktree(worktree_root, store, *indexer)?;
+            }
+            VerifyBackend::Daemon { client, daemon_exe } => {
+                client.send_or_spawn(daemon_exe, IpcRequest::IndexWorktree)?;
+            }
+        }
         return Ok(PreparedSemanticGateInputs {
             shapes_files,
             has_shapes: false,
@@ -220,15 +228,24 @@ type FiveGraphTriples = (
     Vec<Triple>,
 );
 
+fn sync_store_worktree(
+    worktree_root: &Path,
+    store: &GrafrStore,
+    indexer: &dyn WorktreeIndexer,
+) -> Result<(), VerifyError> {
+    store.reload_canonical_graphs()?;
+    indexer
+        .index_worktree(worktree_root, store)
+        .map_err(VerifyError::Index)?;
+    Ok(())
+}
+
 fn sync_and_collect_from_store(
     worktree_root: &Path,
     store: &GrafrStore,
     indexer: &dyn WorktreeIndexer,
 ) -> Result<FiveGraphTriples, VerifyError> {
-    store.reload_canonical_graphs()?;
-    indexer
-        .index_worktree(worktree_root, store)
-        .map_err(VerifyError::Index)?;
+    sync_store_worktree(worktree_root, store, indexer)?;
 
     let collect = |kind: GraphKind| -> Result<Vec<Triple>, VerifyError> {
         let quads = store.collect_graph_quads(kind)?;
