@@ -24,6 +24,9 @@ pub enum RdfError {
     #[error("anonymous RDF blank identifiers are strictly forbidden ({context})")]
     BlankNodeForbidden { context: String },
 
+    #[error("RDF 1.2 quoted triple terms are strictly forbidden; Grafr enforces W3C RDF 1.1 ({context})")]
+    Rdf12TripleTermForbidden { context: String },
+
     #[error("invalid prefix IRI '{iri}' for prefix '{prefix}': {message}")]
     InvalidPrefix {
         prefix: String,
@@ -50,6 +53,11 @@ pub fn validate_triple_no_blank_nodes(triple: &Triple, context: &str) -> Result<
             context: format!("{context}: blank object in {triple}"),
         });
     }
+    if matches!(triple.object, Term::Triple(_)) {
+        return Err(RdfError::Rdf12TripleTermForbidden {
+            context: format!("{context}: triple-term object in {triple}"),
+        });
+    }
     Ok(())
 }
 
@@ -68,6 +76,11 @@ pub fn validate_quad_no_blank_nodes(quad: &Quad, context: &str) -> Result<(), Rd
     if matches!(quad.object, Term::BlankNode(_)) {
         return Err(RdfError::BlankNodeForbidden {
             context: format!("{context}: blank object in {quad}"),
+        });
+    }
+    if matches!(quad.object, Term::Triple(_)) {
+        return Err(RdfError::Rdf12TripleTermForbidden {
+            context: format!("{context}: triple-term object in {quad}"),
         });
     }
     Ok(())
@@ -313,7 +326,7 @@ fn cmp_predicate(a: &str, b: &str) -> Ordering {
     }
 }
 
-fn cmp_term(a: &Term, b: &Term) -> Ordering {
+pub fn cmp_term(a: &Term, b: &Term) -> Ordering {
     match (a, b) {
         (Term::NamedNode(na), Term::NamedNode(nb)) => na.as_str().cmp(nb.as_str()),
         (Term::NamedNode(_), _) => Ordering::Less,
@@ -323,8 +336,11 @@ fn cmp_term(a: &Term, b: &Term) -> Ordering {
             .cmp(lb.value())
             .then_with(|| la.language().unwrap_or("").cmp(lb.language().unwrap_or("")))
             .then_with(|| la.datatype().as_str().cmp(lb.datatype().as_str())),
-        (Term::Literal(_), Term::BlankNode(_)) => Ordering::Less,
-        (Term::BlankNode(_), Term::Literal(_)) => Ordering::Greater,
+        (Term::Literal(_), _) => Ordering::Less,
+        (_, Term::Literal(_)) => Ordering::Greater,
         (Term::BlankNode(ba), Term::BlankNode(bb)) => ba.as_str().cmp(bb.as_str()),
+        (Term::BlankNode(_), Term::Triple(_)) => Ordering::Less,
+        (Term::Triple(_), Term::BlankNode(_)) => Ordering::Greater,
+        (Term::Triple(ta), Term::Triple(tb)) => cmp_triples(ta, tb),
     }
 }

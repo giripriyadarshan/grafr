@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use oxrdf::{Literal, NamedNode, Triple};
 use thiserror::Error;
@@ -17,6 +18,16 @@ use crate::rdf::{
 
 const GRAFR_GITIGNORE_CONTENTS: &str = "/db/\n/daemon.json\n/daemon.sock\n/daemon.lock\n";
 
+pub const GRAFR_MERGE_DRIVER_ID: &str = "grafr-rdf";
+pub const GRAFR_MERGE_DRIVER_NAME: &str = "Grafr 3-way RDF semantic merge driver";
+
+const REQUIRED_GITATTRIBUTES_RULES: [(&str, &str); 4] = [
+    (".grafr/*.ttl", "merge=grafr-rdf"),
+    (".grafr/**/*.ttl", "merge=grafr-rdf"),
+    (".grafr/*.trig", "merge=grafr-rdf"),
+    (".grafr/**/*.trig", "merge=grafr-rdf"),
+];
+
 #[derive(Debug, Error)]
 pub enum ScaffoldError {
     #[error("not inside a Git repository or worktree (no .git found above '{0}')")]
@@ -24,6 +35,9 @@ pub enum ScaffoldError {
 
     #[error("I/O error while scaffolding .grafr/: {0}")]
     Io(#[from] std::io::Error),
+
+    #[error("failed configuring Git merge driver in repository config: {0}")]
+    GitConfig(String),
 
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -120,10 +134,142 @@ pub fn scaffold_worktree(worktree_root: &Path) -> Result<ScaffoldReport, Scaffol
         atomic_write_str(&starter_shapes_path, &shapes_ttl)?;
     }
 
+    ensure_gitattributes(worktree_root)?;
+    configure_git_merge_driver(worktree_root, None)?;
+
     Ok(ScaffoldReport {
         worktree_root: worktree_root.to_path_buf(),
         grafr_dir,
     })
+}
+
+/// Ensures `<worktree_root>/.gitattributes` declares `merge=grafr-rdf` for Grafr's tracked
+/// Turtle (`.grafr/*.ttl`, `.grafr/**/*.ttl`) and TriG (`.grafr/*.trig`, `.grafr/**/*.trig`)
+/// artifacts without overwriting or duplicating existing repository attributes.
+pub fn ensure_gitattributes(worktree_root: &Path) -> Result<(), ScaffoldError> {
+    let gitattributes_path = worktree_root.join(".gitattributes");
+    let existing = if gitattributes_path.is_file() {
+        fs::read_to_string(&gitattributes_path)?
+    } else {
+        String::new()
+    };
+
+    let mut missing_lines = Vec::new();
+    for (pattern, attr) in REQUIRED_GITATTRIBUTES_RULES {
+        let already_present = existing.lines().any(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                return false;
+            }
+            let mut parts = trimmed.split_whitespace();
+            let Some(first) = parts.next() else {
+                return false;
+            };
+            first == pattern && parts.any(|token| token == attr)
+        });
+        if !already_present {
+            missing_lines.push(format!("{pattern} {attr}"));
+        }
+    }
+
+    if missing_lines.is_empty() && gitattributes_path.is_file() {
+        return Ok(());
+    }
+
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    for line in missing_lines {
+        updated.push_str(&line);
+        updated.push('\n');
+    }
+
+    atomic_write_str(&gitattributes_path, &updated)?;
+    Ok(())
+}
+
+/// Registers `[merge "grafr-rdf"]` in the repository's local `.git/config` so `git merge`
+/// invokes `grafr merge-driver %O %A %B %P` seamlessly in both installed and test environments.
+pub fn configure_git_merge_driver(
+    worktree_root: &Path,
+    explicit_program: Option<&Path>,
+) -> Result<(), ScaffoldError> {
+    let program = match explicit_program {
+        Some(path) => format_sh_program(path),
+        None => resolve_default_driver_program(),
+    };
+    let driver_cmd = format!("{program} merge-driver %O %A %B %P");
+
+    let name_key = format!("merge.{GRAFR_MERGE_DRIVER_ID}.name");
+    let driver_key = format!("merge.{GRAFR_MERGE_DRIVER_ID}.driver");
+
+    for (key, val) in [
+        (name_key.as_str(), GRAFR_MERGE_DRIVER_NAME),
+        (driver_key.as_str(), driver_cmd.as_str()),
+    ] {
+        let output = Command::new("git")
+            .current_dir(worktree_root)
+            .args(["config", "--local", key, val])
+            .output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(ScaffoldError::GitConfig(format!(
+                "`git config --local {key}` exited with {}: {}",
+                output.status,
+                stderr.trim()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_default_driver_program() -> String {
+    if let Ok(exe) = std::env::current_exe() {
+        let is_grafr_bin = exe
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("grafr"));
+        if is_grafr_bin && exe.is_file() {
+            return format_sh_program(&exe);
+        }
+
+        // Support direct library calls from Cargo integration/unit test binaries (`target/<profile>/deps/*`).
+        if let Some(deps_dir) = exe.parent() {
+            let bin_name = format!("grafr{}", std::env::consts::EXE_SUFFIX);
+            if let Some(candidate) = deps_dir.parent().map(|dir| dir.join(&bin_name))
+                && candidate.is_file()
+            {
+                return format_sh_program(&candidate);
+            }
+            let sibling = deps_dir.join(&bin_name);
+            if sibling.is_file() {
+                return format_sh_program(&sibling);
+            }
+        }
+    }
+
+    if let Some(env_bin) = std::env::var_os("CARGO_BIN_EXE_grafr") {
+        let path = PathBuf::from(env_bin);
+        if path.is_file() {
+            return format_sh_program(&path);
+        }
+    }
+
+    "grafr".to_string()
+}
+
+fn format_sh_program(path: &Path) -> String {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    let is_bare_safe = !normalized.is_empty()
+        && normalized
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b':'));
+    if is_bare_safe {
+        normalized
+    } else {
+        format!("'{}'", normalized.replace('\'', "'\\''"))
+    }
 }
 
 /// Returns the closed OWL/RDFS structural and architectural metamodel triples for `ontology.ttl`.
