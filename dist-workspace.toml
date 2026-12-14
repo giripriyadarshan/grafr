@@ -31,3 +31,5 @@ install-updater = false
 checksum = "sha256"
 # Generate GitHub Artifact Attestations (SLSA Build Provenance)
 github-attestations = true
+# Allow customized `.github/workflows/release.yml` (Node/web build, checkout@v7, multi-repo publishing)
+allow-dirty = ["ci"]
