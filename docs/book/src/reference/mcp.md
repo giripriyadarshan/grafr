@@ -52,7 +52,7 @@ report.
 
 | Argument | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `baseline` | string | `"HEAD"` | Git revision used for Governance Artifact tamper detection |
+| `baseline` | string | `"HEAD"` | Locked to `"HEAD"` for Stage 1 Governance Artifact tamper detection; omitting it or passing `"HEAD"` uses `HEAD`, and any other value is rejected |
 | `include_heuristic` | bool | `false` | Include heuristic relations in the Semantic Gate |
 
 ### `list_domain_concepts`
@@ -89,11 +89,11 @@ SPARQL Update is rejected.
 
 ## Resources
 
-| URI | Contents |
-| :--- | :--- |
-| `grafr://ontology` | `.grafr/ontology.ttl` and `.grafr/vocabulary.ttl` |
-| `grafr://shapes` | Active SHACL Architectural Invariants — read these *before* editing code |
-| `grafr://plan` | The active Change Plan in a readable summary form |
+| URI | MIME type | Contents |
+| :--- | :--- | :--- |
+| `grafr://ontology` | `text/turtle` | Combined canonical Turtle serialization of `urn:grafr:graph:ontology` and `urn:grafr:graph:vocabulary` |
+| `grafr://shapes` | `text/turtle` | Canonical Turtle serialization of all active SHACL shapes from `.grafr/shapes/` — read these *before* editing code |
+| `grafr://plan` | `application/trig` | Canonical TriG serialization of `urn:grafr:graph:desired` (the active Change Plan) |
 
 ## The reconciliation loop
 

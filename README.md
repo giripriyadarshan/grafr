@@ -12,14 +12,20 @@ Grafr ships as a single native Rust binary combining:
 
 ```sh
 # macOS / Linux (Homebrew)
-brew install grafr-dev/tap/grafr
+brew install giripriyadarshan/tap/grafr
 
 # macOS / Linux (Shell installer)
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/grafr-dev/grafr/releases/latest/download/grafr-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/giripriyadarshan/grafr/releases/latest/download/grafr-cli-installer.sh | sh
 
 # Windows (PowerShell installer)
-powershell -ExecutionPolicy ByPass -c "irm https://github.com/grafr-dev/grafr/releases/latest/download/grafr-installer.ps1 | iex"
+powershell -ExecutionPolicy ByPass -c "irm https://github.com/giripriyadarshan/grafr/releases/latest/download/grafr-cli-installer.ps1 | iex"
+
+# Windows (Scoop)
+scoop bucket add giripriyadarshan https://github.com/giripriyadarshan/scoop-bucket
+scoop install grafr
 ```
+
+Linux packages (`.deb` APT, `.rpm` DNF/Zypper, and Arch Linux Pacman repository / `PKGBUILD`) are also published on every release — see the [Installation guide](https://giripriyadarshan.github.io/grafr/getting-started/installation.html).
 
 ## Quickstart
 
@@ -32,7 +38,7 @@ grafr mcp
 
 ## Documentation
 
-- User guide & reference (mdBook): <https://grafr-dev.github.io/grafr/> — source in [docs/book/](./docs/book/); build locally with `mdbook serve docs/book --open`
+- User guide & reference (mdBook): <https://giripriyadarshan.github.io/grafr/> — source in [docs/book/](./docs/book/); build locally with `mdbook serve docs/book --open`
 - Domain vocabulary: [GLOSSARY.md](./GLOSSARY.md)
 - Engineering blueprint: [BLUEPRINT.md](./BLUEPRINT.md)
 - Architectural Decision Records: [docs/adr/](./docs/adr/)

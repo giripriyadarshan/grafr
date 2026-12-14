@@ -1,6 +1,6 @@
 # Architectural Decision Records
 
-Architectural Decision Records (ADRs) capture the decisions that shape Grafr and the reasons behind them. The source files live in [`docs/adr/`](https://github.com/grafr-dev/grafr/tree/main/docs/adr); the pages below are generated from them.
+Architectural Decision Records (ADRs) capture the decisions that shape Grafr and the reasons behind them. The source files live in [`docs/adr/`](https://github.com/giripriyadarshan/grafr/tree/main/docs/adr); the pages below are generated from them.
 
 | ADR | Decision |
 | :--- | :--- |

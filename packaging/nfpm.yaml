@@ -1,0 +1,34 @@
+name: grafr
+arch: "${NFPM_ARCH}"
+platform: linux
+version: "${NFPM_VERSION}"
+release: "1"
+section: devel
+priority: optional
+maintainer: "Giri Priyadarshan <github@services.giripriyadarshan.com>"
+description: |
+  Local-first W3C semantic codebase graph, architectural control plane,
+  and verification oracle for polyglot repositories and external coding agents.
+homepage: "https://giripriyadarshan.github.io/grafr/"
+license: "MIT OR Apache-2.0"
+contents:
+  - src: "${NFPM_BIN_PATH}"
+    dst: /usr/bin/grafr
+    file_info:
+      mode: 0755
+  - src: README.md
+    dst: /usr/share/doc/grafr/README.md
+  - src: LICENSE-MIT
+    dst: /usr/share/licenses/grafr/LICENSE-MIT
+  - src: LICENSE-APACHE
+    dst: /usr/share/licenses/grafr/LICENSE-APACHE
+deb:
+  recommends:
+    - git
+archlinux:
+  pkgbase: grafr
+  packager: "Giri Priyadarshan <github@services.giripriyadarshan.com>"
+rpm:
+  group: Development/Tools
+  recommends:
+    - git

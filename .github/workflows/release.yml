@@ -1,4 +1,4 @@
-# Cross-platform v0.1.0+ release workflow for `grafr` (cargo-dist 0.34.0 + SLSA build provenance attestations)
+# Cross-platform v0.1.0+ release workflow for `grafr` (cargo-dist 0.34.0 + SLSA build provenance + Homebrew/APT/RPM/Arch/Scoop)
 name: Release
 
 on:
@@ -15,6 +15,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_DIST_VERSION: "0.34.0"
+  NFPM_VERSION_CLI: "2.49.2"
 
 jobs:
   plan:
@@ -22,6 +23,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
       manifest: ${{ steps.plan.outputs.manifest }}
     steps:
       - uses: actions/checkout@v4
@@ -33,13 +35,22 @@ jobs:
         run: |
           curl --proto '=https' --tlsv1.2 -LsSf \
             "https://github.com/axodotdev/cargo-dist/releases/download/v${CARGO_DIST_VERSION}/cargo-dist-installer.sh" | sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Plan release artifacts and installers (shell, powershell, homebrew)
         id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          TAG_NAME="${GITHUB_REF_NAME:-v0.1.0}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+          else
+            TAG_NAME="v0.1.0"
+          fi
+          VERSION="${TAG_NAME#v}"
           echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           dist plan --tag="${TAG_NAME}" --output-format=json > dist-manifest.json
           echo "manifest<<EOF" >> "$GITHUB_OUTPUT"
           cat dist-manifest.json >> "$GITHUB_OUTPUT"
@@ -80,6 +91,13 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Install Linux native build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang libclang-dev cmake pkg-config
+
       - name: Setup Node.js 22 for embedded Visual Graph Studio (`web/`)
         uses: actions/setup-node@v4
         with:
@@ -111,14 +129,23 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
             powershell -ExecutionPolicy ByPass -c "irm https://github.com/axodotdev/cargo-dist/releases/download/v$env:CARGO_DIST_VERSION/cargo-dist-installer.ps1 | iex"
+            echo "$(cygpath -u "$USERPROFILE")/.cargo/bin" >> "$GITHUB_PATH"
           else
             curl --proto '=https' --tlsv1.2 -LsSf \
               "https://github.com/axodotdev/cargo-dist/releases/download/v${CARGO_DIST_VERSION}/cargo-dist-installer.sh" | sh
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           fi
 
       - name: Build and package `grafr` with `[profile.dist]`
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            export PATH="$(cygpath -u "$USERPROFILE")/.cargo/bin:$PATH"
+          else
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
           mkdir -p target/distrib
           dist build --tag="${{ needs.plan.outputs.tag }}" --output-format=json ${{ matrix.dist_args }} > "target/distrib/${{ matrix.target }}-dist-manifest.json"
 
@@ -134,11 +161,90 @@ jobs:
           name: artifacts-${{ matrix.target }}
           path: target/distrib/*
 
+  build-linux-packages:
+    name: Build Linux Packages (.deb, .rpm, .pkg.tar.zst)
+    needs:
+      - plan
+      - build-local-artifacts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Linux release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: artifacts-*-unknown-linux-gnu
+          path: target/distrib
+          merge-multiple: true
+
+      - name: Install nfpm ${{ env.NFPM_VERSION_CLI }}
+        shell: bash
+        run: |
+          curl -fsSL \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION_CLI}/nfpm_${NFPM_VERSION_CLI}_Linux_x86_64.tar.gz" \
+            | tar -xz -C /tmp nfpm
+          sudo install -m 0755 /tmp/nfpm /usr/local/bin/nfpm
+          rm -f /tmp/nfpm
+
+      - name: Package .deb, .rpm, and Arch .pkg.tar.zst for amd64 and arm64
+        env:
+          PACKAGE_SIGNING_GPG_PRIVATE_KEY: ${{ secrets.PACKAGE_SIGNING_GPG_PRIVATE_KEY }}
+          NFPM_VERSION: ${{ needs.plan.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          NFPM_CFG="packaging/nfpm.yaml"
+          if [ -n "${PACKAGE_SIGNING_GPG_PRIVATE_KEY}" ]; then
+            printf '%s\n' "${PACKAGE_SIGNING_GPG_PRIVATE_KEY}" > "$RUNNER_TEMP/gpg-signing.key"
+            chmod 600 "$RUNNER_TEMP/gpg-signing.key"
+            NFPM_CFG="$RUNNER_TEMP/nfpm-effective.yaml"
+            cp packaging/nfpm.yaml "$NFPM_CFG"
+            cat >> "$NFPM_CFG" <<EOF
+            signature:
+              key_file: "$RUNNER_TEMP/gpg-signing.key"
+          EOF
+          fi
+
+          mkdir -p target/packages
+          for pair in "amd64:x86_64-unknown-linux-gnu" "arm64:aarch64-unknown-linux-gnu"; do
+            arch="${pair%%:*}"
+            triple="${pair#*:}"
+            archive="target/distrib/grafr-cli-${triple}.tar.xz"
+            if [ ! -f "$archive" ]; then
+              echo "::error::Missing Linux archive: $archive"
+              exit 1
+            fi
+            extract_dir="$RUNNER_TEMP/extract-${arch}"
+            rm -rf "$extract_dir"
+            mkdir -p "$extract_dir"
+            tar -xJf "$archive" -C "$extract_dir"
+            bin_path="$(find "$extract_dir" -type f -name grafr | head -n 1 || true)"
+            if [ -z "$bin_path" ]; then
+              echo "::error::Could not locate 'grafr' binary inside $archive"
+              exit 1
+            fi
+            chmod 0755 "$bin_path"
+
+            export NFPM_ARCH="$arch"
+            export NFPM_BIN_PATH="$bin_path"
+            nfpm package --config "$NFPM_CFG" --packager deb --target target/packages/
+            nfpm package --config "$NFPM_CFG" --packager rpm --target target/packages/
+            nfpm package --config "$NFPM_CFG" --packager archlinux --target target/packages/
+          done
+          ls -lh target/packages
+
+      - name: Upload Linux packages artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: target/packages/*
+
   build-global-installers-and-publish:
     name: Package Installers, Attest & Publish GitHub Release
     needs:
       - plan
       - build-local-artifacts
+      - build-linux-packages
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -150,6 +256,7 @@ jobs:
         run: |
           curl --proto '=https' --tlsv1.2 -LsSf \
             "https://github.com/axodotdev/cargo-dist/releases/download/v${CARGO_DIST_VERSION}/cargo-dist-installer.sh" | sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Download all 5 platform archives
         uses: actions/download-artifact@v4
@@ -159,9 +266,25 @@ jobs:
           merge-multiple: true
 
       - name: Generate global installers (shell, powershell, homebrew) and checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
           dist build --tag="${{ needs.plan.outputs.tag }}" --artifacts=global --output-format=json > target/distrib/dist-manifest.json
+          rm -f target/distrib/*-dist-manifest.json
+
+      - name: Download Linux packages (.deb, .rpm, .pkg.tar.zst) into release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: target/distrib
+
+      - name: Upload global installers, Linux packages, and Homebrew formula artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: global-installers
+          path: target/distrib/*
 
       - name: Generate SLSA build provenance attestations for release archives & installers
         if: startsWith(github.ref, 'refs/tags/v')
@@ -178,7 +301,7 @@ jobs:
           files: target/distrib/*
 
   publish-homebrew-formula:
-    name: Publish Homebrew Formula to grafr-dev/homebrew-tap
+    name: Publish Homebrew Formula to giripriyadarshan/homebrew-tap
     needs:
       - plan
       - build-global-installers-and-publish
@@ -189,31 +312,379 @@ jobs:
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
+          name: global-installers
           path: target/distrib
 
-      - name: Push Homebrew formula to grafr-dev/homebrew-tap when configured
+      - name: Push Homebrew formula to giripriyadarshan/homebrew-tap when configured
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG_NAME: ${{ needs.plan.outputs.tag }}
         shell: bash
         run: |
+          set -euo pipefail
           if [ -z "${HOMEBREW_TAP_TOKEN}" ]; then
-            echo "::notice::Skipping grafr-dev/homebrew-tap push because HOMEBREW_TAP_TOKEN secret is not set."
+            echo "::notice::Skipping giripriyadarshan/homebrew-tap push because HOMEBREW_TAP_TOKEN secret is not set."
             exit 0
           fi
           FORMULA_PATH="$(find target/distrib -maxdepth 3 -name 'grafr.rb' | head -n 1 || true)"
           if [ -z "${FORMULA_PATH}" ]; then
-            echo "::notice::No generated grafr.rb formula found under target/distrib."
-            exit 0
+            echo "::error::No generated grafr.rb formula found under target/distrib."
+            exit 1
           fi
-          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/grafr-dev/homebrew-tap.git" homebrew-tap
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/giripriyadarshan/homebrew-tap.git" homebrew-tap
           mkdir -p homebrew-tap/Formula
           cp "${FORMULA_PATH}" homebrew-tap/Formula/grafr.rb
           cd homebrew-tap
           git config user.name "grafr-release-bot"
-          git config user.email "release-bot@grafr.dev"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Formula/grafr.rb
           if ! git diff --cached --quiet; then
             git commit -m "chore(formula): update grafr to ${TAG_NAME}"
             git push origin HEAD
+          fi
+
+  publish-apt-repo:
+    name: Publish Signed APT Repo to giripriyadarshan/apt-repo
+    needs:
+      - plan
+      - build-global-installers-and-publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download Linux packages
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: packages
+
+      - name: Install dpkg-dev, apt-utils, and gnupg
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils gnupg
+
+      - name: Sign & publish .deb packages to giripriyadarshan/apt-repo
+        env:
+          APT_REPO_DEPLOY_KEY: ${{ secrets.APT_REPO_DEPLOY_KEY }}
+          PACKAGE_SIGNING_GPG_PRIVATE_KEY: ${{ secrets.PACKAGE_SIGNING_GPG_PRIVATE_KEY }}
+          TAG_NAME: ${{ needs.plan.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${APT_REPO_DEPLOY_KEY}" ] || [ -z "${PACKAGE_SIGNING_GPG_PRIVATE_KEY}" ]; then
+            echo "::notice::Skipping apt-repo publish because APT_REPO_DEPLOY_KEY or PACKAGE_SIGNING_GPG_PRIVATE_KEY is not set."
+            exit 0
+          fi
+
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -p "$GNUPGHOME"
+          chmod 700 "$GNUPGHOME"
+          printf '%s\n' "${PACKAGE_SIGNING_GPG_PRIVATE_KEY}" | gpg --batch --import
+          GPG_FPR="$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')"
+
+          printf '%s\n' "${APT_REPO_DEPLOY_KEY}" > "$RUNNER_TEMP/deploy_key"
+          chmod 600 "$RUNNER_TEMP/deploy_key"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+
+          git clone git@github.com:giripriyadarshan/apt-repo.git apt-repo
+          cd apt-repo
+          touch .nojekyll
+          gpg --armor --export "$GPG_FPR" > public.gpg
+          mkdir -p pool/main/g/grafr dists/stable/main/binary-amd64 dists/stable/main/binary-arm64
+          cp ../packages/*.deb pool/main/g/grafr/
+
+          dpkg-scanpackages --multiversion --arch amd64 pool/ > dists/stable/main/binary-amd64/Packages
+          gzip -k -9 -f dists/stable/main/binary-amd64/Packages
+          dpkg-scanpackages --multiversion --arch arm64 pool/ > dists/stable/main/binary-arm64/Packages
+          gzip -k -9 -f dists/stable/main/binary-arm64/Packages
+
+          apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin="Grafr" \
+            -o APT::FTPArchive::Release::Label="Grafr" \
+            -o APT::FTPArchive::Release::Suite="stable" \
+            -o APT::FTPArchive::Release::Codename="stable" \
+            -o APT::FTPArchive::Release::Architectures="amd64 arm64" \
+            -o APT::FTPArchive::Release::Components="main" \
+            release dists/stable > dists/stable/Release
+
+          gpg --batch --yes --default-key "$GPG_FPR" --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
+          gpg --batch --yes --default-key "$GPG_FPR" --clearsign -o dists/stable/InRelease dists/stable/Release
+
+          git config user.name "grafr-release-bot"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(apt): release grafr ${TAG_NAME}"
+            git push origin main
+          fi
+
+  publish-rpm-repo:
+    name: Publish Signed RPM Repo to giripriyadarshan/rpm-repo
+    needs:
+      - plan
+      - build-global-installers-and-publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download Linux packages
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: packages
+
+      - name: Install createrepo-c and gnupg
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends createrepo-c gnupg
+
+      - name: Sign & publish .rpm packages to giripriyadarshan/rpm-repo
+        env:
+          RPM_REPO_DEPLOY_KEY: ${{ secrets.RPM_REPO_DEPLOY_KEY }}
+          PACKAGE_SIGNING_GPG_PRIVATE_KEY: ${{ secrets.PACKAGE_SIGNING_GPG_PRIVATE_KEY }}
+          TAG_NAME: ${{ needs.plan.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${RPM_REPO_DEPLOY_KEY}" ] || [ -z "${PACKAGE_SIGNING_GPG_PRIVATE_KEY}" ]; then
+            echo "::notice::Skipping rpm-repo publish because RPM_REPO_DEPLOY_KEY or PACKAGE_SIGNING_GPG_PRIVATE_KEY is not set."
+            exit 0
+          fi
+
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -p "$GNUPGHOME"
+          chmod 700 "$GNUPGHOME"
+          printf '%s\n' "${PACKAGE_SIGNING_GPG_PRIVATE_KEY}" | gpg --batch --import
+          GPG_FPR="$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')"
+
+          printf '%s\n' "${RPM_REPO_DEPLOY_KEY}" > "$RUNNER_TEMP/deploy_key"
+          chmod 600 "$RUNNER_TEMP/deploy_key"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+
+          git clone git@github.com:giripriyadarshan/rpm-repo.git rpm-repo
+          cd rpm-repo
+          touch .nojekyll
+          gpg --armor --export "$GPG_FPR" > public.gpg
+          cat > grafr.repo <<'EOF'
+          [grafr]
+          name=Grafr Repository
+          baseurl=https://giripriyadarshan.github.io/rpm-repo/$basearch
+          enabled=1
+          gpgcheck=1
+          repo_gpgcheck=1
+          gpgkey=https://giripriyadarshan.github.io/rpm-repo/public.gpg
+          EOF
+
+          mkdir -p x86_64 aarch64
+          cp ../packages/*x86_64.rpm x86_64/
+          cp ../packages/*aarch64.rpm aarch64/
+
+          createrepo_c --update x86_64
+          createrepo_c --update aarch64
+          gpg --batch --yes --default-key "$GPG_FPR" --detach-sign --armor -o x86_64/repodata/repomd.xml.asc x86_64/repodata/repomd.xml
+          gpg --batch --yes --default-key "$GPG_FPR" --detach-sign --armor -o aarch64/repodata/repomd.xml.asc aarch64/repodata/repomd.xml
+
+          git config user.name "grafr-release-bot"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(rpm): release grafr ${TAG_NAME}"
+            git push origin main
+          fi
+
+  publish-arch-repo:
+    name: Publish Signed Arch Pacman Repo & PKGBUILD to giripriyadarshan/arch-repo
+    needs:
+      - plan
+      - build-global-installers-and-publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download Linux packages and release archives
+        uses: actions/download-artifact@v4
+        with:
+          name: global-installers
+          path: distrib
+
+      - name: Sign & publish Arch packages and PKGBUILD to giripriyadarshan/arch-repo
+        env:
+          ARCH_REPO_DEPLOY_KEY: ${{ secrets.ARCH_REPO_DEPLOY_KEY }}
+          PACKAGE_SIGNING_GPG_PRIVATE_KEY: ${{ secrets.PACKAGE_SIGNING_GPG_PRIVATE_KEY }}
+          TAG_NAME: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${ARCH_REPO_DEPLOY_KEY}" ] || [ -z "${PACKAGE_SIGNING_GPG_PRIVATE_KEY}" ]; then
+            echo "::notice::Skipping arch-repo publish because ARCH_REPO_DEPLOY_KEY or PACKAGE_SIGNING_GPG_PRIVATE_KEY is not set."
+            exit 0
+          fi
+
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -p "$GNUPGHOME"
+          chmod 700 "$GNUPGHOME"
+          printf '%s\n' "${PACKAGE_SIGNING_GPG_PRIVATE_KEY}" | gpg --batch --import
+          GPG_FPR="$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')"
+
+          printf '%s\n' "${ARCH_REPO_DEPLOY_KEY}" > "$RUNNER_TEMP/deploy_key"
+          chmod 600 "$RUNNER_TEMP/deploy_key"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+
+          git clone git@github.com:giripriyadarshan/arch-repo.git arch-repo
+          cd arch-repo
+          touch .nojekyll
+          gpg --armor --export "$GPG_FPR" > public.gpg
+          mkdir -p x86_64 aarch64
+          cp ../distrib/*-x86_64.pkg.tar.zst x86_64/
+          cp ../distrib/*-aarch64.pkg.tar.zst aarch64/
+
+          for pkg in x86_64/*.pkg.tar.zst aarch64/*.pkg.tar.zst; do
+            rm -f "${pkg}.sig"
+            gpg --batch --yes --default-key "$GPG_FPR" --detach-sign -o "${pkg}.sig" "$pkg"
+          done
+
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo archlinux:latest bash -c '
+            set -euo pipefail
+            repo-add /repo/x86_64/grafr.db.tar.gz /repo/x86_64/*.pkg.tar.zst
+            repo-add /repo/aarch64/grafr.db.tar.gz /repo/aarch64/*.pkg.tar.zst
+          '
+
+          for archdir in x86_64 aarch64; do
+            rm -f "$archdir"/*.old "$archdir"/*.old.sig
+            rm -f "$archdir/grafr.db" "$archdir/grafr.files"
+            cp "$archdir/grafr.db.tar.gz" "$archdir/grafr.db"
+            cp "$archdir/grafr.files.tar.gz" "$archdir/grafr.files"
+            for dbfile in "$archdir/grafr.db.tar.gz" "$archdir/grafr.db" "$archdir/grafr.files.tar.gz" "$archdir/grafr.files"; do
+              rm -f "${dbfile}.sig"
+              gpg --batch --yes --default-key "$GPG_FPR" --detach-sign -o "${dbfile}.sig" "$dbfile"
+            done
+          done
+
+          SHA_X86_64="$(sha256sum ../distrib/grafr-cli-x86_64-unknown-linux-gnu.tar.xz | awk '{print $1}')"
+          SHA_AARCH64="$(sha256sum ../distrib/grafr-cli-aarch64-unknown-linux-gnu.tar.xz | awk '{print $1}')"
+          cat > PKGBUILD <<EOF
+          # Maintainer: Giri Priyadarshan <github@services.giripriyadarshan.com>
+          pkgname=grafr-bin
+          pkgver=${VERSION}
+          pkgrel=1
+          pkgdesc="Local-first W3C semantic codebase graph, architectural control plane, and verification oracle"
+          arch=('x86_64' 'aarch64')
+          url="https://github.com/giripriyadarshan/grafr"
+          license=('MIT' 'Apache-2.0')
+          depends=('gcc-libs' 'glibc')
+          optdepends=('dbus: OS keyring credential storage via Secret Service')
+          provides=('grafr')
+          conflicts=('grafr')
+          source_x86_64=("\$pkgname-\$pkgver-x86_64.tar.xz::https://github.com/giripriyadarshan/grafr/releases/download/v\$pkgver/grafr-cli-x86_64-unknown-linux-gnu.tar.xz")
+          source_aarch64=("\$pkgname-\$pkgver-aarch64.tar.xz::https://github.com/giripriyadarshan/grafr/releases/download/v\$pkgver/grafr-cli-aarch64-unknown-linux-gnu.tar.xz")
+          sha256sums_x86_64=('${SHA_X86_64}')
+          sha256sums_aarch64=('${SHA_AARCH64}')
+
+          package() {
+            local _bin
+            _bin="\$(find "\${srcdir}" -type f -name grafr | head -n 1)"
+            install -Dm755 "\${_bin}" "\${pkgdir}/usr/bin/grafr"
+            local _dir
+            _dir="\$(dirname "\${_bin}")"
+            [ -f "\${_dir}/LICENSE-MIT" ] && install -Dm644 "\${_dir}/LICENSE-MIT" "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE-MIT"
+            [ -f "\${_dir}/LICENSE-APACHE" ] && install -Dm644 "\${_dir}/LICENSE-APACHE" "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE-APACHE"
+          }
+          EOF
+
+          git config user.name "grafr-release-bot"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(arch): release grafr ${TAG_NAME}"
+            git push origin main
+          fi
+
+  publish-scoop-bucket:
+    name: Publish Scoop Manifest to giripriyadarshan/scoop-bucket
+    needs:
+      - plan
+      - build-global-installers-and-publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download global release archives
+        uses: actions/download-artifact@v4
+        with:
+          name: global-installers
+          path: distrib
+
+      - name: Update bucket/grafr.json in giripriyadarshan/scoop-bucket
+        env:
+          SCOOP_BUCKET_DEPLOY_KEY: ${{ secrets.SCOOP_BUCKET_DEPLOY_KEY }}
+          TAG_NAME: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${SCOOP_BUCKET_DEPLOY_KEY}" ]; then
+            echo "::notice::Skipping scoop-bucket publish because SCOOP_BUCKET_DEPLOY_KEY is not set."
+            exit 0
+          fi
+
+          ZIP_PATH="distrib/grafr-cli-x86_64-pc-windows-msvc.zip"
+          if [ ! -f "$ZIP_PATH" ]; then
+            echo "::error::Missing Windows archive: $ZIP_PATH"
+            exit 1
+          fi
+          ZIP_SHA256="$(sha256sum "$ZIP_PATH" | awk '{print $1}')"
+          EXE_ENTRY="$(unzip -Z1 "$ZIP_PATH" | grep -E '(^|/)grafr\.exe$' | head -n 1 || true)"
+          EXTRACT_DIR=""
+          if [[ "$EXE_ENTRY" == */* ]]; then
+            EXTRACT_DIR="${EXE_ENTRY%/*}"
+          fi
+
+          printf '%s\n' "${SCOOP_BUCKET_DEPLOY_KEY}" > "$RUNNER_TEMP/deploy_key"
+          chmod 600 "$RUNNER_TEMP/deploy_key"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+
+          git clone git@github.com:giripriyadarshan/scoop-bucket.git scoop-bucket
+          cd scoop-bucket
+          mkdir -p bucket
+
+          export VERSION ZIP_SHA256 EXTRACT_DIR
+          python3 - <<'PY'
+          import json, os
+
+          version = os.environ["VERSION"]
+          sha256 = os.environ["ZIP_SHA256"]
+          extract_dir = os.environ.get("EXTRACT_DIR", "")
+
+          arch64 = {
+              "url": f"https://github.com/giripriyadarshan/grafr/releases/download/v{version}/grafr-cli-x86_64-pc-windows-msvc.zip",
+              "hash": sha256,
+          }
+          auto64 = {
+              "url": "https://github.com/giripriyadarshan/grafr/releases/download/v$version/grafr-cli-x86_64-pc-windows-msvc.zip"
+          }
+          if extract_dir:
+              arch64["extract_dir"] = extract_dir
+              auto64["extract_dir"] = extract_dir
+
+          manifest = {
+              "version": version,
+              "description": "Local-first W3C semantic codebase graph, architectural control plane, and verification oracle",
+              "homepage": "https://giripriyadarshan.github.io/grafr/",
+              "license": "MIT|Apache-2.0",
+              "architecture": {"64bit": arch64},
+              "bin": "grafr.exe",
+              "checkver": {"github": "https://github.com/giripriyadarshan/grafr"},
+              "autoupdate": {"architecture": {"64bit": auto64}},
+          }
+
+          with open("bucket/grafr.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=4)
+              f.write("\n")
+          PY
+
+          git config user.name "grafr-release-bot"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add bucket/grafr.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(scoop): update grafr to ${TAG_NAME}"
+            git push origin main
           fi

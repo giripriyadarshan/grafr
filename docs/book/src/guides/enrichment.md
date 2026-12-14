@@ -33,6 +33,14 @@ or override per run with `--provider`, `--model`, and `--endpoint`. Keys come fr
 environment or the OS keyring; they are **never** written to the repository, and Grafr refuses
 to load a config that contains one.
 
+To store or inspect API keys in the OS keyring:
+
+```sh
+grafr secret set anthropic        # reads the key from an interactive prompt or stdin
+grafr secret status               # check which providers have credentials (env / keyring)
+grafr secret delete anthropic     # remove the stored key from the OS keyring
+```
+
 ## Estimate first
 
 Always dry-run before spending tokens:
@@ -60,8 +68,13 @@ Nothing is sent to the provider during a dry run.
 ```sh
 grafr enrich --module src/billing        # one module (alias: --scope)
 grafr enrich --drifted-only              # only entities whose public interface changed
+grafr enrich --provider anthropic --yes  # skip interactive cost confirmation prompt
 grafr enrich --json                      # machine-readable report
 ```
+
+When using a paid external BYOK provider, Grafr prints the token/cost estimate and asks for
+confirmation before making API calls. In non-interactive shells, it refuses unless `--yes`
+(`-y`) is passed.
 
 ## Curating
 

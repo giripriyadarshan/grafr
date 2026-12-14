@@ -24,12 +24,13 @@ Governance Artifacts are the files that define what the code *should* look like:
 - `.grafr/desired.trig` — except `gr:realizedBy` bindings added with `bind_change_operation`
   or `grafr plan bind`
 
-Any uncommitted working-tree change to these files compared with the **baseline** revision
-(`HEAD` by default; override with `--baseline <rev>`) fails verification. This stops a coding
+Any uncommitted working-tree change to these files compared with the **baseline** (`HEAD` by
+default; override `--baseline` with another Git revision or a pinned `blake3:<64-hex>` digest
+computed with `grafr verify --print-baseline-hash`) fails verification. This stops a coding
 agent from "passing" by weakening the rules it is supposed to satisfy.
 
 When a human really does want to change a Governance Artifact before committing, pass
-`--allow-governance-edits` (or approve it in the Visual Graph Studio).
+`--allow-governance-edits` (incompatible with `--ci`) or approve it in the Visual Graph Studio.
 
 ## Stage 2 — Semantic Gate
 
@@ -72,9 +73,12 @@ those commands change later, trust is revoked automatically (`config_changed`) a
 `grafr trust --yes` again. While a repo is untrusted, the Behavioral Gate **fails** with an
 explanation; it is never silently skipped.
 
-Trust records are kept **outside** the repository, in `$XDG_DATA_HOME/grafr/trust.json` (or
-`~/.local/share/grafr/trust.json`). Override this with `GRAFR_TRUST_STORE_PATH`; Grafr rejects
-a path inside the worktree, so a repository can never trust itself.
+Trust records are kept **outside** the repository, in `$XDG_DATA_HOME/grafr/trust.json` when
+`XDG_DATA_HOME` is set, or otherwise in your platform data directory
+(`~/Library/Application Support/grafr/trust.json` on macOS, `%LOCALAPPDATA%\grafr\trust.json`
+or `%APPDATA%\grafr\trust.json` on Windows, and `~/.local/share/grafr/trust.json` on Linux).
+Override this with `GRAFR_TRUST_STORE_PATH`; Grafr rejects a path inside the worktree, so a
+repository can never trust itself.
 
 ## Reading the report
 

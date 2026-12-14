@@ -27,7 +27,8 @@ jobs:
       - name: Install Grafr
         run: |
           curl --proto '=https' --tlsv1.2 -LsSf \
-            https://github.com/grafr-dev/grafr/releases/latest/download/grafr-installer.sh | sh
+            https://github.com/giripriyadarshan/grafr/releases/latest/download/grafr-cli-installer.sh | sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Register merge driver and rebuild the cache
         run: grafr init
@@ -60,8 +61,10 @@ The baseline is the Git revision that Governance Artifacts are compared against.
 
 With `--baseline origin/main`, a PR that legitimately changes the rules will fail Stage 1. Make
 that failure the review gate: require a maintainer approval (for example through `CODEOWNERS` on
-`.grafr/`) and re-run with `--allow-governance-edits` for approved changes, for instance in a
-job guarded by a label or environment protection.
+`.grafr/`), then verify the approved change either against `HEAD` (`--baseline HEAD` on the
+reviewed commit) or against a pinned Governance baseline digest (`--baseline blake3:<hash>`,
+computed with `grafr verify --print-baseline-hash`). Note that `--allow-governance-edits` is
+only for local authoring and cannot be combined with `--ci`.
 
 ## GitLab CI
 
@@ -71,7 +74,7 @@ grafr:
   variables: { GIT_DEPTH: "0" }
   before_script:
     - apt-get update && apt-get install -y curl git
-    - curl --proto '=https' --tlsv1.2 -LsSf https://github.com/grafr-dev/grafr/releases/latest/download/grafr-installer.sh | sh
+    - curl --proto '=https' --tlsv1.2 -LsSf https://github.com/giripriyadarshan/grafr/releases/latest/download/grafr-cli-installer.sh | sh
     - export PATH="$HOME/.cargo/bin:$PATH"
     - grafr init
   script:

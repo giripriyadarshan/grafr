@@ -12,20 +12,73 @@ and Windows (`x86_64`), with GitHub Artifact Attestations.
 ### macOS / Linux — Homebrew
 
 ```sh
-brew install grafr-dev/tap/grafr
+brew install giripriyadarshan/tap/grafr
 ```
 
 ### macOS / Linux — shell installer
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf \
-  https://github.com/grafr-dev/grafr/releases/latest/download/grafr-installer.sh | sh
+  https://github.com/giripriyadarshan/grafr/releases/latest/download/grafr-cli-installer.sh | sh
 ```
 
 ### Windows — PowerShell installer
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://github.com/grafr-dev/grafr/releases/latest/download/grafr-installer.ps1 | iex"
+powershell -ExecutionPolicy ByPass -c "irm https://github.com/giripriyadarshan/grafr/releases/latest/download/grafr-cli-installer.ps1 | iex"
+```
+
+### Windows — Scoop
+
+```powershell
+scoop bucket add giripriyadarshan https://github.com/giripriyadarshan/scoop-bucket
+scoop install grafr
+```
+
+### Debian / Ubuntu — APT
+
+```sh
+sudo mkdir -p /usr/share/keyrings
+curl -fsSL https://giripriyadarshan.github.io/apt-repo/public.gpg \
+  | sudo gpg --dearmor -o /usr/share/keyrings/grafr-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/grafr-archive-keyring.gpg] https://giripriyadarshan.github.io/apt-repo stable main" \
+  | sudo tee /etc/apt/sources.list.d/grafr.list
+sudo apt-get update && sudo apt-get install -y grafr
+```
+
+### Fedora / RHEL / openSUSE — RPM
+
+```sh
+# Fedora / RHEL / Rocky / AlmaLinux (dnf)
+sudo curl -fsSL https://giripriyadarshan.github.io/rpm-repo/grafr.repo -o /etc/yum.repos.d/grafr.repo
+sudo dnf install -y grafr
+
+# openSUSE (zypper)
+sudo rpm --import https://giripriyadarshan.github.io/rpm-repo/public.gpg
+sudo zypper addrepo -f https://giripriyadarshan.github.io/rpm-repo/\$basearch grafr
+sudo zypper install -y grafr
+```
+
+### Arch Linux — Pacman repository
+
+Add the signed Pacman repository (see [`giripriyadarshan/arch-repo`](https://github.com/giripriyadarshan/arch-repo), which also hosts an updated `PKGBUILD` while AUR account registration is paused):
+
+```sh
+curl -fsSL https://giripriyadarshan.github.io/arch-repo/public.gpg | sudo pacman-key --add -
+sudo pacman-key --lsign-key CED6C117CF32AC79EDBDF3193A34B258F6DA2BBB
+```
+
+Add to `/etc/pacman.conf`:
+
+```ini
+[grafr]
+Server = https://giripriyadarshan.github.io/arch-repo/$arch
+```
+
+Then install:
+
+```sh
+sudo pacman -Syu grafr
 ```
 
 ### Verifying a download
@@ -33,19 +86,18 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/grafr-dev/grafr/re
 Every release artifact has a GitHub build-provenance attestation. With the GitHub CLI:
 
 ```sh
-gh attestation verify grafr-x86_64-unknown-linux-gnu.tar.xz --repo grafr-dev/grafr
+gh attestation verify grafr-cli-x86_64-unknown-linux-gnu.tar.xz --repo giripriyadarshan/grafr
 ```
 
 ## Building from source
 
-You need a Rust toolchain at **1.91 or newer** (the workspace `rust-version`) and Node.js (to build the embedded web
-studio).
+You need a Rust toolchain at **1.91 or newer** (the workspace `rust-version`) and **Node.js 22+ / `npm`** (used automatically by `grafr-server`'s `build.rs` to build and embed the Visual Graph Studio bundle in `web/dist`).
 
 ```sh
-git clone https://github.com/grafr-dev/grafr
+git clone https://github.com/giripriyadarshan/grafr
 cd grafr
 
-# Build the Visual Graph Studio bundle that gets embedded into release binaries
+# Optional: build the Visual Graph Studio bundle upfront (`cargo build` also runs this via build.rs)
 (cd web && npm ci && npm run build)
 
 cargo build --release -p grafr-cli

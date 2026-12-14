@@ -10,8 +10,8 @@ edition = "2024"
 rust-version = "1.91"
 license = "MIT OR Apache-2.0"
 description = "Local-first W3C semantic codebase graph, architectural control plane, and verification oracle"
-repository = "https://github.com/grafr-dev/grafr"
-homepage = "https://grafr.dev"
+repository = "https://github.com/giripriyadarshan/grafr"
+homepage = "https://giripriyadarshan.github.io/grafr/"
 
 [workspace.dependencies]
 # Internal workspace crates

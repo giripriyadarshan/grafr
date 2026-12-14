@@ -37,8 +37,8 @@ Errors are returned as `{"error": "<message>"}` with an appropriate HTTP status.
 ### `GET /api/v1/graph/hierarchy`
 
 Returns one level of the C4 hierarchy as nodes and edges ready for layout. Each view is
-capped at 150 visible items; anything beyond that is reported in `hidden_node_count` /
-`hidden_edge_count` with `truncated: true`.
+capped at fewer than 150 visible items (`nodes + edges <= 149`); anything beyond that is reported
+in `hidden_node_count` / `hidden_edge_count` with `truncated: true`.
 
 | Query parameter | Values | Default |
 | :--- | :--- | :--- |
@@ -59,7 +59,7 @@ Nodes carry `id`, `kind`, `label`, `repo_path`, `language`, `signature`,
 | Query parameter | Meaning | Default |
 | :--- | :--- | :--- |
 | `iri` (alias `uri`, `target`) | Code Entity / Module / Domain Concept IRI, or a repo path | required |
-| `hops` (alias `depth`) | Traversal radius | `2` |
+| `hops` (alias `depth`) | Traversal radius (clamped to `0`–`3`) | `1` |
 | `include_heuristic` | Include heuristic edges | `false` |
 
 Returns entities, external symbols, relations, contract links, inbound callers, domain concepts,
@@ -135,7 +135,8 @@ Tagged by `action`:
 
 Queries (`SELECT`, `ASK`, `CONSTRUCT`, `DESCRIBE`) run against all five graphs. SPARQL
 **Update** requires `"confirm_update": true` and may only touch `vocabulary`, `semantic`, or
-`desired`; `actual` is always read-only. Updates write through to the canonical files.
+`desired`; `actual` and `ontology` are always read-only. Updates write through to the canonical
+files.
 
 ## WebSocket events — `GET /api/v1/events`
 
@@ -157,6 +158,7 @@ Upgrade to a WebSocket (same authentication) to receive a stream of JSON message
 | `semantic_updated` | Enrichment, curation, or agent proposals changed semantics |
 | `shapes_updated` | A SHACL template was installed |
 | `verification_completed` | A verification run finished |
+| `resync_required` | Emitted with `sequence: 0` and `{ "skipped": <n> }` when a slow client lags behind the broadcast buffer and must refetch state |
 
 ## MCP over HTTP — `/mcp`
 

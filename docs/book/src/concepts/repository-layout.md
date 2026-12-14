@@ -14,7 +14,7 @@ the cache and the daemon runtime files is meant to be committed.
 │   └── auth.trig
 ├── shapes/
 │   └── architecture.shacl.ttl   # SHACL Architectural Invariants                                          [Governance Artifact]
-├── queries/                     # Optional, create it yourself: custom .scm / Tier-2 SPARQL role overrides
+├── queries/                     # Optional custom .scm tree-sitter & *.rq Tier-2 SPARQL role overrides (empty by default)
 ├── .gitignore                   # Ignores the runtime files below
 ├── db/                          # Disposable Oxigraph/RocksDB cache                                       (ignored)
 ├── daemon.json                  # { pid, port, socket, token }, mode 0600                                 (ignored)

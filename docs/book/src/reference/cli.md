@@ -27,6 +27,7 @@ Most commands also accept these two options, which are omitted from the tables b
 | [`merge-driver`](#grafr-merge-driver) | Git 3-way semantic merge driver |
 | [`verify`](#grafr-verify) | Run the three verification gates |
 | [`trust`](#grafr-trust) | Manage Behavioral Gate trust |
+| [`secret`](#grafr-secret) | Manage BYOK LLM credentials in the OS keyring |
 | [`shapes`](#grafr-shapes) | List or install SHACL invariants |
 | [`enrich`](#grafr-enrich) | Estimate or run LLM enrichment |
 | [`curate`](#grafr-curate) | Promote, reject, or merge concepts and bindings |
@@ -117,15 +118,17 @@ Run [Governance, Semantic, and Behavioral gates](../concepts/verification.md). E
 fails.
 
 ```sh
-grafr verify [--ci] [--baseline <REV>] [--allow-governance-edits]
-             [--include-heuristic] [--actual-ttl <FILE>] [--json] [--path <PATH>]
+grafr verify [--ci] [--baseline <REV_OR_DIGEST>] [--print-baseline-hash]
+             [--allow-governance-edits] [--include-heuristic] [--actual-ttl <FILE>]
+             [--json] [--path <PATH>]
 ```
 
 | Option | Default | Meaning |
 | :--- | :--- | :--- |
 | `--ci` | | Headless mode: non-interactive, and shuts down any daemon it started |
-| `--baseline <BASELINE>` | `HEAD` | Git revision Governance Artifacts are compared against |
-| `--allow-governance-edits` | | Permit uncommitted edits to Governance Artifacts |
+| `--baseline <BASELINE>` | `HEAD` | Git revision or pinned `blake3:<64-hex>` digest Governance Artifacts are compared against |
+| `--print-baseline-hash` | | Compute and print the deterministic `blake3:<64-hex>` Governance Artifact baseline digest and exit |
+| `--allow-governance-edits` | | Permit uncommitted edits to Governance Artifacts (incompatible with `--ci`) |
 | `--include-heuristic` | | Include heuristic relations in SHACL and plan evaluation |
 | `--actual-ttl <FILE>` | | Extra Turtle file merged into `graph:actual` for validation |
 
@@ -150,6 +153,23 @@ grafr trust        [-y|--yes] [--json] [--path <PATH>]     # same as `grant`
 
 Without `--yes`, trusting requires an interactive terminal and fails otherwise.
 
+## `grafr secret`
+
+Manage BYOK LLM provider API keys in the OS-native keyring and inspect credential availability.
+Unlike most subcommands, `grafr secret` operates globally and does not accept `--path`.
+
+```sh
+grafr secret set    <PROVIDER> [--json]
+grafr secret delete <PROVIDER> [--json]
+grafr secret status [--provider <PROVIDER>] [--json]
+```
+
+| Subcommand | Behavior |
+| :--- | :--- |
+| `set` | Read an API key from an interactive prompt or stdin and store it in the OS keyring (`openai`, `anthropic`, `gemini`) |
+| `delete` | Remove a stored API key from the OS keyring (`openai`, `anthropic`, `gemini`) |
+| `status` | Report whether credentials resolve from `env`, `keyring`, or `none` (accepts `ollama` too) |
+
 ## `grafr shapes`
 
 ```sh
@@ -171,13 +191,14 @@ All accept `--json` and `--path`. `--file` selects a file inside `.grafr/shapes/
 Estimate or run LLM enrichment. See [Semantic Enrichment & Curation](../guides/enrichment.md).
 
 ```sh
-grafr enrich [--dry-run] [--provider <P>] [--model <M>] [--endpoint <URL>]
+grafr enrich [--dry-run] [-y|--yes] [--provider <P>] [--model <M>] [--endpoint <URL>]
              [--module <PREFIX>] [--drifted-only] [--json] [--path <PATH>]
 ```
 
 | Option | Meaning |
 | :--- | :--- |
 | `--dry-run` | Print a token and cost estimate; call no provider |
+| `-y, --yes` | Skip interactive cost confirmation prompt for paid external BYOK providers (required in non-interactive mode) |
 | `--provider <PROVIDER>` | `ollama`, `openai`, `anthropic`, or `gemini` |
 | `--model <MODEL>` | Model identifier |
 | `--endpoint <ENDPOINT>` | Provider base URL (local Ollama host, proxy, …) |

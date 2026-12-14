@@ -10,7 +10,9 @@ ci = "github"
 # The installers to generate for each app
 installers = ["shell", "powershell", "homebrew"]
 # A GitHub repo to push Homebrew formulas to
-tap = "grafr-dev/homebrew-tap"
+tap = "giripriyadarshan/homebrew-tap"
+# Name of the Homebrew formula to generate (`grafr.rb`)
+formula = "grafr"
 # Publish jobs to run in CI
 publish-jobs = ["homebrew"]
 # Target platforms to build apps for (Rust target-triple syntax)

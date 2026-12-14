@@ -4,7 +4,7 @@ How the engineering skills should consume this repo's domain documentation when 
 
 ## Before exploring, read these
 
-- **`GLOSSARY.md`** at the repo root (`/home/gp/Projects/grafr/GLOSSARY.md`)
+- **`GLOSSARY.md`** at the repo root
 - **`docs/adr/`**: read ADRs (`0001` through `0007`) that touch the area you're working in
 - **`BLUEPRINT.md`**: engineering reference accompanying the spec
 

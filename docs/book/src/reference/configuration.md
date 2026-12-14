@@ -75,11 +75,12 @@ run in order (`typecheck`, then `lint`, then `test`) from the worktree root.
 | `GRAFR_DAEMON_IDLE_TIMEOUT_MS` | Override the idle shutdown delay (milliseconds; takes precedence) |
 | `GRAFR_TRUST_STORE_PATH` | Location of the trust ledger (must be outside the repository) |
 
-If an API key environment variable is not set, Grafr looks it up in the OS-native keyring.
-Ollama needs no key, so enrichment can run fully offline.
+If an API key environment variable is not set, Grafr looks it up in the OS-native keyring (manage
+stored keys with `grafr secret set <provider>`, `grafr secret status`, and `grafr secret delete
+<provider>`). Ollama needs no key, so enrichment can run fully offline.
 
 ## Files outside the repository
 
 | Path | Contents |
 | :--- | :--- |
-| `$XDG_DATA_HOME/grafr/trust.json` (or `~/.local/share/grafr/trust.json`) | Behavioral Gate trust ledger |
+| `$XDG_DATA_HOME/grafr/trust.json` (when `XDG_DATA_HOME` is set), or platform default: `~/.local/share/grafr/trust.json` (Linux), `~/Library/Application Support/grafr/trust.json` (macOS), `%LOCALAPPDATA%\grafr\trust.json` / `%APPDATA%\grafr\trust.json` (Windows) | Behavioral Gate trust ledger |
