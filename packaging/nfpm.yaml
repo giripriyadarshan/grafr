@@ -11,9 +11,12 @@ description: |
   and verification oracle for polyglot repositories and external coding agents.
 homepage: "https://giripriyadarshan.github.io/grafr/"
 license: "MIT OR Apache-2.0"
+recommends:
+  - git
 contents:
   - src: "${NFPM_BIN_PATH}"
     dst: /usr/bin/grafr
+    expand: true
     file_info:
       mode: 0755
   - src: README.md
@@ -22,13 +25,8 @@ contents:
     dst: /usr/share/licenses/grafr/LICENSE-MIT
   - src: LICENSE-APACHE
     dst: /usr/share/licenses/grafr/LICENSE-APACHE
-deb:
-  recommends:
-    - git
 archlinux:
   pkgbase: grafr
   packager: "Giri Priyadarshan <github@services.giripriyadarshan.com>"
 rpm:
   group: Development/Tools
-  recommends:
-    - git
