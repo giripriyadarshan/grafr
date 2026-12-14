@@ -128,7 +128,7 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            powershell -ExecutionPolicy ByPass -c "irm https://github.com/axodotdev/cargo-dist/releases/download/v$env:CARGO_DIST_VERSION/cargo-dist-installer.ps1 | iex"
+            powershell -ExecutionPolicy ByPass -c "irm https://github.com/axodotdev/cargo-dist/releases/download/v${CARGO_DIST_VERSION}/cargo-dist-installer.ps1 | iex"
             echo "$(cygpath -u "$USERPROFILE")/.cargo/bin" >> "$GITHUB_PATH"
           else
             curl --proto '=https' --tlsv1.2 -LsSf \
@@ -146,8 +146,11 @@ jobs:
           else
             export PATH="$HOME/.cargo/bin:$PATH"
           fi
+          rm -f dist-manifest.json
+          dist build --tag="${{ needs.plan.outputs.tag }}" --output-format=json ${{ matrix.dist_args }} > dist-manifest.json
           mkdir -p target/distrib
-          dist build --tag="${{ needs.plan.outputs.tag }}" --output-format=json ${{ matrix.dist_args }} > "target/distrib/${{ matrix.target }}-dist-manifest.json"
+          find target/distrib -maxdepth 1 -mindepth 1 -type d -exec rm -rf {} +
+          cp dist-manifest.json "target/distrib/${{ matrix.target }}-dist-manifest.json"
 
       - name: Attest SLSA build provenance for ${{ matrix.target }} archives
         if: startsWith(github.ref, 'refs/tags/v')
@@ -271,8 +274,11 @@ jobs:
         shell: bash
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
-          dist build --tag="${{ needs.plan.outputs.tag }}" --artifacts=global --output-format=json > target/distrib/dist-manifest.json
+          rm -f dist-manifest.json
+          dist build --tag="${{ needs.plan.outputs.tag }}" --artifacts=global --output-format=json > dist-manifest.json
           rm -f target/distrib/*-dist-manifest.json
+          find target/distrib -maxdepth 1 -mindepth 1 -type d -exec rm -rf {} +
+          cp dist-manifest.json target/distrib/dist-manifest.json
 
       - name: Download Linux packages (.deb, .rpm, .pkg.tar.zst) into release bundle
         uses: actions/download-artifact@v4
@@ -398,6 +404,7 @@ jobs:
           dpkg-scanpackages --multiversion --arch arm64 pool/ > dists/stable/main/binary-arm64/Packages
           gzip -k -9 -f dists/stable/main/binary-arm64/Packages
 
+          rm -f dists/stable/Release dists/stable/Release.gpg dists/stable/InRelease
           apt-ftparchive \
             -o APT::FTPArchive::Release::Origin="Grafr" \
             -o APT::FTPArchive::Release::Label="Grafr" \
@@ -405,7 +412,8 @@ jobs:
             -o APT::FTPArchive::Release::Codename="stable" \
             -o APT::FTPArchive::Release::Architectures="amd64 arm64" \
             -o APT::FTPArchive::Release::Components="main" \
-            release dists/stable > dists/stable/Release
+            release dists/stable > "$RUNNER_TEMP/Release"
+          mv "$RUNNER_TEMP/Release" dists/stable/Release
 
           gpg --batch --yes --default-key "$GPG_FPR" --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
           gpg --batch --yes --default-key "$GPG_FPR" --clearsign -o dists/stable/InRelease dists/stable/Release
