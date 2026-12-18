@@ -174,7 +174,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Download Linux release archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: artifacts-*-unknown-linux-gnu
           path: target/distrib
@@ -262,7 +262,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Download all 5 platform archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: artifacts-*
           path: target/distrib
@@ -281,7 +281,7 @@ jobs:
           cp dist-manifest.json target/distrib/dist-manifest.json
 
       - name: Download Linux packages (.deb, .rpm, .pkg.tar.zst) into release bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: linux-packages
           path: target/distrib
@@ -315,7 +315,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Download global release installers & formula
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           name: global-installers
@@ -358,7 +358,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Download Linux packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: linux-packages
           path: packages
@@ -435,7 +435,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Download Linux packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: linux-packages
           path: packages
@@ -509,7 +509,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Download Linux packages and release archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: global-installers
           path: distrib
@@ -616,7 +616,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Download global release archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: global-installers
           path: distrib
