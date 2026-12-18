@@ -1,4 +1,4 @@
-//! SHACL Architectural Invariant evaluation via `rudof_lib` with `Resolved` vs `Heuristic` filtering.
+//! SHACL Architectural Invariant evaluation via `shacl` + `rudof_rdf` with `Resolved` vs `Heuristic` filtering.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -11,9 +11,13 @@ use grafr_core::iri::{GR_NAMESPACE, GraphKind, RDF_TYPE_IRI, canonical_prefixes,
 use grafr_core::rdf::{parse_canonical_trig, parse_canonical_turtle, serialize_canonical_turtle};
 use grafr_core::store::{GrafrStore, SparqlOutputFormat};
 use oxrdf::{NamedNode, NamedOrBlankNode, Term, Triple};
-use rudof_lib::formats::{DataFormat, InputSpec, ShaclFormat, ShaclValidationMode};
-use rudof_lib::{Rudof, RudofConfig};
+use rudof_rdf::rdf_core::RDFFormat;
+use rudof_rdf::rdf_impl::{OxigraphInMemory, ReaderMode};
+use shacl::ir::IRSchema;
 use shacl::types::Severity;
+use shacl::validator::processor::{GraphValidation, ShaclProcessor};
+use shacl::validator::store::Graph;
+use shacl::validator::{ShaclConfig, ShaclValidationMode};
 
 use crate::VerifyBackend;
 use crate::plan::{EvaluatedPlanOperation, evaluate_change_plan_from_triples};
@@ -21,7 +25,7 @@ use crate::report::{SemanticGateReport, ShaclViolation, VerifyError};
 use crate::shapes::collect_shape_ttl_files;
 
 /// Pre-extracted snapshot of graph data and SHACL shapes so callers holding a `Mutex<GrafrStore>`
-/// can drop the store lock before running `Rudof` SHACL validation and Behavioral Gate commands.
+/// can drop the store lock before running SHACL validation and Behavioral Gate commands.
 pub struct PreparedSemanticGateInputs {
     pub shapes_files: Vec<String>,
     pub has_shapes: bool,
@@ -201,9 +205,9 @@ pub fn execute_prepared_semantic_gate(
     let violations = if prepared.has_shapes {
         let data_ttl = prepared.data_ttl;
         let shapes_ttl = prepared.shapes_ttl;
-        // Run synchronous `Rudof` inside a dedicated OS thread so callers running inside an async
-        // Tokio runtime (e.g. MCP/HTTP handlers) never hit `reqwest::blocking` nested-runtime panics.
-        std::thread::spawn(move || run_rudof_shacl_validation(data_ttl, shapes_ttl))
+        // Run synchronous SHACL validation inside a dedicated OS thread so callers running inside an async
+        // Tokio runtime (e.g. MCP/HTTP handlers) never block runtime worker threads.
+        std::thread::spawn(move || run_shacl_validation(data_ttl, shapes_ttl))
             .join()
             .map_err(|_| {
                 VerifyError::ShaclEngine("SHACL validation worker thread panicked".to_string())
@@ -563,39 +567,36 @@ fn kind_is_calls(kind: Option<&str>) -> bool {
     })
 }
 
-fn run_rudof_shacl_validation(
+fn run_shacl_validation(
     data_ttl: String,
     shapes_ttl: String,
 ) -> Result<Vec<ShaclViolation>, VerifyError> {
-    let mut rudof = Rudof::new(RudofConfig::default());
+    let data_graph =
+        OxigraphInMemory::from_str(&data_ttl, &RDFFormat::Turtle, None, &ReaderMode::default())
+            .map_err(|err| {
+                VerifyError::ShaclEngine(format!("failed loading data into SHACL engine: {err}"))
+            })?;
 
-    rudof
-        .load_data()
-        .with_data(&[InputSpec::Str(data_ttl)])
-        .with_data_format(&DataFormat::Turtle)
-        .execute()
-        .map_err(|err| {
-            VerifyError::ShaclEngine(format!("failed loading data into SHACL engine: {err}"))
-        })?;
-
-    rudof
-        .load_shacl_shapes()
-        .with_shacl_schema(&InputSpec::Str(shapes_ttl))
-        .with_shacl_schema_format(&ShaclFormat::Turtle)
-        .execute()
-        .map_err(|err| VerifyError::ShaclEngine(format!("failed loading SHACL shapes: {err}")))?;
-
-    rudof
-        .validate_shacl()
-        .with_shacl_validation_mode(&ShaclValidationMode::Native)
-        .execute()
-        .map_err(|err| {
-            VerifyError::ShaclEngine(format!("failed executing SHACL validation: {err}"))
-        })?;
-
-    let report = rudof.shacl_validation_results().ok_or_else(|| {
-        VerifyError::ShaclEngine("SHACL validation completed without populating report".to_string())
+    let graph = Graph::try_from(data_graph).map_err(|err| {
+        VerifyError::ShaclEngine(format!("failed building SHACL data graph: {err}"))
     })?;
+
+    let schema = IRSchema::from_str(
+        &shapes_ttl,
+        &RDFFormat::Turtle,
+        None,
+        &ReaderMode::default(),
+    )
+    .map_err(|err| VerifyError::ShaclEngine(format!("failed loading SHACL shapes: {err}")))?;
+
+    let mut validator = GraphValidation::new(graph);
+    let report = ShaclProcessor::validate(
+        &mut validator,
+        &schema,
+        &ShaclValidationMode::Native,
+        &ShaclConfig::default(),
+    )
+    .map_err(|err| VerifyError::ShaclEngine(format!("failed executing SHACL validation: {err}")))?;
 
     if report.conforms() {
         return Ok(Vec::new());

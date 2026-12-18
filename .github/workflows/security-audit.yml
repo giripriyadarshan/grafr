@@ -1,0 +1,364 @@
+# Runs daily dependency security audits (`cargo audit` + `npm audit`) and lockfile
+# staleness checks, uploads RustSec SARIF to GitHub Code Scanning, and manages a
+# deduplicated GitHub Issue on scheduled/manual runs when threats are detected.
+name: Security Audit
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  audit:
+    name: Security Audit (Rust + Studio)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Run Rust security audit (`cargo audit`)
+        id: cargo_audit
+        run: |
+          set +e
+          cargo audit --json > /tmp/cargo-audit.json
+          CARGO_AUDIT_EXIT=$?
+          cargo audit --no-fetch --format sarif > /tmp/cargo-audit.sarif || true
+          cargo audit --no-fetch --color always || true
+          (cd /tmp && cargo audit --no-fetch --file "$GITHUB_WORKSPACE/Cargo.lock" --json) > /tmp/cargo-audit-raw.json || true
+          echo "exit_code=${CARGO_AUDIT_EXIT}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload RustSec SARIF to GitHub Code Scanning
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@v4
+        continue-on-error: true
+        with:
+          sarif_file: /tmp/cargo-audit.sarif
+          category: cargo-audit
+
+      - name: Run Visual Graph Studio npm audit
+        id: npm_audit
+        run: |
+          set +e
+          npm --prefix web audit --audit-level=moderate --json > /tmp/npm-audit.json
+          NPM_AUDIT_EXIT=$?
+          npm --prefix web audit --audit-level=moderate || true
+          echo "exit_code=${NPM_AUDIT_EXIT}" >> "$GITHUB_OUTPUT"
+
+      - name: Check for pending SemVer Rust lockfile updates
+        if: always()
+        run: cargo update --dry-run > /tmp/cargo-outdated.txt 2>&1 || true
+
+      - name: Build Markdown security report & Step Summary
+        id: report
+        if: always()
+        env:
+          CARGO_AUDIT_EXIT: ${{ steps.cargo_audit.outputs.exit_code }}
+          NPM_AUDIT_EXIT: ${{ steps.npm_audit.outputs.exit_code }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          cargo_exit = int(os.environ.get("CARGO_AUDIT_EXIT") or "0")
+          npm_exit = int(os.environ.get("NPM_AUDIT_EXIT") or "0")
+          run_url = os.environ.get("RUN_URL", "")
+          github_output = os.environ.get("GITHUB_OUTPUT")
+          github_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+
+
+          def load_json(path: str) -> dict:
+              p = Path(path)
+              if not p.is_file():
+                  return {}
+              text = p.read_text(encoding="utf-8", errors="replace").strip()
+              if not text:
+                  return {}
+              try:
+                  return json.loads(text)
+              except json.JSONDecodeError:
+                  return {}
+
+
+          cargo_report = load_json("/tmp/cargo-audit.json")
+          cargo_raw_report = load_json("/tmp/cargo-audit-raw.json")
+          npm_report = load_json("/tmp/npm-audit.json")
+
+          threat_keys: list[str] = []
+          rust_vulns: list[tuple[str, str, str, str, str]] = []
+          for entry in cargo_report.get("vulnerabilities", {}).get("list", []):
+              adv = entry.get("advisory") or {}
+              pkg = entry.get("package") or {}
+              adv_id = adv.get("id", "UNKNOWN")
+              name = pkg.get("name", "unknown")
+              ver = pkg.get("version", "?")
+              title = (adv.get("title") or "").replace("|", "\\|")
+              url = adv.get("url") or ""
+              patched = ", ".join((entry.get("versions") or {}).get("patched") or []) or "none"
+              rust_vulns.append((adv_id, f"{name}@{ver}", title, patched, url))
+              threat_keys.append(f"rust-vuln:{adv_id}:{name}@{ver}")
+
+          rust_warnings: list[tuple[str, str, str, str, str]] = []
+          warnings_obj = cargo_report.get("warnings") or {}
+          for kind in ("unsound", "yanked", "unmaintained", "notice"):
+              for entry in warnings_obj.get(kind) or []:
+                  adv = entry.get("advisory") or {}
+                  pkg = entry.get("package") or {}
+                  name = pkg.get("name", "unknown")
+                  ver = pkg.get("version", "?")
+                  adv_id = adv.get("id") or ("YANKED" if kind == "yanked" else kind.upper())
+                  title = (adv.get("title") or f"{name} {ver} is {kind}").replace("|", "\\|")
+                  url = adv.get("url") or ""
+                  rust_warnings.append((kind, adv_id, f"{name}@{ver}", title, url))
+                  threat_keys.append(f"rust-{kind}:{adv_id}:{name}@{ver}")
+
+          # Detect stale ignores in `.cargo/audit.toml` that no longer match any advisory in Cargo.lock.
+          stale_ignores: list[str] = []
+          audit_toml_path = Path(".cargo/audit.toml")
+          if audit_toml_path.is_file() and cargo_raw_report:
+              configured_ignores = (
+                  tomllib.loads(audit_toml_path.read_text(encoding="utf-8"))
+                  .get("advisories", {})
+                  .get("ignore", [])
+              )
+              active_raw_ids: set[str] = set()
+              for entry in cargo_raw_report.get("vulnerabilities", {}).get("list", []):
+                  adv_id = (entry.get("advisory") or {}).get("id")
+                  if adv_id:
+                      active_raw_ids.add(adv_id)
+              for items in (cargo_raw_report.get("warnings") or {}).values():
+                  for entry in items or []:
+                      adv_id = (entry.get("advisory") or {}).get("id")
+                      if adv_id:
+                          active_raw_ids.add(adv_id)
+              stale_ignores = [aid for aid in configured_ignores if aid not in active_raw_ids]
+
+          npm_vulns: list[tuple[str, str, str, str]] = []
+          npm_meta = ((npm_report.get("metadata") or {}).get("vulnerabilities") or {})
+          for pkg_name, info in sorted((npm_report.get("vulnerabilities") or {}).items()):
+              sev = info.get("severity", "unknown")
+              if sev in ("moderate", "high", "critical"):
+                  via_parts = []
+                  for v in info.get("via") or []:
+                      if isinstance(v, dict):
+                          via_parts.append(v.get("title") or str(v.get("source", "")))
+                      else:
+                          via_parts.append(str(v))
+                  via_text = ", ".join(via_parts).replace("|", "\\|")
+                  fix_available = info.get("fixAvailable")
+                  fix_text = "yes" if fix_available else "no"
+                  npm_vulns.append((pkg_name, sev, fix_text, via_text))
+                  threat_keys.append(f"npm:{sev}:{pkg_name}")
+
+          outdated_updates: list[str] = []
+          outdated_path = Path("/tmp/cargo-outdated.txt")
+          if outdated_path.is_file():
+              for line in outdated_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                  m = re.match(r"^\s*Updating\s+(\S+\s+v\S+\s+->\s+v\S+)", line)
+                  if m:
+                      outdated_updates.append(m.group(1))
+
+          has_threats = cargo_exit != 0 or npm_exit != 0
+          if has_threats and not threat_keys:
+              threat_keys.append(f"audit-exit:cargo={cargo_exit}:npm={npm_exit}")
+          fingerprint = hashlib.sha256("\n".join(sorted(threat_keys)).encode("utf-8")).hexdigest()[:16]
+
+          lines: list[str] = [
+              f"<!-- grafr-security-fingerprint:{fingerprint} -->",
+              "## Security Audit Summary",
+              "",
+              f"- **Status:** {'THREATS DETECTED' if has_threats else 'PASSING'}",
+              f"- **`cargo audit` exit code:** `{cargo_exit}` ({len(rust_vulns)} vulnerabilities, {len(rust_warnings)} warnings)",
+              f"- **`npm audit` exit code:** `{npm_exit}` ({len(npm_vulns)} moderate+ vulnerabilities)",
+              f"- **Pending SemVer Rust lockfile updates:** {len(outdated_updates)}",
+          ]
+          if run_url:
+              lines.append(f"- **Workflow run:** {run_url}")
+          lines.append("")
+
+          if rust_vulns:
+              lines.extend([
+                  "### Rust Vulnerabilities",
+                  "",
+                  "| Advisory | Crate | Title | Patched |",
+                  "| :--- | :--- | :--- | :--- |",
+              ])
+              for adv_id, krate, title, patched, url in rust_vulns:
+                  adv_cell = f"[{adv_id}]({url})" if url else adv_id
+                  lines.append(f"| {adv_cell} | `{krate}` | {title} | `{patched}` |")
+              lines.append("")
+
+          if rust_warnings:
+              lines.extend([
+                  "### Rust Warnings (Unsound / Yanked / Unmaintained / Notice)",
+                  "",
+                  "| Kind | Advisory | Crate | Title |",
+                  "| :--- | :--- | :--- | :--- |",
+              ])
+              for kind, adv_id, krate, title, url in rust_warnings:
+                  adv_cell = f"[{adv_id}]({url})" if url else adv_id
+                  lines.append(f"| `{kind}` | {adv_cell} | `{krate}` | {title} |")
+              lines.append("")
+
+          if npm_vulns:
+              lines.extend([
+                  "### Visual Graph Studio (`web/`) Vulnerabilities",
+                  "",
+                  "| Package | Severity | Fix Available | Details |",
+                  "| :--- | :--- | :--- | :--- |",
+              ])
+              for pkg_name, sev, fix_text, via_text in npm_vulns:
+                  lines.append(f"| `{pkg_name}` | `{sev}` | {fix_text} | {via_text} |")
+              lines.append("")
+          elif npm_meta:
+              total = npm_meta.get("total", 0)
+              if total:
+                  lines.append(f"### Visual Graph Studio (`web/`) Low/Info Notices: {total}")
+                  lines.append("")
+
+          if outdated_updates:
+              lines.extend([
+                  "### Pending SemVer Rust Lockfile Updates (Package Staleness Signal)",
+                  "",
+                  "The following crates in `Cargo.lock` have newer SemVer-compatible versions available (`cargo update`):",
+                  "",
+              ])
+              for item in outdated_updates[:30]:
+                  lines.append(f"- `{item}`")
+              if len(outdated_updates) > 30:
+                  lines.append(f"- ...and {len(outdated_updates) - 30} more")
+              lines.append("")
+
+          if stale_ignores:
+              lines.extend([
+                  "### Stale Ignores in `.cargo/audit.toml`",
+                  "",
+                  "These ignored advisory IDs are no longer present in `Cargo.lock` and can be removed:",
+                  "",
+              ])
+              for aid in stale_ignores:
+                  lines.append(f"- `{aid}`")
+              lines.append("")
+
+          if has_threats:
+              lines.extend([
+                  "### Next Steps",
+                  "",
+                  "- Run `cargo audit` and `npm --prefix web audit` locally to inspect full dependency trees.",
+                  "- Run `cargo update` (or bump direct dependencies) to pull patched releases.",
+                  "- If a transitive advisory has no upstream fix, document it explicitly in `.cargo/audit.toml`.",
+                  "",
+              ])
+
+          report_md = "\n".join(lines)
+          Path("/tmp/threat-report.md").write_text(report_md, encoding="utf-8")
+
+          if github_summary:
+              with open(github_summary, "a", encoding="utf-8") as fh:
+                  fh.write(report_md + "\n")
+
+          if github_output:
+              with open(github_output, "a", encoding="utf-8") as fh:
+                  fh.write(f"has_threats={'true' if has_threats else 'false'}\n")
+                  fh.write(f"fingerprint={fingerprint}\n")
+          PY
+
+      - name: Warn via deduplicated GitHub Issue (scheduled & manual runs)
+        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HAS_THREATS: ${{ steps.report.outputs.has_threats }}
+          FINGERPRINT: ${{ steps.report.outputs.fingerprint }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          ISSUE_TITLE="[Security Audit] Dependency security threats detected"
+          gh label create security --color d73a4a --description "Dependency security audit alerts" --force || true
+
+          ISSUE_INFO="$(gh issue list --state open --label security --json number,title,body | python3 -c '
+          import json, sys
+          title = sys.argv[1]
+          fp = sys.argv[2]
+          issues = json.load(sys.stdin)
+          for issue in issues:
+              if issue.get("title") == title:
+                  marker = f"<!-- grafr-security-fingerprint:{fp} -->"
+                  has_fp = "true" if marker in (issue.get("body") or "") else "false"
+                  num = issue["number"]
+                  print(f"{num} {has_fp}")
+                  break
+          ' "$ISSUE_TITLE" "$FINGERPRINT")"
+
+          ISSUE_NUM=""
+          HAS_FP="false"
+          if [ -n "$ISSUE_INFO" ]; then
+            read -r ISSUE_NUM HAS_FP <<< "$ISSUE_INFO"
+          fi
+
+          if [ "$HAS_THREATS" = "true" ]; then
+            if [ -z "$ISSUE_NUM" ]; then
+              gh issue create \
+                --title "$ISSUE_TITLE" \
+                --label security \
+                --body-file /tmp/threat-report.md
+            else
+              gh issue edit "$ISSUE_NUM" --body-file /tmp/threat-report.md
+              if [ "$HAS_FP" != "true" ]; then
+                gh issue comment "$ISSUE_NUM" \
+                  --body "New or changed dependency security threats detected in ${RUN_URL}. See the updated issue body for details."
+              fi
+            fi
+          elif [ -n "$ISSUE_NUM" ]; then
+            gh issue close "$ISSUE_NUM" \
+              --comment "All Rust and Studio dependency security audits are now passing (${RUN_URL}). Closing automatically."
+          fi
+
+      - name: Fail workflow on security threats
+        if: always()
+        env:
+          CARGO_AUDIT_EXIT: ${{ steps.cargo_audit.outputs.exit_code }}
+          NPM_AUDIT_EXIT: ${{ steps.npm_audit.outputs.exit_code }}
+        run: |
+          FAILED=0
+          if [ "${CARGO_AUDIT_EXIT:-1}" != "0" ]; then
+            echo "::error::cargo audit failed with exit code ${CARGO_AUDIT_EXIT:-1}"
+            FAILED=1
+          fi
+          if [ "${NPM_AUDIT_EXIT:-1}" != "0" ]; then
+            echo "::error::npm audit failed with exit code ${NPM_AUDIT_EXIT:-1}"
+            FAILED=1
+          fi
+          exit "$FAILED"

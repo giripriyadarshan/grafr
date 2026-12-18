@@ -20,4 +20,5 @@ Single-context (`GLOSSARY.md` + `docs/adr/` at the repo root). See `docs/agents/
 
 - Run `cargo fmt --all` and ensure `cargo fmt --all -- --check` passes cleanly before committing.
 - Run `cargo clippy --workspace --all-targets -- -D warnings` and resolve warnings idiomatically (prefer fixing root causes over `#[allow(...)]`) before committing.
-- Both checks are enforced in `.github/workflows/ci.yml` alongside `cargo test --workspace`, `npm --prefix web run build`, and `npm --prefix web test`.
+- Run `cargo audit` (configured via `.cargo/audit.toml`, enforced on pushes/PRs and daily in `.github/workflows/security-audit.yml`) to catch vulnerabilities, unsoundness, yanked crates, and unmaintained dependencies.
+- Both formatting and clippy checks are enforced in `.github/workflows/ci.yml` alongside `cargo test --workspace`, `npm --prefix web run build`, and `npm --prefix web test`.

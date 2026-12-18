@@ -1,4 +1,4 @@
-//! `rmcp 3.13.0` MCP server implementation exposing Grafr's 3 architectural resources
+//! `rmcp` MCP server implementation exposing Grafr's 3 architectural resources
 //! and 7 Reconciliation, semantic context, SPARQL, and verification tools over both
 //! `.grafr/daemon.sock` (`grafr mcp` `stdio`) and `/mcp` Streamable HTTP.
 

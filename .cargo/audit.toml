@@ -1,0 +1,20 @@
+# Configuration for `cargo audit` (loaded automatically from `.cargo/audit.toml`).
+# Denies all vulnerabilities as well as unsound, yanked, and unmaintained warnings.
+
+[advisories]
+ignore = [
+    # Transitive compile-time proc-macro dependency of `rudof_rdf` (required by `shacl`).
+    # Remove once upstream `rudof_rdf` migrates from `paste` to `pastey`.
+    "RUSTSEC-2024-0436",
+    # Transitive compile-time proc-macro dependency of `rudof_rdf` -> `tabled 0.20` -> `tabled_derive 0.11`.
+    # Remove once upstream `rudof_rdf` upgrades `tabled` to >=0.22 (`tabled_derive` >=0.12 dropped `proc-macro-error2`).
+    "RUSTSEC-2026-0173",
+]
+
+[output]
+deny = ["warnings"]
+quiet = false
+
+[yanked]
+enabled = true
+update_index = true

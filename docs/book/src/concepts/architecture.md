@@ -78,7 +78,7 @@ Use `grafr daemon` to inspect or stop the daemon for the current worktree.
 | :--- | :--- |
 | Runtime | Rust, `tokio` |
 | RDF store & SPARQL | `oxigraph` (RocksDB backend), RDF 1.1, SPARQL 1.1, Turtle/TriG |
-| SHACL | `rudof_lib` |
+| SHACL | `shacl` / `rudof_rdf` (Rudof) |
 | Code extraction | `tree-sitter` with a custom two-pass resolver ([ADR-0004](../design/adr/0004.md)) |
 | MCP | `rmcp` |
 | HTTP & embedded UI | `axum`, `rust-embed` |

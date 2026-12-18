@@ -9,9 +9,19 @@ license.workspace = true
 blake3.workspace = true
 grafr-core.workspace = true
 grafr-extract.workspace = true
-keyring.workspace = true
 oxrdf.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store.workspace = true
+keyring-core.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring-core.workspace = true
+windows-native-keyring-store.workspace = true
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+secret-service.workspace = true
