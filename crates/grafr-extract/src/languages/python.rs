@@ -55,7 +55,15 @@ pub fn extract_python_with_queries(
     let query_index = collect_bundled_query_index(bundled_python_query(), root, source);
     let mut imports = Vec::new();
     let mut items = Vec::new();
-    collect_python_items(root, source, 0, None, &query_index, &mut imports, &mut items);
+    collect_python_items(
+        root,
+        source,
+        0,
+        None,
+        &query_index,
+        &mut imports,
+        &mut items,
+    );
     if has_parse_error {
         resync_python_errored_siblings(root, source, 0, &lang, &mut imports, &mut items);
     }
@@ -583,12 +591,7 @@ fn collect_python_expr_refs(
                                     if !is_router
                                         && matches!(
                                             member,
-                                            "get"
-                                                | "post"
-                                                | "put"
-                                                | "delete"
-                                                | "patch"
-                                                | "request"
+                                            "get" | "post" | "put" | "delete" | "patch" | "request"
                                         )
                                         && let Some(http_key) = normalize_http_route_template(&lit)
                                     {
@@ -596,11 +599,8 @@ fn collect_python_expr_refs(
                                             key: http_key,
                                             polarity: ContractPolarity::Consumer,
                                         });
-                                    } else if matches!(
-                                        member,
-                                        "call" | "invoke" | "unary" | "rpc"
-                                    ) && let Some(rpc_key) =
-                                        normalize_rpc_or_topic_key(&lit)
+                                    } else if matches!(member, "call" | "invoke" | "unary" | "rpc")
+                                        && let Some(rpc_key) = normalize_rpc_or_topic_key(&lit)
                                     {
                                         contracts.push(ContractRecord {
                                             key: rpc_key,
@@ -648,7 +648,9 @@ fn is_python_overload_decorator(dec: &str) -> bool {
     leaf == "overload"
 }
 
-fn finalize_python_entities(items: Vec<PyEntityItem>) -> (Vec<ExtractedEntity>, Vec<(usize, usize)>) {
+fn finalize_python_entities(
+    items: Vec<PyEntityItem>,
+) -> (Vec<ExtractedEntity>, Vec<(usize, usize)>) {
     let mut exact_seen = BTreeSet::new();
     let mut deduped = Vec::with_capacity(items.len());
     for item in items {
@@ -698,10 +700,8 @@ fn finalize_python_entities(items: Vec<PyEntityItem>) -> (Vec<ExtractedEntity>, 
                 let pkey = extract_python_sig_param_disambiguator(&deduped[idx].entity.signature);
                 let mut candidate = disambiguated_qualified_symbol(&base_qname, Some(&pkey));
                 if !used_names.insert(candidate.clone()) {
-                    candidate = disambiguated_qualified_symbol(
-                        &base_qname,
-                        Some(&format!("{pkey}#{pos}")),
-                    );
+                    candidate =
+                        disambiguated_qualified_symbol(&base_qname, Some(&format!("{pkey}#{pos}")));
                     used_names.insert(candidate.clone());
                 }
                 deduped[idx].entity.qualified_name = candidate;
@@ -907,24 +907,14 @@ fn resync_python_errored_siblings(
             let _ = parser.set_language(lang);
             if let Some(sub_tree) = parser.parse(suffix, None) {
                 let sub_root = sub_tree.root_node();
-                let sub_index = collect_bundled_query_index(bundled_python_query(), sub_root, suffix);
+                let sub_index =
+                    collect_bundled_query_index(bundled_python_query(), sub_root, suffix);
                 collect_python_items(
-                    sub_root,
-                    suffix,
-                    next_base,
-                    None,
-                    &sub_index,
-                    imports,
-                    entities,
+                    sub_root, suffix, next_base, None, &sub_index, imports, entities,
                 );
                 if sub_root.has_error() {
                     resync_python_errored_siblings(
-                        sub_root,
-                        suffix,
-                        next_base,
-                        lang,
-                        imports,
-                        entities,
+                        sub_root, suffix, next_base, lang, imports, entities,
                     );
                 }
             }

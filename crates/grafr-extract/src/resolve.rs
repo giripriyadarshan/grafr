@@ -55,7 +55,8 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
     let mut files_by_path: BTreeMap<String, &ExtractedFile> = BTreeMap::new();
     let mut entities_by_file_qname: QualifiedEntityMap = BTreeMap::new();
     let mut entities_by_file_short: ShortEntityMap = BTreeMap::new();
-    let mut methods_by_type_iri: BTreeMap<String, BTreeMap<String, (String, bool)>> = BTreeMap::new();
+    let mut methods_by_type_iri: BTreeMap<String, BTreeMap<String, (String, bool)>> =
+        BTreeMap::new();
     let mut callables_by_family_short: BTreeMap<(&'static str, String), Vec<(String, String)>> =
         BTreeMap::new();
 
@@ -142,7 +143,12 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                         };
                         let ext_iri = external_symbol_iri("npm", dep, None).as_str().to_string();
                         external_set.insert(rec);
-                        record_relation(mod_iri.clone(), "dependsOn", ext_iri, ResolutionConfidence::Resolved);
+                        record_relation(
+                            mod_iri.clone(),
+                            "dependsOn",
+                            ext_iri,
+                            ResolutionConfidence::Resolved,
+                        );
                     }
                 }
                 FileKind::PyprojectToml => {
@@ -156,7 +162,12 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                         };
                         let ext_iri = external_symbol_iri("pypi", dep, None).as_str().to_string();
                         external_set.insert(rec);
-                        record_relation(mod_iri.clone(), "dependsOn", ext_iri, ResolutionConfidence::Resolved);
+                        record_relation(
+                            mod_iri.clone(),
+                            "dependsOn",
+                            ext_iri,
+                            ResolutionConfidence::Resolved,
+                        );
                     }
                 }
                 _ => {}
@@ -190,7 +201,8 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                     Some((_, existing_concrete)) => !*existing_concrete && has_concrete_body,
                 };
                 if replace {
-                    type_methods.insert(ent.short_name.clone(), (ent_iri.clone(), has_concrete_body));
+                    type_methods
+                        .insert(ent.short_name.clone(), (ent_iri.clone(), has_concrete_body));
                 }
             }
 
@@ -219,7 +231,9 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
             package: dep.clone(),
             symbol: None,
         };
-        let ext_iri = external_symbol_iri("cargo", &dep, None).as_str().to_string();
+        let ext_iri = external_symbol_iri("cargo", &dep, None)
+            .as_str()
+            .to_string();
         external_set.insert(rec);
         record_relation(
             mod_iri,
@@ -248,7 +262,13 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
 
         // 1. Resolve file-level imports
         for imp in &file.imports {
-            let resolved_mod = resolve_import_module(file, imp.relative_level, &imp.module_spec, imp.imported_symbol.as_deref(), &ctx);
+            let resolved_mod = resolve_import_module(
+                file,
+                imp.relative_level,
+                &imp.module_spec,
+                imp.imported_symbol.as_deref(),
+                &ctx,
+            );
             match resolved_mod {
                 ModuleTarget::InRepo {
                     file_path: target_file,
@@ -397,7 +417,8 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
 
         // 2. Resolve entity-level calls, member calls, and type/symbol references
         for ent in &file.entities {
-            let source_is_callable = matches!(ent.kind, EntityKind::Callable | EntityKind::Endpoint);
+            let source_is_callable =
+                matches!(ent.kind, EntityKind::Callable | EntityKind::Endpoint);
             let call_rel_for_target = |target_kind: EntityKind| -> &'static str {
                 if source_is_callable
                     && matches!(target_kind, EntityKind::Callable | EntityKind::Endpoint)
@@ -695,8 +716,8 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                             && let Some(ref enc) = ent.enclosing_type
                         {
                             let qname = format!("{enc}::{member}");
-                            if let Some((_, target_iri)) = entities_by_file_qname
-                                .get(&(file.repo_rel_path.clone(), qname))
+                            if let Some((_, target_iri)) =
+                                entities_by_file_qname.get(&(file.repo_rel_path.clone(), qname))
                             {
                                 record_relation(
                                     ent_iri.clone(),
@@ -787,9 +808,7 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                         }
 
                         // C. `base` directly matches an imported module, type, or external package
-                        if !statically_resolved
-                            && let Some(bound) = bound_imports.get(base)
-                        {
+                        if !statically_resolved && let Some(bound) = bound_imports.get(base) {
                             match bound {
                                 BoundTarget::InRepoModule {
                                     file_path: target_file,
@@ -873,8 +892,8 @@ pub fn resolve_cross_file_graph(files: &[ExtractedFile]) -> Pass2Output {
                         // D. `base` is an in-file TypeDefinition or inline module (`Type::method(...)`)
                         if !statically_resolved {
                             let qname = format!("{base}::{member}");
-                            if let Some((kind, target_iri)) = entities_by_file_qname
-                                .get(&(file.repo_rel_path.clone(), qname))
+                            if let Some((kind, target_iri)) =
+                                entities_by_file_qname.get(&(file.repo_rel_path.clone(), qname))
                             {
                                 let rel_kind = call_rel_for_target(*kind);
                                 record_relation(
@@ -1017,10 +1036,7 @@ fn resolve_rust_module(
     module_spec: &str,
     ctx: &ModuleResolutionContext<'_>,
 ) -> ModuleTarget {
-    let segments: Vec<&str> = module_spec
-        .split("::")
-        .filter(|s| !s.is_empty())
-        .collect();
+    let segments: Vec<&str> = module_spec.split("::").filter(|s| !s.is_empty()).collect();
     if segments.is_empty() {
         return ModuleTarget::StdlibOrIgnored;
     }

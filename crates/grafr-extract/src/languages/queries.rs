@@ -194,7 +194,10 @@ pub fn collect_bundled_query_index<'q, 'tree>(
         }
 
         let match_idx = index.matches.len();
-        index.by_node_id.entry(primary_node.id()).or_insert(match_idx);
+        index
+            .by_node_id
+            .entry(primary_node.id())
+            .or_insert(match_idx);
         index.matches.push(BundledQueryMatch {
             tag: primary_tag,
             start_byte,
@@ -287,7 +290,10 @@ pub fn load_custom_scm_queries(worktree_root: &Path) -> Result<CustomScmQueries,
         };
 
         let compiled = Query::new(&lang, &raw).map_err(|err| {
-            ExtractError::Query(format!("invalid custom .scm query '{}': {err}", path.display()))
+            ExtractError::Query(format!(
+                "invalid custom .scm query '{}': {err}",
+                path.display()
+            ))
         })?;
         by_tag.entry(tag.to_string()).or_default().push(compiled);
     }

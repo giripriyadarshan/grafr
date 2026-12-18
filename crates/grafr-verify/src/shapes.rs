@@ -234,11 +234,14 @@ WHERE {{
     FILTER ({target_filter})
 }}"
             );
-            let msg = format!(
-                "Forbidden dependency from layer/module '{from_norm}' to {target_label}"
-            );
+            let msg =
+                format!("Forbidden dependency from layer/module '{from_norm}' to {target_label}");
 
-            triples.push(Triple::new(shape.clone(), rdf_type.clone(), sh("NodeShape")));
+            triples.push(Triple::new(
+                shape.clone(),
+                rdf_type.clone(),
+                sh("NodeShape"),
+            ));
             for target_cls in [
                 "CodeEntity",
                 "Module",

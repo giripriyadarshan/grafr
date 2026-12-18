@@ -40,11 +40,7 @@ pub fn get_embedded_spa_asset(normalized_path: &str) -> Option<SpaAsset> {
 }
 
 fn content_type_for_path(path: &str) -> &'static str {
-    let ext = path
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "html" => "text/html; charset=utf-8",
         "js" | "mjs" => "application/javascript; charset=utf-8",
@@ -154,7 +150,10 @@ async fn proxy_to_vite(base_url: &str, uri: &Uri, req_headers: &HeaderMap) -> Re
     };
 
     let mut req = client.get(&target_url);
-    if let Some(accept) = req_headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) {
+    if let Some(accept) = req_headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+    {
         req = req.header(reqwest::header::ACCEPT, accept);
     }
 
@@ -269,9 +268,7 @@ fn render_spa_path(path: &str, strict_not_found: bool) -> Response {
     if let Some(asset) = get_embedded_spa_asset(path) {
         return asset_into_response(asset);
     }
-    if !strict_not_found
-        && let Some(index) = get_embedded_spa_asset("index.html")
-    {
+    if !strict_not_found && let Some(index) = get_embedded_spa_asset("index.html") {
         return asset_into_response(index);
     }
     (StatusCode::NOT_FOUND, "not found").into_response()

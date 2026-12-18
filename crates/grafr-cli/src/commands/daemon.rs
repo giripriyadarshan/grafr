@@ -79,7 +79,10 @@ pub fn run(args: DaemonArgs) -> anyhow::Result<()> {
             if was_running {
                 println!("Stopped Grafr daemon for {}", worktree_root.display());
             } else {
-                println!("Grafr daemon already stopped for {}", worktree_root.display());
+                println!(
+                    "Grafr daemon already stopped for {}",
+                    worktree_root.display()
+                );
             }
             Ok(())
         }

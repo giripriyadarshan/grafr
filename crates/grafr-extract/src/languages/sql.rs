@@ -40,7 +40,8 @@ pub fn extract_sql_with_queries(
     let mut used_names: BTreeSet<String> = BTreeSet::new();
 
     if let Some(ref tree) = parsed_tree {
-        let query_index = collect_bundled_query_index(bundled_sql_query(), tree.root_node(), source);
+        let query_index =
+            collect_bundled_query_index(bundled_sql_query(), tree.root_node(), source);
 
         let mut ddl_entries: Vec<((usize, usize), String)> = Vec::new();
         for m in query_index.matches_with_tag("ddl") {
@@ -140,7 +141,13 @@ pub fn extract_sql_with_queries(
     if let Some(ref tree) = parsed_tree
         && !custom_queries.is_empty()
     {
-        apply_custom_scm_queries(custom_queries, tree.root_node(), source, &spans, &mut entities);
+        apply_custom_scm_queries(
+            custom_queries,
+            tree.root_node(),
+            source,
+            &spans,
+            &mut entities,
+        );
     }
 
     let normalized_file = normalize_code_fragment(source, FileKind::Sql);
@@ -169,7 +176,11 @@ fn is_top_level_sql_statement(mut node: Node<'_>) -> bool {
     true
 }
 
-fn build_datastore_item(table_name: String, signature: String, span: (usize, usize)) -> SqlEntityItem {
+fn build_datastore_item(
+    table_name: String,
+    signature: String,
+    span: (usize, usize),
+) -> SqlEntityItem {
     let contract_key = format!("sql:{table_name}");
     SqlEntityItem {
         entity: ExtractedEntity {

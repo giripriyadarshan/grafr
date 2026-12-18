@@ -29,7 +29,7 @@ fn parse_raw_http_status(raw_response: &str) -> u16 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_cli_bootstraps_studio_url_enforces_host_origin_403_dual_auth_401_and_httponly_cookie_session()
-{
+ {
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -59,10 +59,8 @@ async fn serve_cli_bootstraps_studio_url_enforces_host_origin_403_dual_auth_401_
     );
 
     // 2. Host & Origin DNS-rebinding / CSRF hardening -> strictly 403 Forbidden!
-    let missing_host = send_raw_http_request(
-        port,
-        "GET /health HTTP/1.1\r\nConnection: close\r\n\r\n",
-    );
+    let missing_host =
+        send_raw_http_request(port, "GET /health HTTP/1.1\r\nConnection: close\r\n\r\n");
     assert_eq!(
         parse_raw_http_status(&missing_host),
         403,
@@ -285,7 +283,7 @@ async fn serve_cli_bootstraps_studio_url_enforces_host_origin_403_dual_auth_401_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hierarchy_endpoint_serves_three_c4_levels_lenses_filters_live_badges_and_strict_under_150_cap()
-{
+ {
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -461,9 +459,7 @@ async fn hierarchy_endpoint_serves_three_c4_levels_lenses_filters_live_badges_an
     assert!(web_badges.contains(&"inferred"));
 
     assert!(
-        l1_nodes
-            .iter()
-            .any(|n| n["kind"] == "unmapped_cluster"),
+        l1_nodes.iter().any(|n| n["kind"] == "unmapped_cluster"),
         "expected synthetic Unmapped cluster for unbound entities in L1, got {l1_nodes:?}"
     );
     assert!(
@@ -493,7 +489,9 @@ async fn hierarchy_endpoint_serves_three_c4_levels_lenses_filters_live_badges_an
     );
 
     let contract_l1: serde_json::Value = client
-        .get(format!("{base}/api/v1/graph/hierarchy?level=1&lens=contract"))
+        .get(format!(
+            "{base}/api/v1/graph/hierarchy?level=1&lens=contract"
+        ))
         .header(reqwest::header::COOKIE, &cookie)
         .send()
         .await
@@ -529,7 +527,9 @@ async fn hierarchy_endpoint_serves_three_c4_levels_lenses_filters_live_badges_an
     assert!(l2_default_ids.contains(&"urn:grafr:entity:src/api/mod.rs"));
     assert!(l2_default_ids.contains(&"urn:grafr:entity:src/billing/mod.rs"));
     assert!(
-        l2_default_ids.iter().any(|id| id.starts_with("urn:grafr:ext:cargo:")),
+        l2_default_ids
+            .iter()
+            .any(|id| id.starts_with("urn:grafr:ext:cargo:")),
         "expected ExternalSymbol package node in L2, got {l2_default_ids:?}"
     );
     assert!(
@@ -634,8 +634,7 @@ async fn hierarchy_endpoint_serves_three_c4_levels_lenses_filters_live_badges_an
             .unwrap()
             .iter()
             .any(|e| e["confidence"] == "heuristic"
-                && e["target"]
-                    == "urn:grafr:entity:src/audit/mod.rs#AuditNotifier::audit_notify"),
+                && e["target"] == "urn:grafr:entity:src/audit/mod.rs#AuditNotifier::audit_notify"),
         "expected heuristic edge to AuditNotifier::audit_notify when include_heuristic=true, got {:?}",
         l3_with_heuristic["edges"]
     );
@@ -706,7 +705,7 @@ async fn hierarchy_endpoint_serves_three_c4_levels_lenses_filters_live_badges_an
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn neighborhood_endpoint_returns_1_to_2_hop_structural_contract_semantic_plan_and_shacl_diagnostics()
-{
+ {
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -714,7 +713,10 @@ async fn neighborhood_endpoint_returns_1_to_2_hop_structural_contract_semantic_p
         "Cargo.toml",
         "[package]\nname = \"neighborhood-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naxum = \"0.8\"\nsqlx = \"0.8\"\n",
     );
-    repo.write_file("src/lib.rs", "pub mod api;\npub mod repo_db;\npub mod service;\n");
+    repo.write_file(
+        "src/lib.rs",
+        "pub mod api;\npub mod repo_db;\npub mod service;\n",
+    );
     repo.write_file(
         "src/repo_db.rs",
         "pub async fn insert_invoice(id: &str) -> bool {\n    let _q = sqlx::query(\"INSERT INTO invoices (id) VALUES ($1)\");\n    !id.is_empty()\n}\n",
@@ -932,7 +934,7 @@ fn assert_zero_blank_nodes_trig(label: &str, raw: &str) -> Vec<oxrdf::Quad> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mutation_and_verification_endpoints_write_through_zero_blank_node_rdf_and_cache_gate_badges()
-{
+ {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -991,7 +993,10 @@ async fn mutation_and_verification_endpoints_write_through_zero_blank_node_rdf_a
         {
             break parsed;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for in-process daemon.json");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for in-process daemon.json"
+        );
         tokio::time::sleep(Duration::from_millis(15)).await;
     };
 
@@ -1015,8 +1020,11 @@ async fn mutation_and_verification_endpoints_write_through_zero_blank_node_rdf_a
     assert!(dry_json["usage"]["total_tokens"].as_u64().unwrap_or(0) > 0);
     assert_eq!(fake_llm.recorded_requests().len(), 0);
     assert!(
-        assert_zero_blank_nodes_turtle("vocab after dry-run", &repo.read_file(".grafr/vocabulary.ttl"))
-            .is_empty()
+        assert_zero_blank_nodes_turtle(
+            "vocab after dry-run",
+            &repo.read_file(".grafr/vocabulary.ttl")
+        )
+        .is_empty()
     );
 
     // 2. Live semantic enrichment (`dry_run: false`) writes Inferred concepts + bindings with prov:* metadata.
@@ -1108,7 +1116,10 @@ async fn mutation_and_verification_endpoints_write_through_zero_blank_node_rdf_a
     assert_eq!(merge_res.status(), reqwest::StatusCode::OK);
     let merge_json: serde_json::Value = merge_res.json().await.unwrap();
     assert_eq!(merge_json["target_concept"], "urn:grafr:concept:api");
-    assert_zero_blank_nodes_turtle("vocabulary.ttl after merge", &repo.read_file(".grafr/vocabulary.ttl"));
+    assert_zero_blank_nodes_turtle(
+        "vocabulary.ttl after merge",
+        &repo.read_file(".grafr/vocabulary.ttl"),
+    );
 
     // 4. One-click SHACL shape templates (`POST /api/v1/shapes/template` & `GET /api/v1/shapes`).
     for tpl_body in [
@@ -1143,7 +1154,10 @@ async fn mutation_and_verification_endpoints_write_through_zero_blank_node_rdf_a
         .json()
         .await
         .unwrap();
-    assert_eq!(shapes_list["builtin_templates"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        shapes_list["builtin_templates"].as_array().unwrap().len(),
+        3
+    );
 
     // 5. Plan mutations (`POST /api/v1/plan/mutate` & `GET /api/v1/plan`).
     let add_ent_res: serde_json::Value = client
@@ -1269,7 +1283,10 @@ async fn mutation_and_verification_endpoints_write_through_zero_blank_node_rdf_a
     );
 
     // Reconcile code, bind `gr:realizedBy` via `POST /api/v1/plan/mutate`, and re-run `POST /api/v1/verify/run` -> GREEN!
-    repo.write_file("src/lib.rs", "pub mod api;\npub mod legacy;\npub mod processor;\n");
+    repo.write_file(
+        "src/lib.rs",
+        "pub mod api;\npub mod legacy;\npub mod processor;\n",
+    );
     repo.write_file(
         "src/processor.rs",
         "pub fn execute_payment(cents: u64) -> bool {\n    cents > 0\n}\n",
@@ -1343,8 +1360,11 @@ async fn mutation_and_verification_endpoints_write_through_zero_blank_node_rdf_a
         .expect("POST plan/mutate complete");
     assert_eq!(complete_res.status(), reqwest::StatusCode::OK);
     assert!(
-        assert_zero_blank_nodes_trig("desired.trig at rest", &repo.read_file(".grafr/desired.trig"))
-            .is_empty()
+        assert_zero_blank_nodes_trig(
+            "desired.trig at rest",
+            &repo.read_file(".grafr/desired.trig")
+        )
+        .is_empty()
     );
 
     // Shut down in-process daemon task cleanly without blocking the Tokio runtime worker.
@@ -1358,7 +1378,7 @@ async fn mutation_and_verification_endpoints_write_through_zero_blank_node_rdf_a
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sparql_workbench_endpoint_returns_matched_iris_and_guards_updates_against_unconfirmed_protected_and_blank_nodes()
-{
+ {
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -1402,8 +1422,11 @@ async fn sparql_workbench_endpoint_returns_matched_iris_and_guards_updates_again
         unconfirmed.status()
     );
     assert!(
-        assert_zero_blank_nodes_turtle("vocabulary.ttl unchanged", &repo.read_file(".grafr/vocabulary.ttl"))
-            .is_empty()
+        assert_zero_blank_nodes_turtle(
+            "vocabulary.ttl unchanged",
+            &repo.read_file(".grafr/vocabulary.ttl")
+        )
+        .is_empty()
     );
 
     // 2. Reject confirmed mutations targeting `urn:grafr:graph:actual`, `urn:grafr:graph:ontology`, or introducing blank nodes (`_:`).
@@ -1466,13 +1489,19 @@ async fn sparql_workbench_endpoint_returns_matched_iris_and_guards_updates_again
         .expect("POST valid confirmed SPARQL update");
     assert_eq!(upd_res.status(), reqwest::StatusCode::OK);
     assert_eq!(
-        assert_zero_blank_nodes_turtle("vocabulary.ttl after sparql", &repo.read_file(".grafr/vocabulary.ttl"))
-            .len(),
+        assert_zero_blank_nodes_turtle(
+            "vocabulary.ttl after sparql",
+            &repo.read_file(".grafr/vocabulary.ttl")
+        )
+        .len(),
         3
     );
     assert_eq!(
-        assert_zero_blank_nodes_trig("semantic/src.trig after sparql", &repo.read_file(".grafr/semantic/src.trig"))
-            .len(),
+        assert_zero_blank_nodes_trig(
+            "semantic/src.trig after sparql",
+            &repo.read_file(".grafr/semantic/src.trig")
+        )
+        .len(),
         6
     );
 
@@ -1506,14 +1535,16 @@ async fn sparql_workbench_endpoint_returns_matched_iris_and_guards_updates_again
     assert!(matched.contains(&"urn:grafr:entity:src/lib.rs#validate_cart"));
     assert!(matched.contains(&"urn:grafr:concept:cart"));
     assert!(
-        !matched.iter().any(|iri| iri.starts_with("urn:grafr:graph:")),
+        !matched
+            .iter()
+            .any(|iri| iri.starts_with("urn:grafr:graph:")),
         "Named Graph container IRIs should not pollute canvas matched_iris: {matched:?}"
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn websocket_events_stream_realtime_watcher_relocation_drift_plan_and_verify_events_and_hold_daemon_alive()
-{
+ {
     use std::time::{Duration, Instant};
 
     use futures_util::StreamExt;
@@ -1564,10 +1595,9 @@ async fn websocket_events_stream_realtime_watcher_relocation_drift_plan_and_veri
         bad_req
             .headers_mut()
             .insert("Origin", bad_origin.parse().unwrap());
-        bad_req.headers_mut().insert(
-            "Cookie",
-            format!("grafr_session={token}").parse().unwrap(),
-        );
+        bad_req
+            .headers_mut()
+            .insert("Cookie", format!("grafr_session={token}").parse().unwrap());
         match tokio_tungstenite::connect_async(bad_req).await {
             Err(WsError::Http(resp)) => assert_eq!(
                 resp.status().as_u16(),
@@ -1601,9 +1631,7 @@ async fn websocket_events_stream_realtime_watcher_relocation_drift_plan_and_veri
         .to_string();
 
     let mut ws_req = ws_url.into_client_request().unwrap();
-    ws_req
-        .headers_mut()
-        .insert("Origin", base.parse().unwrap());
+    ws_req.headers_mut().insert("Origin", base.parse().unwrap());
     ws_req
         .headers_mut()
         .insert("Cookie", cookie_kv.parse().unwrap());
@@ -1906,7 +1934,9 @@ async fn hierarchy_renders_planned_modules_planned_require_edges_and_behavioral_
             .as_array()
             .unwrap()
             .iter()
-            .any(|n| n["id"] == req_ent_iri && n["kind"] == "planned_entity" && n["label"] == "charge"),
+            .any(|n| n["id"] == req_ent_iri
+                && n["kind"] == "planned_entity"
+                && n["label"] == "charge"),
         "expected planned_entity node in L3 drilldown, got {:?}",
         l3_planned["nodes"]
     );
@@ -2035,7 +2065,10 @@ async fn hierarchy_shacl_cache_reuses_violations_across_requests_and_invalidates
         {
             break parsed;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for daemon.json");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for daemon.json"
+        );
         tokio::time::sleep(Duration::from_millis(15)).await;
     };
 
@@ -2082,7 +2115,11 @@ async fn hierarchy_shacl_cache_reuses_violations_across_requests_and_invalidates
     );
 
     // Subsequent drill-down & lens switches reuse the cached SHACL violations!
-    for query in ["level=2&lens=domain", "level=1&lens=role", "level=3&parent=urn:grafr:entity:src/api.rs"] {
+    for query in [
+        "level=2&lens=domain",
+        "level=1&lens=role",
+        "level=3&parent=urn:grafr:entity:src/api.rs",
+    ] {
         let res = client
             .get(format!("{base}/api/v1/graph/hierarchy?{query}"))
             .bearer_auth(&meta.token)
@@ -2226,7 +2263,10 @@ async fn websocket_lagged_receiver_emits_resync_required_event() {
         {
             break parsed;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for daemon.json");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for daemon.json"
+        );
         tokio::time::sleep(Duration::from_millis(15)).await;
     };
 

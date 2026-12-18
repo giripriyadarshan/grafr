@@ -304,8 +304,7 @@ fn is_cargo_target_binary(exe: &Path) -> bool {
         .and_then(|p| p.parent())
         .and_then(|p| p.file_name())
         .and_then(|s| s.to_str());
-    grandparent_name == Some("target")
-        && matches!(parent_name, Some("debug" | "release" | "dist"))
+    grandparent_name == Some("target") && matches!(parent_name, Some("debug" | "release" | "dist"))
 }
 
 fn matches_grafr_on_path(exe: &Path) -> bool {

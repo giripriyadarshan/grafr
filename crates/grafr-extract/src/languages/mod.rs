@@ -107,7 +107,10 @@ pub fn normalize_code_fragment(raw: &str, kind: FileKind) -> String {
 }
 
 fn strip_comments(raw: &str, kind: FileKind) -> String {
-    let hash_comments = matches!(kind, FileKind::Python | FileKind::CargoToml | FileKind::PyprojectToml);
+    let hash_comments = matches!(
+        kind,
+        FileKind::Python | FileKind::CargoToml | FileKind::PyprojectToml
+    );
     let slash_comments = matches!(
         kind,
         FileKind::Rust | FileKind::TypeScript | FileKind::Tsx | FileKind::JavaScript

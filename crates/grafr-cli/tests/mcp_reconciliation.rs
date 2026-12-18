@@ -98,7 +98,7 @@ fn assert_zero_blank_nodes_in_trig(path_label: &str, raw: &str) -> Vec<oxrdf::Qu
 
 #[test]
 fn plan_cli_authors_zero_blank_node_operations_evaluates_status_binds_realized_entities_and_empties_on_complete()
-{
+ {
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -107,10 +107,7 @@ fn plan_cli_authors_zero_blank_node_operations_evaluates_status_binds_realized_e
         "Cargo.toml",
         "[package]\nname = \"billing-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
     );
-    repo.write_file(
-        "src/lib.rs",
-        "pub mod checkout;\npub mod legacy;\n",
-    );
+    repo.write_file("src/lib.rs", "pub mod checkout;\npub mod legacy;\n");
     repo.write_file(
         "src/legacy.rs",
         "pub fn legacy_refund(order_id: &str) -> bool {\n    !order_id.is_empty()\n}\n",
@@ -292,7 +289,10 @@ fn plan_cli_authors_zero_blank_node_operations_evaluates_status_binds_realized_e
     assert_eq!(bind_out["satisfied"], true);
     assert_eq!(bind_out["entity_exists_in_actual"], true);
 
-    assert_zero_blank_nodes_in_trig("desired.trig after bind", &repo.read_file(".grafr/desired.trig"));
+    assert_zero_blank_nodes_in_trig(
+        "desired.trig after bind",
+        &repo.read_file(".grafr/desired.trig"),
+    );
 
     // 6. Now `grafr plan status --json` must report all 4 operations (including RequireRelation & IntentSpec resolved via gr:realizedBy) satisfied!
     let converged_status = repo
@@ -312,7 +312,8 @@ fn plan_cli_authors_zero_blank_node_operations_evaluates_status_binds_realized_e
     assert_eq!(completed["cleared_operations"], 4);
 
     let post_complete_raw = repo.read_file(".grafr/desired.trig");
-    let post_complete_quads = assert_zero_blank_nodes_in_trig("desired.trig at rest", &post_complete_raw);
+    let post_complete_quads =
+        assert_zero_blank_nodes_in_trig("desired.trig at rest", &post_complete_raw);
     assert!(
         post_complete_quads.is_empty(),
         "completed Change Plan must empty .grafr/desired.trig back to zero quads at rest"
@@ -328,7 +329,8 @@ fn plan_cli_authors_zero_blank_node_operations_evaluates_status_binds_realized_e
 }
 
 #[test]
-fn verify_semantic_gate_enforces_change_plan_convergence_alongside_shacl_and_governance_integrity() {
+fn verify_semantic_gate_enforces_change_plan_convergence_alongside_shacl_and_governance_integrity()
+{
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -457,7 +459,7 @@ fn verify_semantic_gate_enforces_change_plan_convergence_alongside_shacl_and_gov
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_stdio_and_streamable_http_transports_enforce_bearer_auth_serve_resources_and_share_daemon()
-{
+ {
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -550,7 +552,10 @@ async fn mcp_stdio_and_streamable_http_transports_enforce_bearer_auth_serve_reso
         raw_init_2025.headers().get("mcp-session-id").is_none(),
         "stateless /mcp must not emit Mcp-Session-Id for 2025-03-26 initialize"
     );
-    let raw_init_body = raw_init_2025.text().await.expect("read raw initialize body");
+    let raw_init_body = raw_init_2025
+        .text()
+        .await
+        .expect("read raw initialize body");
     assert!(
         raw_init_body.contains("\"name\":\"grafr\""),
         "expected serverInfo.name == \"grafr\" in raw 2025-03-26 response, got: {raw_init_body}"
@@ -576,18 +581,15 @@ async fn mcp_stdio_and_streamable_http_transports_enforce_bearer_auth_serve_reso
     let mut stdio_cmd = tokio::process::Command::new(ws.grafr_bin());
     stdio_cmd.current_dir(repo.path()).arg("mcp");
     let stdio_transport = TokioChildProcess::new(stdio_cmd).expect("spawn grafr mcp child process");
-    let stdio_client = ()
-        .serve(stdio_transport)
-        .await
-        .expect("handshake stdio MCP client");
+    let stdio_client = ().serve(stdio_transport).await.expect("handshake stdio MCP client");
 
     let http_transport = StreamableHttpClientTransport::from_config(
         StreamableHttpClientTransportConfig::with_uri(mcp_url).auth_header(token),
     );
-    let http_client_mcp = ()
-        .serve(http_transport)
-        .await
-        .expect("handshake Streamable HTTP MCP client");
+    let http_client_mcp =
+        ().serve(http_transport)
+            .await
+            .expect("handshake Streamable HTTP MCP client");
 
     // 3. Verify `serverInfo` reports `grafr` `0.1.0` plus all 7 MCP tools and 3 MCP resources on both transports.
     for (label, client) in [("stdio", &stdio_client), ("http", &http_client_mcp)] {
@@ -611,11 +613,7 @@ async fn mcp_stdio_and_streamable_http_transports_enforce_bearer_auth_serve_reso
             .list_tools(None)
             .await
             .unwrap_or_else(|e| panic!("{label} list_tools failed: {e}"));
-        let tool_names: Vec<&str> = tools_res
-            .tools
-            .iter()
-            .map(|t| t.name.as_ref())
-            .collect();
+        let tool_names: Vec<&str> = tools_res.tools.iter().map(|t| t.name.as_ref()).collect();
         for expected_tool in [
             "get_reconciliation_plan",
             "bind_change_operation",
@@ -713,7 +711,7 @@ async fn mcp_stdio_and_streamable_http_transports_enforce_bearer_auth_serve_reso
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_end_to_end_agent_reconciliation_workflow_converges_across_all_three_verification_stages()
-{
+ {
     let ws = TestWorkspace::new().expect("create test workspace");
     let trust_ledger = ws.non_git_dir().join("reconcile-trust.json");
     let trust_str = trust_ledger.to_str().expect("utf8 trust path");
@@ -861,10 +859,10 @@ async fn mcp_end_to_end_agent_reconciliation_workflow_converges_across_all_three
         .current_dir(repo.path())
         .env("GRAFR_TRUST_STORE_PATH", trust_str)
         .arg("mcp");
-    let mcp = ()
-        .serve(TokioChildProcess::new(stdio_cmd).expect("spawn grafr mcp"))
-        .await
-        .expect("connect MCP stdio client");
+    let mcp =
+        ().serve(TokioChildProcess::new(stdio_cmd).expect("spawn grafr mcp"))
+            .await
+            .expect("connect MCP stdio client");
 
     // Step 1: Agent calls `get_reconciliation_plan` -> inspects unsatisfied ops, callers, concepts, and invariants.
     let plan_res = mcp
@@ -1044,7 +1042,10 @@ async fn mcp_end_to_end_agent_reconciliation_workflow_converges_across_all_three
         .await
         .expect("verify_changes post-reconciliation");
     let pass_json = extract_tool_json(&pass_res);
-    assert_eq!(pass_json["passed"], true, "expected full convergence: {pass_json}");
+    assert_eq!(
+        pass_json["passed"], true,
+        "expected full convergence: {pass_json}"
+    );
     assert_eq!(pass_json["governance"]["passed"], true);
     assert_eq!(pass_json["governance"]["authorized_realized_by_count"], 1);
     assert_eq!(pass_json["semantic_gate"]["passed"], true);
@@ -1062,13 +1063,16 @@ async fn mcp_end_to_end_agent_reconciliation_workflow_converges_across_all_three
 
     // Step 7: Human runs `grafr plan complete` -> empties `.grafr/desired.trig` cleanly at rest!
     repo.run_grafr(&["plan", "complete"]).assert_success();
-    let final_quads =
-        assert_zero_blank_nodes_in_trig("desired.trig at rest", &repo.read_file(".grafr/desired.trig"));
+    let final_quads = assert_zero_blank_nodes_in_trig(
+        "desired.trig at rest",
+        &repo.read_file(".grafr/desired.trig"),
+    );
     assert!(final_quads.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mcp_semantic_context_domain_concepts_propose_semantic_bindings_and_readonly_sparql_tools() {
+async fn mcp_semantic_context_domain_concepts_propose_semantic_bindings_and_readonly_sparql_tools()
+{
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -1141,8 +1145,12 @@ pub async fn admin_dashboard() {
         "#,
     ])
     .assert_success();
-    repo.run_grafr(&["curate", "promote", "urn:grafr:entity:backend/api.rs#list_orders"])
-        .assert_success();
+    repo.run_grafr(&[
+        "curate",
+        "promote",
+        "urn:grafr:entity:backend/api.rs#list_orders",
+    ])
+    .assert_success();
 
     let daemon_meta: serde_json::Value =
         serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("parse daemon.json");
@@ -1286,11 +1294,7 @@ pub async fn admin_dashboard() {
     );
     assert_eq!(ctx_by_entity["resolved_target_kind"], "code_entity");
     assert!(
-        ctx_by_entity["contract_links"]
-            .as_array()
-            .unwrap()
-            .len()
-            >= 2,
+        ctx_by_entity["contract_links"].as_array().unwrap().len() >= 2,
         "expected HTTP and SQL cross-language ContractLinks on list_orders: {ctx_by_entity}"
     );
     assert!(
@@ -1374,7 +1378,8 @@ pub async fn admin_dashboard() {
                 "grafr://ontology must include SKOS vocabulary concepts alongside core ontology:\n{text}"
             );
             assert!(
-                text.contains("CodeEntity") || text.contains("https://grafr.dev/ontology/core#CodeEntity"),
+                text.contains("CodeEntity")
+                    || text.contains("https://grafr.dev/ontology/core#CodeEntity"),
                 "grafr://ontology must include closed core ontology terms:\n{text}"
             );
         }
@@ -1443,10 +1448,10 @@ async fn mcp_cold_start_idle_keepalive_direct_entity_matching_and_plan_force_com
         .current_dir(repo.path())
         .env("GRAFR_DAEMON_IDLE_TIMEOUT_MS", "250")
         .arg("mcp");
-    let mcp = ()
-        .serve(TokioChildProcess::new(stdio_cmd).expect("cold-spawn grafr mcp"))
-        .await
-        .expect("handshake cold-spawned grafr mcp");
+    let mcp =
+        ().serve(TokioChildProcess::new(stdio_cmd).expect("cold-spawn grafr mcp"))
+            .await
+            .expect("handshake cold-spawned grafr mcp");
 
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
 
@@ -1544,10 +1549,10 @@ async fn mcp_get_semantic_context_includes_heuristic_inbound_callers_only_when_r
 
     let mut stdio_cmd = tokio::process::Command::new(ws.grafr_bin());
     stdio_cmd.current_dir(repo.path()).arg("mcp");
-    let mcp = ()
-        .serve(TokioChildProcess::new(stdio_cmd).expect("spawn grafr mcp"))
-        .await
-        .expect("connect MCP client");
+    let mcp =
+        ().serve(TokioChildProcess::new(stdio_cmd).expect("spawn grafr mcp"))
+            .await
+            .expect("connect MCP client");
 
     let default_ctx = extract_tool_json(
         &mcp.call_tool(
@@ -1604,6 +1609,3 @@ async fn mcp_get_semantic_context_includes_heuristic_inbound_callers_only_when_r
 
     let _ = mcp.cancel().await;
 }
-
-
-

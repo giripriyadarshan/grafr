@@ -22,7 +22,9 @@ pub enum ConfigError {
     },
     #[error("invalid TOML in {path}: {message}")]
     Parse { path: String, message: String },
-    #[error("embedded credentials are forbidden in .grafr/config.toml (found key '{key}'); use environment variables or OS keyring")]
+    #[error(
+        "embedded credentials are forbidden in .grafr/config.toml (found key '{key}'); use environment variables or OS keyring"
+    )]
     EmbeddedSecretForbidden { key: String },
     #[error("failed writing config file: {0}")]
     Write(String),
@@ -231,7 +233,12 @@ impl GrafrConfig {
             if let Some((_, query_and_frag)) = endpoint.split_once('?') {
                 let query = query_and_frag.split('#').next().unwrap_or(query_and_frag);
                 for param in query.split('&') {
-                    let name = param.split('=').next().unwrap_or("").trim().to_ascii_lowercase();
+                    let name = param
+                        .split('=')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
                     if matches!(
                         name.as_str(),
                         "key"
@@ -245,9 +252,7 @@ impl GrafrConfig {
                             | "auth"
                     ) {
                         return Err(ConfigError::EmbeddedSecretForbidden {
-                            key: format!(
-                                "enrichment.endpoint (embedded query parameter '{name}')"
-                            ),
+                            key: format!("enrichment.endpoint (embedded query parameter '{name}')"),
                         });
                     }
                 }

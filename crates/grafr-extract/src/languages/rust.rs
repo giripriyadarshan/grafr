@@ -62,7 +62,15 @@ pub fn extract_rust_with_queries(
     let query_index = collect_bundled_query_index(bundled_rust_query(), root, source);
     let mut acc = RustCollectAcc::default();
     let mut pending_attrs: Vec<String> = Vec::new();
-    collect_rust_items(root, source, 0, "", &mut pending_attrs, &query_index, &mut acc);
+    collect_rust_items(
+        root,
+        source,
+        0,
+        "",
+        &mut pending_attrs,
+        &query_index,
+        &mut acc,
+    );
     if has_parse_error {
         resync_rust_errored_siblings(root, source, 0, &lang, &mut acc);
     }
@@ -582,7 +590,13 @@ fn extract_rust_function(
     }
 
     if let Some(params) = node.child_by_field_name("parameters") {
-        collect_rust_param_types(params, source, &generics, &mut local_var_types, &mut references);
+        collect_rust_param_types(
+            params,
+            source,
+            &generics,
+            &mut local_var_types,
+            &mut references,
+        );
     }
     if let Some(ret) = node.child_by_field_name("return_type") {
         collect_rust_type_refs(ret, source, &generics, &short_name, &mut references);
@@ -641,7 +655,10 @@ fn collect_generic_type_params(node: Node<'_>, source: &str) -> BTreeSet<String>
     };
     let mut cursor = tp.walk();
     for child in tp.children(&mut cursor) {
-        if matches!(child.kind(), "type_identifier" | "constrained_type_parameter") {
+        if matches!(
+            child.kind(),
+            "type_identifier" | "constrained_type_parameter"
+        ) {
             let text = node_text(child, source);
             let ident = text.split(':').next().unwrap_or(text).trim();
             if !ident.is_empty() {
@@ -858,7 +875,8 @@ fn collect_rust_body_refs(node: Node<'_>, source: &str, scan: &mut RustBodyScan<
                     && !scan.generics.contains(&ty_name)
                     && !is_rust_primitive(&ty_name)
                 {
-                    scan.references.push(RawReference::SymbolRef { name: ty_name });
+                    scan.references
+                        .push(RawReference::SymbolRef { name: ty_name });
                 }
             }
         }
@@ -871,7 +889,11 @@ fn collect_rust_body_refs(node: Node<'_>, source: &str, scan: &mut RustBodyScan<
     }
 }
 
-fn collect_axum_route_handlers(args: Node<'_>, source: &str, route_handlers: &mut BTreeSet<String>) {
+fn collect_axum_route_handlers(
+    args: Node<'_>,
+    source: &str,
+    route_handlers: &mut BTreeSet<String>,
+) {
     let mut cursor = args.walk();
     for child in args.children(&mut cursor) {
         match child.kind() {
@@ -1045,7 +1067,9 @@ fn qualify(prefix: &str, name: &str) -> String {
     }
 }
 
-fn finalize_rust_entities(items: Vec<RustEntityItem>) -> (Vec<ExtractedEntity>, Vec<(usize, usize)>) {
+fn finalize_rust_entities(
+    items: Vec<RustEntityItem>,
+) -> (Vec<ExtractedEntity>, Vec<(usize, usize)>) {
     let mut exact_seen = BTreeSet::new();
     let mut deduped = Vec::with_capacity(items.len());
     for item in items {
@@ -1097,10 +1121,8 @@ fn finalize_rust_entities(items: Vec<RustEntityItem>) -> (Vec<ExtractedEntity>, 
 
             let mut candidate = disambiguated_qualified_symbol(&base_qname, Some(&disambig));
             if !used_names.insert(candidate.clone()) {
-                candidate = disambiguated_qualified_symbol(
-                    &base_qname,
-                    Some(&format!("{disambig}#{pos}")),
-                );
+                candidate =
+                    disambiguated_qualified_symbol(&base_qname, Some(&format!("{disambig}#{pos}")));
                 used_names.insert(candidate.clone());
             }
             deduped[idx].entity.qualified_name = candidate;
@@ -1164,9 +1186,7 @@ fn extract_rust_sig_param_disambiguator(signature: &str) -> String {
 
     let types: Vec<String> = params
         .into_iter()
-        .filter(|p| {
-            !p.is_empty() && !matches!(*p, "self" | "&self" | "&mut self" | "mut self")
-        })
+        .filter(|p| !p.is_empty() && !matches!(*p, "self" | "&self" | "&mut self" | "mut self"))
         .map(|p| {
             let ty = p.split_once(':').map(|(_, t)| t).unwrap_or(p).trim();
             ty.chars().filter(|c| !c.is_whitespace()).collect()

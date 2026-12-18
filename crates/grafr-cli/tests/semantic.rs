@@ -71,7 +71,8 @@ fn assert_no_blank_nodes_in_turtle(path_label: &str, raw: &str) -> Vec<oxrdf::Tr
 }
 
 #[test]
-fn interface_fingerprint_ignores_internal_body_edits_and_flags_semantic_drift_on_contract_changes() {
+fn interface_fingerprint_ignores_internal_body_edits_and_flags_semantic_drift_on_contract_changes()
+{
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -83,10 +84,7 @@ version = "0.1.0"
 edition = "2024"
 "#,
     );
-    repo.write_file(
-        "src/lib.rs",
-        "pub mod billing;\npub mod ledger;\n",
-    );
+    repo.write_file("src/lib.rs", "pub mod billing;\npub mod ledger;\n");
     repo.write_file(
         "src/ledger.rs",
         r#"pub fn record_entry(amount_cents: i64) -> bool {
@@ -366,7 +364,8 @@ pub trait Notifier {
 }
 
 #[test]
-fn file_moves_and_renames_relocate_semantic_bindings_across_directory_shards_using_local_cache_digests() {
+fn file_moves_and_renames_relocate_semantic_bindings_across_directory_shards_using_local_cache_digests()
+ {
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -598,7 +597,8 @@ impl CheckoutService {
 }
 
 #[test]
-fn daemon_live_watcher_incrementally_reindexes_edits_relocates_moves_reloads_on_git_branch_switch_and_allows_idle_shutdown() {
+fn daemon_live_watcher_incrementally_reindexes_edits_relocates_moves_reloads_on_git_branch_switch_and_allows_idle_shutdown()
+ {
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -941,11 +941,22 @@ pub fn cancel_order(order_id: &str) -> bool {
     assert_eq!(openai_dry["dry_run"], true);
     assert_eq!(openai_dry["provider"], "openai");
     assert_eq!(openai_dry["model"], "gpt-4o-mini");
-    let entities_count = openai_dry["entities_count"].as_u64().expect("entities_count");
-    assert!(entities_count >= 2, "expected indexed entities in estimate, got {entities_count}");
-    let in_tok = openai_dry["usage"]["input_tokens"].as_u64().expect("input_tokens");
-    let out_tok = openai_dry["usage"]["output_tokens"].as_u64().expect("output_tokens");
-    let total_tok = openai_dry["usage"]["total_tokens"].as_u64().expect("total_tokens");
+    let entities_count = openai_dry["entities_count"]
+        .as_u64()
+        .expect("entities_count");
+    assert!(
+        entities_count >= 2,
+        "expected indexed entities in estimate, got {entities_count}"
+    );
+    let in_tok = openai_dry["usage"]["input_tokens"]
+        .as_u64()
+        .expect("input_tokens");
+    let out_tok = openai_dry["usage"]["output_tokens"]
+        .as_u64()
+        .expect("output_tokens");
+    let total_tok = openai_dry["usage"]["total_tokens"]
+        .as_u64()
+        .expect("total_tokens");
     assert!(in_tok > 0 && out_tok > 0);
     assert_eq!(total_tok, in_tok + out_tok);
     let cost_usd = openai_dry["estimated_cost_usd"]
@@ -964,7 +975,9 @@ pub fn cancel_order(order_id: &str) -> bool {
     assert_eq!(ollama_dry["dry_run"], true);
     assert_eq!(ollama_dry["provider"], "ollama");
     assert_eq!(
-        ollama_dry["estimated_cost_usd"].as_f64().expect("ollama cost"),
+        ollama_dry["estimated_cost_usd"]
+            .as_f64()
+            .expect("ollama cost"),
         0.0
     );
 
@@ -981,7 +994,10 @@ pub fn cancel_order(order_id: &str) -> bool {
     );
     missing_cred.assert_failure();
     assert!(
-        missing_cred.stderr.to_ascii_lowercase().contains("credential")
+        missing_cred
+            .stderr
+            .to_ascii_lowercase()
+            .contains("credential")
             || missing_cred.stderr.contains("OPENAI_API_KEY"),
         "expected missing credential error, got: {}",
         missing_cred.stderr
@@ -991,15 +1007,17 @@ pub fn cancel_order(order_id: &str) -> bool {
     let keyring_fake = InMemorySecretStore::new()
         .with_secret(GRAFR_KEYRING_SERVICE, "anthropic", "keyring-ant-secret")
         .with_secret(GRAFR_KEYRING_SERVICE, "gemini", "keyring-gem-secret");
-    let store = grafr_semantic::secrets::EnvAndKeyringSecretStore::with_env_lookup(
-        keyring_fake,
-        |key| match key {
-            "ANTHROPIC_API_KEY" => Some("env-ant-override".to_string()),
-            _ => None,
-        },
-    );
+    let store =
+        grafr_semantic::secrets::EnvAndKeyringSecretStore::with_env_lookup(keyring_fake, |key| {
+            match key {
+                "ANTHROPIC_API_KEY" => Some("env-ant-override".to_string()),
+                _ => None,
+            }
+        });
     assert_eq!(
-        store.get_secret(GRAFR_KEYRING_SERVICE, "anthropic").unwrap(),
+        store
+            .get_secret(GRAFR_KEYRING_SERVICE, "anthropic")
+            .unwrap(),
         Some("env-ant-override".to_string())
     );
     assert_eq!(
@@ -1017,7 +1035,8 @@ pub fn cancel_order(order_id: &str) -> bool {
 }
 
 #[test]
-fn live_enrichment_injects_vocabulary_validates_schema_emits_prov_metadata_and_protects_curated_records() {
+fn live_enrichment_injects_vocabulary_validates_schema_emits_prov_metadata_and_protects_curated_records()
+ {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
@@ -1428,11 +1447,19 @@ pub fn refund(amount_cents: i64) -> bool {
         let reqs = captured.lock().unwrap();
         assert_eq!(reqs.len(), 4);
         assert_eq!(reqs[1].path, "/v1/chat/completions");
-        assert!(reqs[1].headers_lower.contains("authorization: bearer sk-openai-test-key"));
+        assert!(
+            reqs[1]
+                .headers_lower
+                .contains("authorization: bearer sk-openai-test-key")
+        );
         assert_eq!(reqs[2].path, "/v1/messages");
         assert!(reqs[2].headers_lower.contains("x-api-key: sk-ant-test-key"));
         assert!(reqs[3].path.contains("gemini-2.5-flash:generateContent"));
-        assert!(reqs[3].headers_lower.contains("x-goog-api-key: gem-test-key"));
+        assert!(
+            reqs[3]
+                .headers_lower
+                .contains("x-goog-api-key: gem-test-key")
+        );
     }
 
     // 3. Invalid structured output referencing a hallucinated `subject_entity_iri` must be rejected
@@ -1450,24 +1477,25 @@ pub fn refund(amount_cents: i64) -> bool {
     })
     .to_string();
 
-    repo.run_grafr(&[
-        "enrich",
-        "--provider",
-        "ollama",
-        "--endpoint",
-        &base_url,
-    ])
-    .assert_failure();
+    repo.run_grafr(&["enrich", "--provider", "ollama", "--endpoint", &base_url])
+        .assert_failure();
 
-    assert_eq!(repo.read_file(".grafr/vocabulary.ttl"), vocab_before_invalid);
-    assert_eq!(repo.read_file(".grafr/semantic/src.trig"), sem_before_invalid);
+    assert_eq!(
+        repo.read_file(".grafr/vocabulary.ttl"),
+        vocab_before_invalid
+    );
+    assert_eq!(
+        repo.read_file(".grafr/semantic/src.trig"),
+        sem_before_invalid
+    );
     assert_eq!(repo.read_file(".grafr/ontology.ttl"), ontology_before);
 
     let _ = server_handle.join();
 }
 
 #[test]
-fn curate_promotes_inferred_and_drifted_records_rejects_noisy_suggestions_protecting_curated_and_merges_duplicate_concepts() {
+fn curate_promotes_inferred_and_drifted_records_rejects_noisy_suggestions_protecting_curated_and_merges_duplicate_concepts()
+ {
     use grafr_core::adapters::{DomainConceptProposal, SemanticBindingProposal};
     use grafr_core::daemon::client::DaemonClient;
     use grafr_semantic::backend::{SemanticBackend, provenance_agent_iri};
@@ -1734,8 +1762,13 @@ pub fn post_payment(amount_cents: i64, idempotency_key: &str) -> bool {
     // Finally verify `--force` allows explicitly deleting a curated concept when requested by a human.
     repo.run_grafr(&["curate", "promote", expected_refund_binding.as_str()])
         .assert_success();
-    repo.run_grafr(&["curate", "reject", "--force", expected_refund_binding.as_str()])
-        .assert_success();
+    repo.run_grafr(&[
+        "curate",
+        "reject",
+        "--force",
+        expected_refund_binding.as_str(),
+    ])
+    .assert_success();
     let forced_gone_ask = repo
         .run_grafr(&[
             "query",
@@ -1816,8 +1849,14 @@ fn drifted_only_enrichment_bulk_curation_and_injected_adapter_seams_work_end_to_
         .run_grafr(&["curate", "reject", "--all-inferred", "--json"])
         .assert_success()
         .stdout_json();
-    assert_eq!(reject_bulk["rejected_concepts"].as_array().unwrap().len(), 1);
-    assert_eq!(reject_bulk["rejected_bindings"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        reject_bulk["rejected_concepts"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        reject_bulk["rejected_bindings"].as_array().unwrap().len(),
+        1
+    );
 
     let surviving_concepts = sparql_rows(
         repo,
@@ -1848,7 +1887,8 @@ fn drifted_only_enrichment_bulk_curation_and_injected_adapter_seams_work_end_to_
     );
 
     // `grafr curate promote --all` re-verifies drifted bindings cleanly.
-    repo.run_grafr(&["curate", "promote", "--all"]).assert_success();
+    repo.run_grafr(&["curate", "promote", "--all"])
+        .assert_success();
     let post_drifted_dry = repo
         .run_grafr(&["enrich", "--drifted-only", "--dry-run", "--json"])
         .assert_success()
@@ -1918,7 +1958,8 @@ pub fn legacy_refund(cents: i64) -> bool {
     )
     .expect("seed bindings");
 
-    repo.run_grafr(&["curate", "promote", "--all"]).assert_success();
+    repo.run_grafr(&["curate", "promote", "--all"])
+        .assert_success();
 
     // Delete `legacy_refund` completely without moving it anywhere.
     repo.write_file(
@@ -2039,7 +2080,12 @@ pub fn capture(cents: i64) -> bool {
 
     // 1. Module-level `curate promote` expands `urn:grafr:entity:src/payments.rs` to both member bindings.
     let promote_res = repo
-        .run_grafr(&["curate", "promote", "urn:grafr:entity:src/payments.rs", "--json"])
+        .run_grafr(&[
+            "curate",
+            "promote",
+            "urn:grafr:entity:src/payments.rs",
+            "--json",
+        ])
         .assert_success()
         .stdout_json();
     let promoted_bindings: Vec<&str> = promote_res["promoted_bindings"]
@@ -2052,14 +2098,16 @@ pub fn capture(cents: i64) -> bool {
 
     // 2. Module-level `curate reject` removes inferred bindings in `src/orders.rs`.
     let reject_orders = repo
-        .run_grafr(&["curate", "reject", "urn:grafr:entity:src/orders.rs", "--json"])
+        .run_grafr(&[
+            "curate",
+            "reject",
+            "urn:grafr:entity:src/orders.rs",
+            "--json",
+        ])
         .assert_success()
         .stdout_json();
     assert_eq!(
-        reject_orders["rejected_bindings"]
-            .as_array()
-            .unwrap()
-            .len(),
+        reject_orders["rejected_bindings"].as_array().unwrap().len(),
         1
     );
 
@@ -2078,10 +2126,7 @@ pub fn capture(cents: i64) -> bool {
         .assert_success()
         .stdout_json();
     assert_eq!(
-        forced_reject["rejected_bindings"]
-            .as_array()
-            .unwrap()
-            .len(),
+        forced_reject["rejected_bindings"].as_array().unwrap().len(),
         2
     );
 }

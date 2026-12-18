@@ -168,8 +168,7 @@ pub fn compute_verification_digest(cfg: &VerificationConfig) -> String {
 }
 
 pub fn flatten_verification_commands(cfg: &VerificationConfig) -> Vec<String> {
-    let mut out =
-        Vec::with_capacity(cfg.typecheck.len() + cfg.lint.len() + cfg.test.len());
+    let mut out = Vec::with_capacity(cfg.typecheck.len() + cfg.lint.len() + cfg.test.len());
     for cmd in &cfg.typecheck {
         out.push(format!("typecheck: {cmd}"));
     }

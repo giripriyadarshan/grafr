@@ -201,9 +201,7 @@ fn parse_pyproject_toml(source: &str) -> (bool, Option<ManifestInfo>) {
 
 pub fn parse_pep508_package_name(spec: &str) -> Option<String> {
     let end = spec
-        .find(|c: char| {
-            !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        })
+        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
         .unwrap_or(spec.len());
     let name = spec[..end].trim();
     if name.is_empty() {

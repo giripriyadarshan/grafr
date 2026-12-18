@@ -38,9 +38,7 @@ impl<'a> SemanticBackend<'a> {
             }
             Self::DaemonHandle(handle) => handle
                 .with_store(false, |store| {
-                    store
-                        .reload_canonical_graphs()
-                        .map_err(|e| e.to_string())?;
+                    store.reload_canonical_graphs().map_err(|e| e.to_string())?;
                     handle.indexer().index_worktree(worktree_root, store)?;
                     Ok(())
                 })
@@ -67,9 +65,7 @@ impl<'a> SemanticBackend<'a> {
             }
             Self::DaemonHandle(handle) => handle
                 .with_store(false, |store| {
-                    let quads = store
-                        .collect_graph_quads(kind)
-                        .map_err(|e| e.to_string())?;
+                    let quads = store.collect_graph_quads(kind).map_err(|e| e.to_string())?;
                     Ok(quads
                         .into_iter()
                         .map(|q| Triple::new(q.subject, q.predicate, q.object))

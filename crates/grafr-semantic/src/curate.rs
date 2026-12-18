@@ -391,8 +391,7 @@ pub fn curate_reject(
 
     for t in non_binding_semantic {
         if t.predicate.as_str() == impl_concept_pred
-            && let (NamedOrBlankNode::NamedNode(s), Term::NamedNode(o)) =
-                (&t.subject, &t.object)
+            && let (NamedOrBlankNode::NamedNode(s), Term::NamedNode(o)) = (&t.subject, &t.object)
         {
             if reject_concepts.contains(o.as_str()) {
                 continue;

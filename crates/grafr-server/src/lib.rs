@@ -52,10 +52,7 @@ pub fn build_server_router(handle: DaemonHandle) -> Router {
 
 /// Builds the full `/api/v1`, `WS /api/v1/events`, `/mcp`, and Visual Graph Studio SPA router
 /// with custom external-world adapters.
-pub fn build_server_router_with_adapters(
-    handle: DaemonHandle,
-    adapters: ServerAdapters,
-) -> Router {
+pub fn build_server_router_with_adapters(handle: DaemonHandle, adapters: ServerAdapters) -> Router {
     let mcp_router = build_mcp_http_router(handle.clone());
     let state = ServerState { handle, adapters };
 
@@ -76,14 +73,8 @@ pub fn build_server_router_with_adapters(
         )
         .route("/api/v1/plan", get(mutations::get_plan))
         .route("/api/v1/plan/mutate", post(mutations::mutate_plan))
-        .route(
-            "/api/v1/semantic/enrich",
-            post(mutations::enrich_semantics),
-        )
-        .route(
-            "/api/v1/semantic/curate",
-            post(mutations::curate_semantics),
-        )
+        .route("/api/v1/semantic/enrich", post(mutations::enrich_semantics))
+        .route("/api/v1/semantic/curate", post(mutations::curate_semantics))
         .route("/api/v1/shapes", get(mutations::get_shapes))
         .route("/api/v1/shapes/template", post(mutations::install_shape))
         .route("/api/v1/verify/run", post(mutations::run_verify))

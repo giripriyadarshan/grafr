@@ -5,9 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
-use grafr_core::iri::{
-    GR_NAMESPACE, GraphKind, RDF_TYPE_IRI, gr_node, semantic_binding_iri,
-};
+use grafr_core::iri::{GR_NAMESPACE, GraphKind, RDF_TYPE_IRI, gr_node, semantic_binding_iri};
 use grafr_core::rdf::{RdfError, cmp_quads};
 use grafr_core::store::{GrafrStore, StoreError};
 use oxrdf::{Literal, NamedNode, NamedOrBlankNode, Quad, Term};
@@ -380,12 +378,18 @@ pub fn relocate_moved_semantic_bindings(
         .filter(|e| !pre_cache.previous_live_iris.contains(&e.entity_iri))
         .collect();
 
-    let mut relocated_map = match_moved_entities(&disappeared_iris, &pre_cache.known_entities, &newly_appeared);
+    let mut relocated_map = match_moved_entities(
+        &disappeared_iris,
+        &pre_cache.known_entities,
+        &newly_appeared,
+    );
 
     // Fallback for multi-step `cp` (indexed while both files existed) followed by `rm`:
     let still_missing: BTreeSet<String> = missing_bound_entities
         .iter()
-        .filter(|iri| !relocated_map.contains_key(*iri) && pre_cache.known_entities.contains_key(*iri))
+        .filter(|iri| {
+            !relocated_map.contains_key(*iri) && pre_cache.known_entities.contains_key(*iri)
+        })
         .cloned()
         .collect();
     if !still_missing.is_empty() {
@@ -394,7 +398,11 @@ pub fn relocate_moved_semantic_bindings(
             .values()
             .filter(|e| !already_claimed.contains(e.entity_iri.as_str()))
             .collect();
-        let extra = match_moved_entities(&still_missing, &pre_cache.known_entities, &fallback_candidates);
+        let extra = match_moved_entities(
+            &still_missing,
+            &pre_cache.known_entities,
+            &fallback_candidates,
+        );
         relocated_map.extend(extra);
     }
 
@@ -484,7 +492,8 @@ pub fn relocate_moved_semantic_bindings(
             bound_relocations_used.insert(subj_ent.clone(), new_ent_iri.clone());
 
             let new_binding_node = semantic_binding_iri(new_ent_iri, concept);
-            let new_ent_node = NamedNode::new(new_ent_iri.clone()).expect("valid relocated entity IRI");
+            let new_ent_node =
+                NamedNode::new(new_ent_iri.clone()).expect("valid relocated entity IRI");
 
             let refresh_fp = match (
                 pre_cache.known_entities.get(subj_ent),

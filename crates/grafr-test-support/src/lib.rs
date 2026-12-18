@@ -290,7 +290,11 @@ fn shutdown_worktree_daemon(worktree_path: &Path, grafr_bin: &Path) {
             let _ = stream.flush();
         }
         #[cfg(windows)]
-        if let Ok(mut stream) = fs::OpenOptions::new().read(true).write(true).open(&m.socket) {
+        if let Ok(mut stream) = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&m.socket)
+        {
             let _ = writeln!(stream, "{payload}");
             let _ = stream.flush();
         }
@@ -526,10 +530,7 @@ impl LlmProvider for FakeLlmProvider {
                     if c.pref_label.to_ascii_lowercase().contains(&first_segment)
                         || c.concept_iri.ends_with(&first_segment)
                     {
-                        c.concept_iri
-                            .rsplit(':')
-                            .next()
-                            .map(ToOwned::to_owned)
+                        c.concept_iri.rsplit(':').next().map(ToOwned::to_owned)
                     } else {
                         None
                     }

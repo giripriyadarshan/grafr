@@ -387,9 +387,7 @@ impl WorkspaceGraphSnapshot {
         let (ontology_triples, vocab_triples, semantic_triples, actual_triples, desired_triples) =
             handle.with_store(true, |store| {
                 let collect = |kind: GraphKind| -> Result<Vec<Triple>, String> {
-                    let quads = store
-                        .collect_graph_quads(kind)
-                        .map_err(|e| e.to_string())?;
+                    let quads = store.collect_graph_quads(kind).map_err(|e| e.to_string())?;
                     Ok(quads
                         .into_iter()
                         .map(|q| Triple::new(q.subject, q.predicate, q.object))
@@ -530,45 +528,46 @@ impl WorkspaceGraphSnapshot {
             }
         }
 
-        let mark_entity_or_pattern = |pattern: &str,
-                                      badge: &str,
-                                      entities: &BTreeMap<String, EntityRecord>,
-                                      modules: &BTreeSet<String>,
-                                      ent_badges: &mut BTreeMap<String, BTreeSet<String>>,
-                                      mod_badges: &mut BTreeMap<String, BTreeSet<String>>| {
-            if modules.contains(pattern) {
-                mod_badges
-                    .entry(pattern.to_string())
-                    .or_default()
-                    .insert(badge.to_string());
-            }
-            if entities.contains_key(pattern) {
-                ent_badges
-                    .entry(pattern.to_string())
-                    .or_default()
-                    .insert(badge.to_string());
-            }
-            if !pattern.contains('#') && pattern.starts_with("urn:grafr:entity:") {
-                let slash_prefix = format!("{pattern}/");
-                let hash_prefix = format!("{pattern}#");
-                for ent_iri in entities.keys() {
-                    if ent_iri.starts_with(&slash_prefix) || ent_iri.starts_with(&hash_prefix) {
-                        ent_badges
-                            .entry(ent_iri.clone())
-                            .or_default()
-                            .insert(badge.to_string());
+        let mark_entity_or_pattern =
+            |pattern: &str,
+             badge: &str,
+             entities: &BTreeMap<String, EntityRecord>,
+             modules: &BTreeSet<String>,
+             ent_badges: &mut BTreeMap<String, BTreeSet<String>>,
+             mod_badges: &mut BTreeMap<String, BTreeSet<String>>| {
+                if modules.contains(pattern) {
+                    mod_badges
+                        .entry(pattern.to_string())
+                        .or_default()
+                        .insert(badge.to_string());
+                }
+                if entities.contains_key(pattern) {
+                    ent_badges
+                        .entry(pattern.to_string())
+                        .or_default()
+                        .insert(badge.to_string());
+                }
+                if !pattern.contains('#') && pattern.starts_with("urn:grafr:entity:") {
+                    let slash_prefix = format!("{pattern}/");
+                    let hash_prefix = format!("{pattern}#");
+                    for ent_iri in entities.keys() {
+                        if ent_iri.starts_with(&slash_prefix) || ent_iri.starts_with(&hash_prefix) {
+                            ent_badges
+                                .entry(ent_iri.clone())
+                                .or_default()
+                                .insert(badge.to_string());
+                        }
+                    }
+                    for mod_iri in modules {
+                        if mod_iri.starts_with(&slash_prefix) {
+                            mod_badges
+                                .entry(mod_iri.clone())
+                                .or_default()
+                                .insert(badge.to_string());
+                        }
                     }
                 }
-                for mod_iri in modules {
-                    if mod_iri.starts_with(&slash_prefix) {
-                        mod_badges
-                            .entry(mod_iri.clone())
-                            .or_default()
-                            .insert(badge.to_string());
-                    }
-                }
-            }
-        };
+            };
 
         // Active Change Plan operations -> `pending_change` (and `gate_failed` when unsatisfied/violated).
         for op in &plan_status.operations {
@@ -965,10 +964,10 @@ fn load_or_compute_shacl_violations(
             merged_data_triples.extend(normalized_actual);
 
             let prefixes = canonical_prefixes();
-            let data_ttl =
-                serialize_canonical_turtle(&merged_data_triples, &prefixes).map_err(|e| e.to_string())?;
-            let shapes_ttl =
-                serialize_canonical_turtle(&all_shape_triples, &prefixes).map_err(|e| e.to_string())?;
+            let data_ttl = serialize_canonical_turtle(&merged_data_triples, &prefixes)
+                .map_err(|e| e.to_string())?;
+            let shapes_ttl = serialize_canonical_turtle(&all_shape_triples, &prefixes)
+                .map_err(|e| e.to_string())?;
 
             let prepared = PreparedSemanticGateInputs {
                 shapes_files,
@@ -1162,11 +1161,7 @@ fn is_utility_repo_path(repo_path: &str) -> bool {
         "helpers",
     ];
     for seg in repo_path.split('/') {
-        let stem = seg
-            .split('.')
-            .next()
-            .unwrap_or(seg)
-            .to_ascii_lowercase();
+        let stem = seg.split('.').next().unwrap_or(seg).to_ascii_lowercase();
         if UTIL_TOKENS.contains(&stem.as_str()) {
             return true;
         }
@@ -1195,12 +1190,9 @@ fn build_hierarchy_slice(
 
     let (candidate_nodes, candidate_edges, filtered_utility_count, pinned_ids) = match level {
         C4Level::Level1 => build_level1_slice(snap, lens, params.include_utilities),
-        C4Level::Level2 => build_level2_slice(
-            snap,
-            lens,
-            parent_norm.as_deref(),
-            params.include_utilities,
-        ),
+        C4Level::Level2 => {
+            build_level2_slice(snap, lens, parent_norm.as_deref(), params.include_utilities)
+        }
         C4Level::Level3 => build_level3_slice(
             snap,
             lens,
@@ -1483,7 +1475,11 @@ fn build_level1_slice(
 
     let mut edges = Vec::new();
     for ((src, dst), (weight, any_resolved)) in struct_agg {
-        let conf = if any_resolved { "resolved" } else { "heuristic" };
+        let conf = if any_resolved {
+            "resolved"
+        } else {
+            "heuristic"
+        };
         edges.push(HierarchyEdge {
             id: format!("edge:depends_on:{src}->{dst}"),
             source: src,
@@ -1530,10 +1526,9 @@ fn module_matches_parent_cluster(
             }
         }
         return check_entities.iter().any(|e| {
-            snap.bindings_by_entity.get(e).is_some_and(|bl| {
-                bl.iter()
-                    .any(|b| target_concepts.contains(&b.concept_iri))
-            })
+            snap.bindings_by_entity
+                .get(e)
+                .is_some_and(|bl| bl.iter().any(|b| target_concepts.contains(&b.concept_iri)))
         });
     }
 
@@ -1628,9 +1623,11 @@ fn planned_module_matches_parent(
 
     if let Some(role) = parent.strip_prefix("urn:grafr:cluster:role:") {
         return ops.iter().any(|op| {
-            if op.required_roles.iter().any(|r| {
-                r == role || r.strip_prefix(GR_NAMESPACE).unwrap_or(r) == role
-            }) {
+            if op
+                .required_roles
+                .iter()
+                .any(|r| r == role || r.strip_prefix(GR_NAMESPACE).unwrap_or(r) == role)
+            {
                 return true;
             }
             let bucket = match op.entity_kind.as_deref() {
@@ -1841,8 +1838,11 @@ fn build_level2_slice(
         primary_scope.retain(|m| {
             contract_mods.contains(m)
                 || snap.module_children.get(m).is_some_and(|kids| {
-                    kids.iter()
-                        .any(|k| snap.entities.get(k).is_some_and(|e| !e.contract_keys.is_empty()))
+                    kids.iter().any(|k| {
+                        snap.entities
+                            .get(k)
+                            .is_some_and(|e| !e.contract_keys.is_empty())
+                    })
                 })
         });
     } else {
@@ -1999,7 +1999,11 @@ fn build_level2_slice(
     if lens != HierarchyLens::Contract {
         for ((src, dst), (weight, any_resolved)) in struct_agg {
             if visible_ids.contains(&src) && visible_ids.contains(&dst) {
-                let conf = if any_resolved { "resolved" } else { "heuristic" };
+                let conf = if any_resolved {
+                    "resolved"
+                } else {
+                    "heuristic"
+                };
                 edges.push(HierarchyEdge {
                     id: format!("edge:depends_on:{src}->{dst}"),
                     source: src,
@@ -2244,7 +2248,9 @@ fn build_level3_slice(
         planned_req_edges.push((src, dst));
     }
 
-    let max_hops = if resolved_focus.is_some() || focus.is_some_and(|f| !f.trim().is_empty() && !seeds.is_empty()) {
+    let max_hops = if resolved_focus.is_some()
+        || focus.is_some_and(|f| !f.trim().is_empty() && !seeds.is_empty())
+    {
         2usize
     } else if resolved_mod.is_some() {
         1usize
@@ -2472,7 +2478,10 @@ fn enforce_under_150_cap(
         if pinned_ids.contains(&n.id) || n.in_parent_scope {
             score += 4;
         }
-        if n.badges.iter().any(|b| b == "gate_failed" || b == "pending_change" || b == "drifted") {
+        if n.badges
+            .iter()
+            .any(|b| b == "gate_failed" || b == "pending_change" || b == "drifted")
+        {
             score += 8;
         }
         score += match n.kind.as_str() {
@@ -2488,7 +2497,12 @@ fn enforce_under_150_cap(
     candidate_nodes.sort_by(|a, b| {
         node_tier(b)
             .cmp(&node_tier(a))
-            .then_with(|| degree.get(&b.id).unwrap_or(&0).cmp(degree.get(&a.id).unwrap_or(&0)))
+            .then_with(|| {
+                degree
+                    .get(&b.id)
+                    .unwrap_or(&0)
+                    .cmp(degree.get(&a.id).unwrap_or(&0))
+            })
             .then_with(|| b.member_entity_count.cmp(&a.member_entity_count))
             .then_with(|| a.id.cmp(&b.id))
     });

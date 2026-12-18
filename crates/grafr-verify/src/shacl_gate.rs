@@ -44,7 +44,12 @@ pub fn evaluate_semantic_gate(
         client: &client,
         daemon_exe,
     };
-    evaluate_semantic_gate_with_backend(worktree_root, &backend, include_heuristic, extra_actual_ttl)
+    evaluate_semantic_gate_with_backend(
+        worktree_root,
+        &backend,
+        include_heuristic,
+        extra_actual_ttl,
+    )
 }
 
 pub fn evaluate_semantic_gate_with_backend(
@@ -53,12 +58,8 @@ pub fn evaluate_semantic_gate_with_backend(
     include_heuristic: bool,
     extra_actual_ttl: Option<&Path>,
 ) -> Result<SemanticGateReport, VerifyError> {
-    let prepared = prepare_semantic_gate_inputs(
-        worktree_root,
-        backend,
-        include_heuristic,
-        extra_actual_ttl,
-    )?;
+    let prepared =
+        prepare_semantic_gate_inputs(worktree_root, backend, include_heuristic, extra_actual_ttl)?;
     execute_prepared_semantic_gate(prepared)
 }
 
@@ -115,21 +116,26 @@ pub fn prepare_semantic_gate_inputs(
     }
 
     // Synchronize canonical RDF files + two-pass actual graph and fetch epistemic graphs.
-    let (ontology_triples, vocabulary_triples, semantic_triples, mut actual_triples, desired_triples) =
-        match backend {
-            VerifyBackend::Store { store, indexer } => {
-                sync_and_collect_from_store(worktree_root, store, *indexer)?
-            }
-            VerifyBackend::Daemon { client, daemon_exe } => {
-                client.send_or_spawn(daemon_exe, IpcRequest::IndexWorktree)?;
-                let ont = fetch_graph_triples(client, daemon_exe, GraphKind::Ontology)?;
-                let voc = fetch_graph_triples(client, daemon_exe, GraphKind::Vocabulary)?;
-                let sem = fetch_graph_triples(client, daemon_exe, GraphKind::Semantic)?;
-                let act = fetch_graph_triples(client, daemon_exe, GraphKind::Actual)?;
-                let des = fetch_graph_triples(client, daemon_exe, GraphKind::Desired)?;
-                (ont, voc, sem, act, des)
-            }
-        };
+    let (
+        ontology_triples,
+        vocabulary_triples,
+        semantic_triples,
+        mut actual_triples,
+        desired_triples,
+    ) = match backend {
+        VerifyBackend::Store { store, indexer } => {
+            sync_and_collect_from_store(worktree_root, store, *indexer)?
+        }
+        VerifyBackend::Daemon { client, daemon_exe } => {
+            client.send_or_spawn(daemon_exe, IpcRequest::IndexWorktree)?;
+            let ont = fetch_graph_triples(client, daemon_exe, GraphKind::Ontology)?;
+            let voc = fetch_graph_triples(client, daemon_exe, GraphKind::Vocabulary)?;
+            let sem = fetch_graph_triples(client, daemon_exe, GraphKind::Semantic)?;
+            let act = fetch_graph_triples(client, daemon_exe, GraphKind::Actual)?;
+            let des = fetch_graph_triples(client, daemon_exe, GraphKind::Desired)?;
+            (ont, voc, sem, act, des)
+        }
+    };
 
     if let Some(extra_path) = extra_actual_ttl {
         let raw = fs::read_to_string(extra_path)?;
@@ -447,7 +453,11 @@ pub fn filter_and_normalize_actual_relations(
                 dst_node.clone(),
             ));
             if kind_is_calls(rel.kind.as_deref()) {
-                materialized_triples.push(Triple::new(src_node, calls_node.clone(), dst_node.clone()));
+                materialized_triples.push(Triple::new(
+                    src_node,
+                    calls_node.clone(),
+                    dst_node.clone(),
+                ));
             }
 
             if let Some(mod_src) = resolve_enclosing_module(src)
@@ -491,7 +501,8 @@ pub fn filter_and_normalize_actual_relations(
 
         let pred = t.predicate.as_str();
         if (pred == depends_on_pred || pred == calls_pred)
-            && let (NamedOrBlankNode::NamedNode(subj), Term::NamedNode(obj)) = (&t.subject, &t.object)
+            && let (NamedOrBlankNode::NamedNode(subj), Term::NamedNode(obj)) =
+                (&t.subject, &t.object)
         {
             let pair = (subj.as_str().to_string(), obj.as_str().to_string());
             if !include_heuristic
@@ -563,7 +574,9 @@ fn run_rudof_shacl_validation(
         .with_data(&[InputSpec::Str(data_ttl)])
         .with_data_format(&DataFormat::Turtle)
         .execute()
-        .map_err(|err| VerifyError::ShaclEngine(format!("failed loading data into SHACL engine: {err}")))?;
+        .map_err(|err| {
+            VerifyError::ShaclEngine(format!("failed loading data into SHACL engine: {err}"))
+        })?;
 
     rudof
         .load_shacl_shapes()
@@ -576,7 +589,9 @@ fn run_rudof_shacl_validation(
         .validate_shacl()
         .with_shacl_validation_mode(&ShaclValidationMode::Native)
         .execute()
-        .map_err(|err| VerifyError::ShaclEngine(format!("failed executing SHACL validation: {err}")))?;
+        .map_err(|err| {
+            VerifyError::ShaclEngine(format!("failed executing SHACL validation: {err}"))
+        })?;
 
     let report = rudof.shacl_validation_results().ok_or_else(|| {
         VerifyError::ShaclEngine("SHACL validation completed without populating report".to_string())

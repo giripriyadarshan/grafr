@@ -106,8 +106,7 @@ pub async fn execute_sparql_workbench(
     if is_update {
         if !confirm {
             return SparqlApiError::Forbidden(
-                "SPARQL Update requires explicit confirmation (`confirm_update: true`)"
-                    .to_string(),
+                "SPARQL Update requires explicit confirmation (`confirm_update: true`)".to_string(),
             )
             .into_response();
         }
@@ -257,8 +256,8 @@ fn evaluate_read_query_with_matches(
                 }));
                 triples.push(triple);
             }
-            let turtle = serialize_canonical_turtle(&triples, &canonical_prefixes())
-                .unwrap_or_default();
+            let turtle =
+                serialize_canonical_turtle(&triples, &canonical_prefixes()).unwrap_or_default();
             let matched_iris: Vec<String> = matched_set.into_iter().collect();
             serde_json::json!({
                 "kind": "construct",

@@ -24,7 +24,9 @@ pub enum RdfError {
     #[error("anonymous RDF blank identifiers are strictly forbidden ({context})")]
     BlankNodeForbidden { context: String },
 
-    #[error("RDF 1.2 quoted triple terms are strictly forbidden; Grafr enforces W3C RDF 1.1 ({context})")]
+    #[error(
+        "RDF 1.2 quoted triple terms are strictly forbidden; Grafr enforces W3C RDF 1.1 ({context})"
+    )]
     Rdf12TripleTermForbidden { context: String },
 
     #[error("invalid prefix IRI '{iri}' for prefix '{prefix}': {message}")]
@@ -221,9 +223,7 @@ pub fn triples_to_named_graph_quads(triples: &[Triple], graph: NamedNodeRef<'_>)
 /// Atomically writes UTF-8 text to `target_path` by writing to a sibling temporary file,
 /// syncing to disk, and performing an atomic filesystem rename.
 pub fn atomic_write_str(target_path: &Path, contents: &str) -> Result<(), RdfError> {
-    let parent = target_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."));
+    let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
 
     let mut temp = NamedTempFile::new_in(parent)?;

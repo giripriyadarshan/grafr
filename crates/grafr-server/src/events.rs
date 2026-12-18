@@ -19,7 +19,10 @@ pub async fn ws_events_handler(
     ws.on_upgrade(move |socket| stream_daemon_events(socket, handle))
 }
 
-async fn stream_daemon_events(mut socket: WebSocket, handle: grafr_core::daemon::server::DaemonHandle) {
+async fn stream_daemon_events(
+    mut socket: WebSocket,
+    handle: grafr_core::daemon::server::DaemonHandle,
+) {
     // Hold an active daemon session guard for the full lifetime of this WebSocket connection
     // so the background worktree daemon never idle-exits while a Studio tab is connected.
     let _ws_session_guard = handle.enter_activity_session();

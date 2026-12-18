@@ -426,7 +426,10 @@ fn parallel_git_worktrees_isolate_caches_0600_metadata_and_auto_fallback_on_occu
             .permissions()
             .mode()
             & 0o777;
-        assert_eq!(mode_a, 0o600, "alpha daemon.json must have 0600 permissions");
+        assert_eq!(
+            mode_a, 0o600,
+            "alpha daemon.json must have 0600 permissions"
+        );
         assert_eq!(mode_b, 0o600, "beta daemon.json must have 0600 permissions");
     }
     #[cfg(not(unix))]
@@ -435,10 +438,10 @@ fn parallel_git_worktrees_isolate_caches_0600_metadata_and_auto_fallback_on_occu
         assert!(meta_b_path.is_file());
     }
 
-    let meta_a: serde_json::Value =
-        serde_json::from_str(&wt_a.read_file(".grafr/daemon.json")).expect("parse alpha daemon.json");
-    let meta_b: serde_json::Value =
-        serde_json::from_str(&wt_b.read_file(".grafr/daemon.json")).expect("parse beta daemon.json");
+    let meta_a: serde_json::Value = serde_json::from_str(&wt_a.read_file(".grafr/daemon.json"))
+        .expect("parse alpha daemon.json");
+    let meta_b: serde_json::Value = serde_json::from_str(&wt_b.read_file(".grafr/daemon.json"))
+        .expect("parse beta daemon.json");
 
     let pid_a = meta_a["pid"].as_u64().expect("alpha pid") as u32;
     let pid_b = meta_b["pid"].as_u64().expect("beta pid") as u32;
@@ -449,7 +452,10 @@ fn parallel_git_worktrees_isolate_caches_0600_metadata_and_auto_fallback_on_occu
     let token_a = meta_a["token"].as_str().expect("alpha token");
     let token_b = meta_b["token"].as_str().expect("beta token");
 
-    assert_ne!(pid_a, pid_b, "parallel worktrees must run isolated daemon processes");
+    assert_ne!(
+        pid_a, pid_b,
+        "parallel worktrees must run isolated daemon processes"
+    );
     assert_eq!(
         port_a, collision_port,
         "first worktree daemon must bind its preferred port when unoccupied"
@@ -465,7 +471,8 @@ fn parallel_git_worktrees_isolate_caches_0600_metadata_and_auto_fallback_on_occu
 
     // Probe both bound `127.0.0.1:<port>` listeners: each accepts its own token and rejects the other's token.
     let send_http = |port: u16, bearer: Option<&str>| -> String {
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect loopback daemon port");
+        let mut stream =
+            TcpStream::connect(("127.0.0.1", port)).expect("connect loopback daemon port");
         let auth_header = bearer
             .map(|t| format!("Authorization: Bearer {t}\r\n"))
             .unwrap_or_default();
@@ -526,14 +533,18 @@ fn parallel_git_worktrees_isolate_caches_0600_metadata_and_auto_fallback_on_occu
 }
 
 #[test]
-fn daemon_stays_alive_while_ipc_session_is_open_and_shuts_down_after_inactivity_via_env_or_config() {
+fn daemon_stays_alive_while_ipc_session_is_open_and_shuts_down_after_inactivity_via_env_or_config()
+{
     #[cfg(unix)]
     use std::os::unix::net::UnixStream;
     use std::thread;
     use std::time::{Duration, Instant};
 
     let ws = TestWorkspace::new().expect("create test workspace");
-    let repo = ws.repo().clone().with_env("GRAFR_DAEMON_IDLE_TIMEOUT_MS", "250");
+    let repo = ws
+        .repo()
+        .clone()
+        .with_env("GRAFR_DAEMON_IDLE_TIMEOUT_MS", "250");
 
     repo.run_grafr(&["init"]).assert_success();
     let status = repo
@@ -577,9 +588,10 @@ fn daemon_stays_alive_while_ipc_session_is_open_and_shuts_down_after_inactivity_
     // Now test `config.toml`-driven idle timeout (`[daemon] idle_timeout_ms = 220`) without env var override.
     let wt_cfg = ws.add_worktree("cfg-idle");
     wt_cfg.run_grafr(&["init"]).assert_success();
-    let updated_cfg = wt_cfg
-        .read_file(".grafr/config.toml")
-        .replace("idle_timeout_secs = 900", "idle_timeout_secs = 900\nidle_timeout_ms = 220");
+    let updated_cfg = wt_cfg.read_file(".grafr/config.toml").replace(
+        "idle_timeout_secs = 900",
+        "idle_timeout_secs = 900\nidle_timeout_ms = 220",
+    );
     wt_cfg.write_file(".grafr/config.toml", updated_cfg);
 
     // Re-running `grafr init` refreshes daemon config and canonical graphs in place.
@@ -955,8 +967,14 @@ fn exact_port_host_origin_pinning_and_authenticated_delete_session() {
 
     // Exact-port `127.0.0.1`, `localhost`, and `[::1]` Host + Origin remain allowed.
     for (good_host, good_origin) in [
-        (format!("127.0.0.1:{port}"), format!("http://127.0.0.1:{port}")),
-        (format!("localhost:{port}"), format!("http://localhost:{port}")),
+        (
+            format!("127.0.0.1:{port}"),
+            format!("http://127.0.0.1:{port}"),
+        ),
+        (
+            format!("localhost:{port}"),
+            format!("http://localhost:{port}"),
+        ),
         (format!("[::1]:{port}"), format!("http://[::1]:{port}")),
     ] {
         let resp = send_raw_http_probe(
@@ -1018,8 +1036,8 @@ fn sequential_port_fallback_probes_preferred_plus_one_through_sixty_four() {
             break;
         }
     }
-    let (preferred_port, _hold0, _hold1) =
-        held_listeners.expect("find 3 consecutive free loopback ports for sequential fallback test");
+    let (preferred_port, _hold0, _hold1) = held_listeners
+        .expect("find 3 consecutive free loopback ports for sequential fallback test");
 
     repo.run_grafr_with_env(
         &["init"],
@@ -1050,9 +1068,10 @@ fn foreground_serve_disables_idle_timeout_and_cleans_up_socket_and_metadata_on_c
     repo.run_grafr(&["daemon", "stop"]).assert_success();
 
     // Configure an aggressive 120ms idle timeout to prove `--foreground` disables idle shutdown.
-    let updated_cfg = repo
-        .read_file(".grafr/config.toml")
-        .replace("idle_timeout_secs = 900", "idle_timeout_secs = 900\nidle_timeout_ms = 120");
+    let updated_cfg = repo.read_file(".grafr/config.toml").replace(
+        "idle_timeout_secs = 900",
+        "idle_timeout_secs = 900\nidle_timeout_ms = 120",
+    );
     repo.write_file(".grafr/config.toml", updated_cfg);
 
     let mut child = Command::new(ws.grafr_bin())
@@ -1078,7 +1097,9 @@ fn foreground_serve_disables_idle_timeout_and_cleans_up_socket_and_metadata_on_c
             break parsed;
         }
         if let Some(status) = child.try_wait().expect("poll foreground serve child") {
-            let out = child.wait_with_output().expect("collect failed child output");
+            let out = child
+                .wait_with_output()
+                .expect("collect failed child output");
             panic!(
                 "foreground `grafr serve` exited unexpectedly ({status}):\nstdout: {}\nstderr: {}",
                 String::from_utf8_lossy(&out.stdout),
@@ -1215,7 +1236,8 @@ fn full_toml_secret_validation_secret_cli_status_mcp_eof_and_store_update_safety
     assert_eq!(ollama["required"], false);
 
     // Passing `ollama` or empty stdin to `grafr secret set` fails cleanly without CLI secret arg.
-    repo.run_grafr(&["secret", "set", "ollama"]).assert_failure();
+    repo.run_grafr(&["secret", "set", "ollama"])
+        .assert_failure();
     let empty_set = Command::new(ws.grafr_bin())
         .current_dir(repo.path())
         .args(["secret", "set", "openai"])
@@ -1226,7 +1248,10 @@ fn full_toml_secret_validation_secret_cli_status_mcp_eof_and_store_update_safety
         .expect("spawn grafr secret set openai")
         .wait_with_output()
         .expect("wait empty secret set");
-    assert!(!empty_set.status.success(), "empty stdin must fail `grafr secret set`");
+    assert!(
+        !empty_set.status.success(),
+        "empty stdin must fail `grafr secret set`"
+    );
 
     // 3. Piped one-shot `grafr mcp` client (closes stdin immediately before response arrives) still receives full reply.
     let mut mcp_child = Command::new(ws.grafr_bin())
@@ -1331,12 +1356,11 @@ fn full_toml_secret_validation_secret_cli_status_mcp_eof_and_store_update_safety
             .mode();
         std::fs::set_permissions(&grafr_dir, std::fs::Permissions::from_mode(0o555))
             .expect("make .grafr read-only");
-        let is_read_only =
-            std::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .open(grafr_dir.join(".probe_ro"))
-                .is_err();
+        let is_read_only = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .open(grafr_dir.join(".probe_ro"))
+            .is_err();
         if is_read_only {
             let store = GrafrStore::open_worktree(repo.path()).expect("open GrafrStore");
             let err = store.execute_confirmed_update(
@@ -1395,4 +1419,3 @@ fn full_toml_secret_validation_secret_cli_status_mcp_eof_and_store_update_safety
         );
     }
 }
-

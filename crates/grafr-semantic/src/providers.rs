@@ -152,13 +152,12 @@ pub fn build_live_llm_provider(
         }));
     }
 
-    let credential =
-        secret_store
-            .get_secret(GRAFR_KEYRING_SERVICE, &prov)
-            .map_err(|err| LlmProviderError::Transport {
-                provider: prov.clone(),
-                message: err.to_string(),
-            })?;
+    let credential = secret_store
+        .get_secret(GRAFR_KEYRING_SERVICE, &prov)
+        .map_err(|err| LlmProviderError::Transport {
+            provider: prov.clone(),
+            message: err.to_string(),
+        })?;
 
     let Some(api_key) = credential.filter(|s| !s.trim().is_empty()) else {
         let env_hint = provider_env_var_name(&prov).unwrap_or("API key");
@@ -297,7 +296,10 @@ pub struct OllamaProvider {
 }
 
 impl OllamaProvider {
-    pub fn new(model: impl Into<String>, base_url: impl Into<String>) -> Result<Self, LlmProviderError> {
+    pub fn new(
+        model: impl Into<String>,
+        base_url: impl Into<String>,
+    ) -> Result<Self, LlmProviderError> {
         Ok(Self {
             model: model.into(),
             base_url: base_url.into().trim_end_matches('/').to_string(),
@@ -349,10 +351,12 @@ impl LlmProvider for OllamaProvider {
 
             let status = resp.status();
             let resp_json: serde_json::Value =
-                resp.json().await.map_err(|err| LlmProviderError::Transport {
-                    provider: "ollama".to_string(),
-                    message: format!("HTTP {status}: {err}"),
-                })?;
+                resp.json()
+                    .await
+                    .map_err(|err| LlmProviderError::Transport {
+                        provider: "ollama".to_string(),
+                        message: format!("HTTP {status}: {err}"),
+                    })?;
 
             if !status.is_success() {
                 return Err(LlmProviderError::Transport {
@@ -361,12 +365,12 @@ impl LlmProvider for OllamaProvider {
                 });
             }
 
-            let content = resp_json["message"]["content"]
-                .as_str()
-                .ok_or_else(|| LlmProviderError::InvalidOutput {
+            let content = resp_json["message"]["content"].as_str().ok_or_else(|| {
+                LlmProviderError::InvalidOutput {
                     provider: "ollama".to_string(),
                     message: "missing `message.content` in Ollama response".to_string(),
-                })?;
+                }
+            })?;
 
             let usage = TokenUsage {
                 input_tokens: resp_json["prompt_eval_count"]
@@ -441,10 +445,12 @@ impl LlmProvider for OpenAiProvider {
 
             let status = resp.status();
             let resp_json: serde_json::Value =
-                resp.json().await.map_err(|err| LlmProviderError::Transport {
-                    provider: "openai".to_string(),
-                    message: format!("HTTP {status}: {err}"),
-                })?;
+                resp.json()
+                    .await
+                    .map_err(|err| LlmProviderError::Transport {
+                        provider: "openai".to_string(),
+                        message: format!("HTTP {status}: {err}"),
+                    })?;
 
             if !status.is_success() {
                 return Err(LlmProviderError::Transport {
@@ -535,10 +541,12 @@ impl LlmProvider for AnthropicProvider {
 
             let status = resp.status();
             let resp_json: serde_json::Value =
-                resp.json().await.map_err(|err| LlmProviderError::Transport {
-                    provider: "anthropic".to_string(),
-                    message: format!("HTTP {status}: {err}"),
-                })?;
+                resp.json()
+                    .await
+                    .map_err(|err| LlmProviderError::Transport {
+                        provider: "anthropic".to_string(),
+                        message: format!("HTTP {status}: {err}"),
+                    })?;
 
             if !status.is_success() {
                 return Err(LlmProviderError::Transport {
@@ -556,12 +564,13 @@ impl LlmProvider for AnthropicProvider {
                     .unwrap_or(estimated.output_tokens),
             };
 
-            let blocks = resp_json["content"]
-                .as_array()
-                .ok_or_else(|| LlmProviderError::InvalidOutput {
-                    provider: "anthropic".to_string(),
-                    message: "missing `content` array in Anthropic response".to_string(),
-                })?;
+            let blocks =
+                resp_json["content"]
+                    .as_array()
+                    .ok_or_else(|| LlmProviderError::InvalidOutput {
+                        provider: "anthropic".to_string(),
+                        message: "missing `content` array in Anthropic response".to_string(),
+                    })?;
 
             for block in blocks {
                 if block["type"].as_str() == Some("tool_use") && !block["input"].is_null() {
@@ -678,10 +687,12 @@ impl LlmProvider for GeminiProvider {
 
             let status = resp.status();
             let resp_json: serde_json::Value =
-                resp.json().await.map_err(|err| LlmProviderError::Transport {
-                    provider: "gemini".to_string(),
-                    message: format!("HTTP {status}: {err}"),
-                })?;
+                resp.json()
+                    .await
+                    .map_err(|err| LlmProviderError::Transport {
+                        provider: "gemini".to_string(),
+                        message: format!("HTTP {status}: {err}"),
+                    })?;
 
             if !status.is_success() {
                 return Err(LlmProviderError::Transport {

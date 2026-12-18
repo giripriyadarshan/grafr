@@ -502,8 +502,8 @@ fn run_in_process_verification(
         extra_actual_ttl: None,
     };
 
-    let governance =
-        evaluate_governance_integrity(&root, &options.baseline, false).map_err(|e| e.to_string())?;
+    let governance = evaluate_governance_integrity(&root, &options.baseline, false)
+        .map_err(|e| e.to_string())?;
     if !governance.passed {
         let report = skipped_report_on_governance_failure(root, &options, governance);
         cache_and_broadcast_verification(handle, &report);
@@ -564,11 +564,16 @@ fn resolve_mcp_agent_iri(raw: Option<&str>) -> Result<NamedNode, String> {
             }
         })
         .collect();
-    NamedNode::new(format!("urn:grafr:agent:mcp:{}", sanitized.trim_matches('-')))
-        .map_err(|e| format!("invalid `agent_id`: {e}"))
+    NamedNode::new(format!(
+        "urn:grafr:agent:mcp:{}",
+        sanitized.trim_matches('-')
+    ))
+    .map_err(|e| format!("invalid `agent_id`: {e}"))
 }
 
-fn json_or_tool_error<T: serde::Serialize>(res: Result<T, String>) -> Result<CallToolResult, ErrorData> {
+fn json_or_tool_error<T: serde::Serialize>(
+    res: Result<T, String>,
+) -> Result<CallToolResult, ErrorData> {
     match res {
         Ok(payload) => {
             let rendered = serde_json::to_string_pretty(&payload)

@@ -170,12 +170,8 @@ pub async fn run_enrichment(
     let response = if let Some(injected) = injected_provider {
         injected.induce_domain_semantics(&slice.request).await?
     } else {
-        let live_provider = build_live_llm_provider(
-            &provider_name,
-            &model_name,
-            endpoint.clone(),
-            secret_store,
-        )?;
+        let live_provider =
+            build_live_llm_provider(&provider_name, &model_name, endpoint.clone(), secret_store)?;
         if slice.request.entities.is_empty() {
             EnrichmentResponse {
                 proposed_concepts: Vec::new(),
@@ -633,9 +629,7 @@ fn validate_enrichment_response(
         if binding.concept_slug.trim().is_empty() {
             return Err(LlmProviderError::InvalidOutput {
                 provider: provider_name.to_string(),
-                message: format!(
-                    "proposed SemanticBinding for '{subj}' has empty `concept_slug`"
-                ),
+                message: format!("proposed SemanticBinding for '{subj}' has empty `concept_slug`"),
             });
         }
         let concept_iri = normalize_concept_ref(&binding.concept_slug);
@@ -905,11 +899,7 @@ fn apply_inferred_proposals_to_triples(
                 ));
             }
         }
-        new_semantic_triples.push(Triple::new(
-            ent_node,
-            p_impl_concept.clone(),
-            concept_node,
-        ));
+        new_semantic_triples.push(Triple::new(ent_node, p_impl_concept.clone(), concept_node));
     }
 
     // Remove previous `"inferred"` bindings (and their `gr:implementsConcept` triples) for entities

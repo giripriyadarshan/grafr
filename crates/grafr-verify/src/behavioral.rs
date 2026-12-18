@@ -116,7 +116,5 @@ fn spawn_shell_command(
         c
     };
 
-    cmd.current_dir(worktree_root)
-        .stdin(Stdio::null())
-        .output()
+    cmd.current_dir(worktree_root).stdin(Stdio::null()).output()
 }

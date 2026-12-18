@@ -836,7 +836,10 @@ pub fn complete_change_plan(
         let mut reasons = Vec::new();
         for op in &status.operations {
             if !op.satisfied {
-                reasons.push(format!("{} ({:?}): {}", op.operation_iri, op.kind, op.message));
+                reasons.push(format!(
+                    "{} ({:?}): {}",
+                    op.operation_iri, op.kind, op.message
+                ));
             }
         }
         return Err(VerifyError::PlanUnsatisfied(format!(
@@ -1239,44 +1242,44 @@ impl ActualGraphIndex {
                         )
                     )
                 {
-                    let rec = entities.entry(s.to_string()).or_insert_with(|| {
-                        ActualEntityRecord {
+                    let rec = entities
+                        .entry(s.to_string())
+                        .or_insert_with(|| ActualEntityRecord {
                             iri: s.to_string(),
                             ..ActualEntityRecord::default()
-                        }
-                    });
+                        });
                     rec.types.insert(o.as_str().to_string());
                 }
             } else if p == p_repo_path {
                 if let Term::Literal(ref lit) = t.object {
-                    let rec = entities.entry(s.to_string()).or_insert_with(|| {
-                        ActualEntityRecord {
+                    let rec = entities
+                        .entry(s.to_string())
+                        .or_insert_with(|| ActualEntityRecord {
                             iri: s.to_string(),
                             ..ActualEntityRecord::default()
-                        }
-                    });
+                        });
                     rec.repo_path = Some(normalize_repo_path(lit.value()));
                 }
             } else if p == p_qualified_name {
                 if let Term::Literal(ref lit) = t.object
                     && !s.starts_with("urn:grafr:ext:")
                 {
-                    let rec = entities.entry(s.to_string()).or_insert_with(|| {
-                        ActualEntityRecord {
+                    let rec = entities
+                        .entry(s.to_string())
+                        .or_insert_with(|| ActualEntityRecord {
                             iri: s.to_string(),
                             ..ActualEntityRecord::default()
-                        }
-                    });
+                        });
                     rec.qualified_name = Some(lit.value().to_string());
                 }
             } else if p == p_has_role {
                 if let Term::NamedNode(ref o) = t.object {
-                    let rec = entities.entry(s.to_string()).or_insert_with(|| {
-                        ActualEntityRecord {
+                    let rec = entities
+                        .entry(s.to_string())
+                        .or_insert_with(|| ActualEntityRecord {
                             iri: s.to_string(),
                             ..ActualEntityRecord::default()
-                        }
-                    });
+                        });
                     rec.roles.insert(o.as_str().to_string());
                 }
             } else if p == p_calls {
@@ -1406,7 +1409,11 @@ fn evaluate_require_entity(
     }
 
     // 2. Direct candidate IRI match (`targetEntity`, `urn:grafr:entity:*` subject IRI, or derived `(repoPath, qualifiedName)`).
-    let derived_candidate = match (&raw.repo_path, &raw.qualified_name, raw.entity_kind.as_deref()) {
+    let derived_candidate = match (
+        &raw.repo_path,
+        &raw.qualified_name,
+        raw.entity_kind.as_deref(),
+    ) {
         (Some(rp), Some(qn), _) => Some(code_entity_iri(rp, qn).as_str().to_string()),
         (Some(rp), None, Some(k)) if k.eq_ignore_ascii_case("Module") => {
             Some(module_iri(rp).as_str().to_string())
@@ -1456,12 +1463,14 @@ fn evaluate_require_entity(
             .entities
             .values()
             .filter(|ent| {
-                let path_ok = raw.repo_path.as_deref().is_none_or(|rp| {
-                    ent.repo_path.as_deref() == Some(rp)
-                });
-                let qname_ok = raw.qualified_name.as_deref().is_none_or(|qn| {
-                    ent.qualified_name.as_deref() == Some(qn)
-                });
+                let path_ok = raw
+                    .repo_path
+                    .as_deref()
+                    .is_none_or(|rp| ent.repo_path.as_deref() == Some(rp));
+                let qname_ok = raw
+                    .qualified_name
+                    .as_deref()
+                    .is_none_or(|qn| ent.qualified_name.as_deref() == Some(qn));
                 let kind_ok = raw
                     .entity_kind
                     .as_deref()
@@ -1737,8 +1746,7 @@ fn evaluate_forbid_relation(
             operation_iri: op_iri.to_string(),
             kind: PlanOperationKind::ForbidRelation,
             satisfied: false,
-            message: "ForbidRelation is missing gr:relationSource or gr:relationTarget"
-                .to_string(),
+            message: "ForbidRelation is missing gr:relationSource or gr:relationTarget".to_string(),
             target_entity: None,
             entity_kind: None,
             repo_path: None,
@@ -1937,8 +1945,7 @@ fn upsert_operation_triples(
 }
 
 fn ensure_worktree_initialized(worktree_root: &Path) -> Result<(), VerifyError> {
-    let canonical =
-        fs::canonicalize(worktree_root).unwrap_or_else(|_| worktree_root.to_path_buf());
+    let canonical = fs::canonicalize(worktree_root).unwrap_or_else(|_| worktree_root.to_path_buf());
     if !canonical.join(".grafr/ontology.ttl").is_file() {
         return Err(VerifyError::NotInitialized(canonical.display().to_string()));
     }
@@ -1993,7 +2000,10 @@ pub fn normalize_relation_kind(raw: &str) -> Result<&'static str, VerifyError> {
 
 pub fn normalize_role_iri(raw: &str) -> Result<NamedNode, VerifyError> {
     let trimmed = raw.trim();
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") || trimmed.starts_with("urn:") {
+    if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("urn:")
+    {
         return parse_non_blank_iri(trimmed, "hasRole");
     }
     let canonical = match trimmed.to_ascii_lowercase().as_str() {

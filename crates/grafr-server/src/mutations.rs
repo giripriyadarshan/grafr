@@ -189,9 +189,7 @@ pub async fn get_plan(
         let root = handle.worktree_root().to_path_buf();
         let indexer = Arc::clone(handle.indexer());
         handle.with_store(false, |store| {
-            store
-                .reload_canonical_graphs()
-                .map_err(|e| e.to_string())?;
+            store.reload_canonical_graphs().map_err(|e| e.to_string())?;
             indexer.index_worktree(&root, store)?;
             get_reconciliation_plan_in_store(&root, store, params.include_heuristic)
         })
@@ -419,7 +417,11 @@ fn semantic_error_to_response(err: SemanticError) -> Response {
         | SemanticError::Llm(_) => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    (status, Json(serde_json::json!({ "error": err.to_string() }))).into_response()
+    (
+        status,
+        Json(serde_json::json!({ "error": err.to_string() })),
+    )
+        .into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -493,7 +495,9 @@ fn parse_shape_template(req: &InstallShapeTemplateRequest) -> Result<ShapeTempla
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| "`forbid-dependency` template requires non-empty `from`".to_string())?
+                .ok_or_else(|| {
+                    "`forbid-dependency` template requires non-empty `from`".to_string()
+                })?
                 .to_string();
             let target = match (&req.to, &req.to_external) {
                 (Some(to_mod), None) if !to_mod.trim().is_empty() => {
@@ -624,5 +628,9 @@ fn verify_error_to_response(err: VerifyError) -> Response {
         | VerifyError::Config(_) => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    (status, Json(serde_json::json!({ "error": err.to_string() }))).into_response()
+    (
+        status,
+        Json(serde_json::json!({ "error": err.to_string() })),
+    )
+        .into_response()
 }

@@ -209,7 +209,9 @@ fn collect_ts_items<'tree>(
                         if !class_name.is_empty() {
                             let body_node = child.child_by_field_name("body");
                             let header_raw = match body_node {
-                                Some(b) => source.get(child.start_byte()..b.start_byte()).unwrap_or(""),
+                                Some(b) => {
+                                    source.get(child.start_byte()..b.start_byte()).unwrap_or("")
+                                }
                                 None => node_text(child, source),
                             };
                             let sig = normalize_code_fragment(header_raw, kind);
@@ -272,7 +274,9 @@ fn collect_ts_items<'tree>(
                         let short_name = node_text(name_node, source).trim().to_string();
                         if !short_name.is_empty() {
                             let header_raw = match body_node {
-                                Some(b) => source.get(child.start_byte()..b.start_byte()).unwrap_or(""),
+                                Some(b) => {
+                                    source.get(child.start_byte()..b.start_byte()).unwrap_or("")
+                                }
                                 None => node_text(child, source),
                             };
                             let sig = normalize_code_fragment(header_raw, kind);
@@ -358,15 +362,7 @@ fn collect_ts_items<'tree>(
                 _ => {}
             }
         } else if child.has_error() {
-            recover_ts_errored_subtree(
-                child,
-                source,
-                base_offset,
-                kind,
-                query_index,
-                imports,
-                out,
-            );
+            recover_ts_errored_subtree(child, source, base_offset, kind, query_index, imports, out);
         }
     }
 }
@@ -589,11 +585,7 @@ fn extract_ts_sig_param_disambiguator(signature: &str) -> String {
             let ty = match colon_pos {
                 Some(i) => {
                     let after_colon = &p[i + 1..];
-                    after_colon
-                        .split('=')
-                        .next()
-                        .unwrap_or(after_colon)
-                        .trim()
+                    after_colon.split('=').next().unwrap_or(after_colon).trim()
                 }
                 None => "any",
             };
@@ -638,24 +630,11 @@ fn resync_ts_errored_siblings(
                 let sub_index =
                     collect_bundled_query_index(bundled_typescript_query(kind), sub_root, suffix);
                 collect_ts_items(
-                    sub_root,
-                    suffix,
-                    next_base,
-                    kind,
-                    false,
-                    &sub_index,
-                    imports,
-                    entities,
+                    sub_root, suffix, next_base, kind, false, &sub_index, imports, entities,
                 );
                 if sub_root.has_error() {
                     resync_ts_errored_siblings(
-                        sub_root,
-                        suffix,
-                        next_base,
-                        kind,
-                        lang,
-                        imports,
-                        entities,
+                        sub_root, suffix, next_base, kind, lang, imports, entities,
                     );
                 }
             }
@@ -735,7 +714,11 @@ fn parse_ts_import_clause(clause: &str, module_spec: &str, imports: &mut Vec<Raw
         }
         let inner = &clause[brace_start + 1..brace_end];
         for item in inner.split(',') {
-            let item = item.trim().strip_prefix("type ").unwrap_or(item.trim()).trim();
+            let item = item
+                .trim()
+                .strip_prefix("type ")
+                .unwrap_or(item.trim())
+                .trim();
             if item.is_empty() {
                 continue;
             }
@@ -814,7 +797,9 @@ fn collect_ts_class_methods<'tree>(
 
             let body_node = member.child_by_field_name("body");
             let header_raw = match body_node {
-                Some(b) => source.get(member.start_byte()..b.start_byte()).unwrap_or(""),
+                Some(b) => source
+                    .get(member.start_byte()..b.start_byte())
+                    .unwrap_or(""),
                 None => raw_member,
             };
             let sig = normalize_code_fragment(header_raw, kind);
@@ -1171,11 +1156,8 @@ fn collect_ts_body_refs(
                                             key: http_key,
                                             polarity: ContractPolarity::Consumer,
                                         });
-                                    } else if matches!(
-                                        member,
-                                        "call" | "invoke" | "unary" | "rpc"
-                                    ) && let Some(rpc_key) =
-                                        normalize_rpc_or_topic_key(&lit)
+                                    } else if matches!(member, "call" | "invoke" | "unary" | "rpc")
+                                        && let Some(rpc_key) = normalize_rpc_or_topic_key(&lit)
                                     {
                                         contracts.push(ContractRecord {
                                             key: rpc_key,
@@ -1226,7 +1208,12 @@ fn has_ts_http_decorator(raw: &str) -> bool {
 }
 
 fn has_ts_consumer_decorator(raw: &str) -> bool {
-    for prefix in ["@EventPattern(", "@MessagePattern(", "@Consumer(", "@OnEvent("] {
+    for prefix in [
+        "@EventPattern(",
+        "@MessagePattern(",
+        "@Consumer(",
+        "@OnEvent(",
+    ] {
         if raw.contains(prefix) {
             return true;
         }

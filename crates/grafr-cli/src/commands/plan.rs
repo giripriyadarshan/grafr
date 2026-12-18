@@ -5,10 +5,10 @@ use clap::{Args, Subcommand};
 use grafr_core::daemon::client::DaemonClient;
 use grafr_core::scaffold::find_worktree_root;
 use grafr_verify::plan::{
-    AddedPlanOperationReport, ForbidRelationSpec, IntentSpecInput, PlanBackend,
-    RequireEntitySpec, RequireRelationSpec, add_forbid_relation, add_intent_spec,
-    add_require_entity, add_require_relation, bind_change_operation, complete_change_plan,
-    evaluate_change_plan, remove_change_operation,
+    AddedPlanOperationReport, ForbidRelationSpec, IntentSpecInput, PlanBackend, RequireEntitySpec,
+    RequireRelationSpec, add_forbid_relation, add_intent_spec, add_require_entity,
+    add_require_relation, bind_change_operation, complete_change_plan, evaluate_change_plan,
+    remove_change_operation,
 };
 
 #[derive(Debug, Args)]
@@ -423,7 +423,10 @@ pub fn run(args: PlanArgs) -> anyhow::Result<()> {
                 );
                 for op in &report.operations {
                     let badge = if op.satisfied { "PASS" } else { "PEND" };
-                    println!("  [{badge}] {} ({:?}): {}", op.operation_iri, op.kind, op.message);
+                    println!(
+                        "  [{badge}] {} ({:?}): {}",
+                        op.operation_iri, op.kind, op.message
+                    );
                 }
             }
             Ok(())
@@ -440,8 +443,7 @@ pub fn run(args: PlanArgs) -> anyhow::Result<()> {
                 client: &client,
                 daemon_exe: &exe,
             };
-            let report =
-                complete_change_plan(&worktree_root, &backend, force, include_heuristic)?;
+            let report = complete_change_plan(&worktree_root, &backend, force, include_heuristic)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {

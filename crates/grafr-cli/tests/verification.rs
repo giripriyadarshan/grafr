@@ -28,7 +28,8 @@ fn assert_zero_blank_nodes_in_turtle(path_label: &str, raw: &str) -> Vec<oxrdf::
 }
 
 #[test]
-fn circular_module_invariant_enforces_strictly_over_resolved_relations_and_ignores_heuristic_by_default() {
+fn circular_module_invariant_enforces_strictly_over_resolved_relations_and_ignores_heuristic_by_default()
+ {
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -150,8 +151,16 @@ fn circular_module_invariant_enforces_strictly_over_resolved_relations_and_ignor
         .iter()
         .map(|v| v["focus_node"].as_str().expect("focus_node"))
         .collect();
-    assert!(focus_nodes.iter().any(|n| n.contains("urn:grafr:entity:src/billing.rs")));
-    assert!(focus_nodes.iter().any(|n| n.contains("urn:grafr:entity:src/orders.rs")));
+    assert!(
+        focus_nodes
+            .iter()
+            .any(|n| n.contains("urn:grafr:entity:src/billing.rs"))
+    );
+    assert!(
+        focus_nodes
+            .iter()
+            .any(|n| n.contains("urn:grafr:entity:src/orders.rs"))
+    );
 
     // Case 2: Both legs of the cycle are `Resolved` callable-to-callable relations across modules.
     // Default `grafr verify --ci` MUST detect the resolved cross-module cycle and exit non-zero.
@@ -205,7 +214,8 @@ fn circular_module_invariant_enforces_strictly_over_resolved_relations_and_ignor
 }
 
 #[test]
-fn layer_and_external_package_dependency_templates_generate_zero_blank_node_shapes_and_enforce_boundaries() {
+fn layer_and_external_package_dependency_templates_generate_zero_blank_node_shapes_and_enforce_boundaries()
+ {
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -368,12 +378,10 @@ fn layer_and_external_package_dependency_templates_generate_zero_blank_node_shap
         .as_array()
         .expect("layer violations");
     assert!(
-        layer_violations
-            .iter()
-            .any(|v| v["focus_node"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("urn:grafr:entity:src/domain/order.rs")),
+        layer_violations.iter().any(|v| v["focus_node"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("urn:grafr:entity:src/domain/order.rs")),
         "expected focus_node in src/domain/order.rs, got {layer_violations:?}"
     );
 
@@ -409,12 +417,10 @@ fn layer_and_external_package_dependency_templates_generate_zero_blank_node_shap
         .as_array()
         .expect("external package violations");
     assert!(
-        ext_violations
-            .iter()
-            .any(|v| v["focus_node"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("urn:grafr:entity:src/domain/order.rs")),
+        ext_violations.iter().any(|v| v["focus_node"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("urn:grafr:entity:src/domain/order.rs")),
         "expected focus_node in src/domain/order.rs, got {ext_violations:?}"
     );
 }
@@ -577,7 +583,8 @@ fn public_endpoint_invariant_requires_curated_domain_concept_semantic_binding() 
 }
 
 #[test]
-fn governance_artifact_integrity_blocks_tampering_allows_realized_by_bindings_and_honors_baseline_and_override() {
+fn governance_artifact_integrity_blocks_tampering_allows_realized_by_bindings_and_honors_baseline_and_override()
+ {
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -596,7 +603,10 @@ fn governance_artifact_integrity_blocks_tampering_allows_realized_by_bindings_an
         .assert_success()
         .stdout_json();
     assert_eq!(override_uncommitted["passed"], true);
-    assert_eq!(override_uncommitted["governance"]["allow_governance_edits"], true);
+    assert_eq!(
+        override_uncommitted["governance"]["allow_governance_edits"],
+        true
+    );
 
     // Author an active Change Plan in `.grafr/desired.trig` and commit all Governance Artifacts on `main`.
     repo.write_file("src/billing/refund.rs", "pub struct RefundService;\n");
@@ -623,7 +633,8 @@ fn governance_artifact_integrity_blocks_tampering_allows_realized_by_bindings_an
     repo.git_commit_all("chore: commit governance baseline with active change plan");
 
     // Clean committed baseline passes `grafr verify --ci`.
-    repo.run_grafr(&["verify", "--ci", "--json"]).assert_success();
+    repo.run_grafr(&["verify", "--ci", "--json"])
+        .assert_success();
 
     // 1. Tampering with `.grafr/ontology.ttl` (even when `git add`-staged!) fails immediately.
     let orig_ontology = repo.read_file(".grafr/ontology.ttl");
@@ -678,8 +689,13 @@ fn governance_artifact_integrity_blocks_tampering_allows_realized_by_bindings_an
             .iter()
             .any(|v| v["path"] == ".grafr/shapes/architecture.shacl.ttl")
     );
-    repo.git(&["checkout", "HEAD", "--", ".grafr/shapes/architecture.shacl.ttl"])
-        .assert_success();
+    repo.git(&[
+        "checkout",
+        "HEAD",
+        "--",
+        ".grafr/shapes/architecture.shacl.ttl",
+    ])
+    .assert_success();
 
     // 3. Modifying `.grafr/config.toml` fails unless `--allow-governance-edits` is passed.
     let orig_cfg = repo.read_file(".grafr/config.toml");
@@ -725,10 +741,7 @@ fn governance_artifact_integrity_blocks_tampering_allows_realized_by_bindings_an
         .stdout_json();
     assert_eq!(realized_ok["passed"], true);
     assert_eq!(realized_ok["governance"]["passed"], true);
-    assert_eq!(
-        realized_ok["governance"]["authorized_realized_by_count"],
-        1
-    );
+    assert_eq!(realized_ok["governance"]["authorized_realized_by_count"], 1);
 
     // 5. Deleting a requirement from `.grafr/desired.trig` or attaching `gr:realizedBy` to a
     // non-`RequireEntity` subject MUST fail immediately!
@@ -778,7 +791,8 @@ fn governance_artifact_integrity_blocks_tampering_allows_realized_by_bindings_an
         "#,
     ])
     .assert_success();
-    repo.run_grafr(&["verify", "--ci", "--json"]).assert_failure();
+    repo.run_grafr(&["verify", "--ci", "--json"])
+        .assert_failure();
     repo.git(&["checkout", "HEAD", "--", ".grafr/desired.trig"])
         .assert_success();
 
@@ -807,7 +821,8 @@ fn governance_artifact_integrity_blocks_tampering_allows_realized_by_bindings_an
 }
 
 #[test]
-fn behavioral_gate_refuses_untrusted_commands_stores_trust_outside_repo_invalidates_on_config_change_and_reports_failures() {
+fn behavioral_gate_refuses_untrusted_commands_stores_trust_outside_repo_invalidates_on_config_change_and_reports_failures()
+ {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
@@ -1079,7 +1094,8 @@ fn multi_file_shapes_in_repo_trust_rejection_human_diagnostics_and_headless_ci_d
 }
 
 #[test]
-fn blake3_governance_baseline_hash_allows_realized_by_catches_tampering_and_ci_rejects_allow_governance_edits() {
+fn blake3_governance_baseline_hash_allows_realized_by_catches_tampering_and_ci_rejects_allow_governance_edits()
+ {
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -1137,10 +1153,7 @@ fn blake3_governance_baseline_hash_allows_realized_by_catches_tampering_and_ci_r
     );
 
     // Realize the required entity and bind `gr:realizedBy` without committing `.grafr/` to Git.
-    repo.write_file(
-        "src/lib.rs",
-        "pub mod payments;\npub fn existing_fn() {}\n",
-    );
+    repo.write_file("src/lib.rs", "pub mod payments;\npub fn existing_fn() {}\n");
     repo.write_file("src/payments.rs", "pub fn authorize() -> bool { true }\n");
     repo.run_grafr(&[
         "plan",
@@ -1174,7 +1187,10 @@ fn blake3_governance_baseline_hash_allows_realized_by_catches_tampering_and_ci_r
         .assert_failure()
         .stdout_json();
     assert_eq!(shape_tamper["governance"]["passed"], false);
-    assert_eq!(shape_tamper["governance"]["violations"][0]["kind"], "modified");
+    assert_eq!(
+        shape_tamper["governance"]["violations"][0]["kind"],
+        "modified"
+    );
     repo.write_file(".grafr/shapes/architecture.shacl.ttl", &orig_shapes);
 
     // Attaching `gr:realizedBy` to a non-RequireEntity operation in `.grafr/desired.trig` must also fail!
@@ -1209,7 +1225,8 @@ fn blake3_governance_baseline_hash_allows_realized_by_catches_tampering_and_ci_r
 }
 
 #[test]
-fn concept_missing_curation_state_fails_public_endpoint_invariant_malformed_forbid_relation_fails_and_empty_shapes_reindexes() {
+fn concept_missing_curation_state_fails_public_endpoint_invariant_malformed_forbid_relation_fails_and_empty_shapes_reindexes()
+ {
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 

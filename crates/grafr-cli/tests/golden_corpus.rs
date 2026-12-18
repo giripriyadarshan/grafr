@@ -35,9 +35,7 @@ fn copy_dir_recursive(src_root: &Path, current: &Path, repo: &WorktreeHandle) {
         if path.is_dir() {
             copy_dir_recursive(src_root, &path, repo);
         } else {
-            let rel = path
-                .strip_prefix(src_root)
-                .expect("relative fixture path");
+            let rel = path.strip_prefix(src_root).expect("relative fixture path");
             let bytes = fs::read(&path)
                 .unwrap_or_else(|e| panic!("read fixture file {}: {e}", path.display()));
             repo.write_file(rel, bytes);
@@ -192,7 +190,7 @@ fn assert_all_grafr_rdf_files_zero_blank_nodes(grafr_dir: &Path) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn polyglot_golden_corpus_verifies_resolution_precision_external_symbols_roles_and_cross_language_contracts()
-{
+ {
     let ws = TestWorkspace::new().expect("create test workspace");
     let repo = ws.repo();
 
@@ -498,9 +496,18 @@ async fn polyglot_golden_corpus_verifies_resolution_precision_external_symbols_r
         );
     };
 
-    assert_role("urn:grafr:entity:src/routes.rs#get_order_handler", "HttpHandler");
-    assert_role("urn:grafr:entity:src/routes.rs#post_refund_handler", "HttpHandler");
-    assert_role("urn:grafr:entity:src/repository.rs#OrderRepository", "Repository");
+    assert_role(
+        "urn:grafr:entity:src/routes.rs#get_order_handler",
+        "HttpHandler",
+    );
+    assert_role(
+        "urn:grafr:entity:src/routes.rs#post_refund_handler",
+        "HttpHandler",
+    );
+    assert_role(
+        "urn:grafr:entity:src/repository.rs#OrderRepository",
+        "Repository",
+    );
     assert_role(
         "urn:grafr:entity:src/repository.rs#OrderRepository::find_order",
         "Repository",
@@ -644,7 +651,9 @@ async fn polyglot_golden_corpus_verifies_resolution_precision_external_symbols_r
 
     // L1 Role lens surfaces HttpHandler, Repository, EventPublisher, EventConsumer clusters (< 150 items)
     let role_l1: serde_json::Value = http
-        .get(format!("{base}/api/v1/graph/hierarchy?level=domain&lens=role"))
+        .get(format!(
+            "{base}/api/v1/graph/hierarchy?level=domain&lens=role"
+        ))
         .bearer_auth(token)
         .send()
         .await
@@ -657,11 +666,13 @@ async fn polyglot_golden_corpus_verifies_resolution_precision_external_symbols_r
     let role_nodes = role_l1["nodes"].as_array().expect("role L1 nodes");
     let role_edges = role_l1["edges"].as_array().expect("role L1 edges");
     assert!(role_nodes.len() + role_edges.len() < 150);
-    let role_node_ids: Vec<&str> = role_nodes
-        .iter()
-        .filter_map(|n| n["id"].as_str())
-        .collect();
-    for expected_role in ["HttpHandler", "Repository", "EventPublisher", "EventConsumer"] {
+    let role_node_ids: Vec<&str> = role_nodes.iter().filter_map(|n| n["id"].as_str()).collect();
+    for expected_role in [
+        "HttpHandler",
+        "Repository",
+        "EventPublisher",
+        "EventConsumer",
+    ] {
         assert!(
             role_node_ids.iter().any(|id| id.contains(expected_role)),
             "expected {expected_role} cluster in L1 role lens, got {role_node_ids:?}"
@@ -710,8 +721,7 @@ async fn polyglot_golden_corpus_verifies_resolution_precision_external_symbols_r
             .unwrap()
             .iter()
             .any(|e| e["confidence"] == "heuristic"
-                && e["target"]
-                    == "urn:grafr:entity:src/audit.rs#AuditSink::record_audit_trace"),
+                && e["target"] == "urn:grafr:entity:src/audit.rs#AuditSink::record_audit_trace"),
         "L3 hierarchy with include_heuristic=true must surface AuditSink::record_audit_trace"
     );
 
@@ -759,7 +769,6 @@ async fn polyglot_golden_corpus_verifies_resolution_precision_external_symbols_r
         "expected cross-language HTTP ContractLinks in neighborhood response"
     );
 }
-
 
 fn extract_mcp_tool_json(res: &CallToolResult) -> serde_json::Value {
     let text = res
@@ -829,35 +838,38 @@ async fn polyglot_golden_end_to_end_architectural_lifecycle_regression() {
         daemon_exe: ws.grafr_bin(),
     };
     let secret_store = InMemorySecretStore::new();
-    let fake_llm = FakeLlmProvider::new("fake-offline", "golden-domain-inducer-v1")
-        .with_fixed_response(EnrichmentResponse {
-            proposed_concepts: vec![
-                DomainConceptProposal {
-                    slug: "order-fulfillment".to_string(),
-                    pref_label: "Order Fulfillment".to_string(),
-                    alt_labels: vec!["Order Retrieval".to_string()],
-                    broader_slugs: vec![],
-                    definition: Some("Customer order lookup and storefront display.".to_string()),
-                },
-                DomainConceptProposal {
-                    slug: "refund-settlement".to_string(),
-                    pref_label: "Refund Settlement".to_string(),
-                    alt_labels: vec!["Returns".to_string()],
-                    broader_slugs: vec!["order-fulfillment".to_string()],
-                    definition: Some(
-                        "End-to-end refund authorization, persistence, and worker settlement."
-                            .to_string(),
-                    ),
-                },
-                DomainConceptProposal {
-                    slug: "compliance-auditing".to_string(),
-                    pref_label: "Compliance Auditing".to_string(),
-                    alt_labels: vec!["Audit Trail".to_string()],
-                    broader_slugs: vec![],
-                    definition: Some("Immutable compliance journal recording.".to_string()),
-                },
-            ],
-            proposed_bindings: vec![
+    let fake_llm =
+        FakeLlmProvider::new("fake-offline", "golden-domain-inducer-v1").with_fixed_response(
+            EnrichmentResponse {
+                proposed_concepts: vec![
+                    DomainConceptProposal {
+                        slug: "order-fulfillment".to_string(),
+                        pref_label: "Order Fulfillment".to_string(),
+                        alt_labels: vec!["Order Retrieval".to_string()],
+                        broader_slugs: vec![],
+                        definition: Some(
+                            "Customer order lookup and storefront display.".to_string(),
+                        ),
+                    },
+                    DomainConceptProposal {
+                        slug: "refund-settlement".to_string(),
+                        pref_label: "Refund Settlement".to_string(),
+                        alt_labels: vec!["Returns".to_string()],
+                        broader_slugs: vec!["order-fulfillment".to_string()],
+                        definition: Some(
+                            "End-to-end refund authorization, persistence, and worker settlement."
+                                .to_string(),
+                        ),
+                    },
+                    DomainConceptProposal {
+                        slug: "compliance-auditing".to_string(),
+                        pref_label: "Compliance Auditing".to_string(),
+                        alt_labels: vec!["Audit Trail".to_string()],
+                        broader_slugs: vec![],
+                        definition: Some("Immutable compliance journal recording.".to_string()),
+                    },
+                ],
+                proposed_bindings: vec![
                 // Rust `src/` shard
                 SemanticBindingProposal {
                     subject_entity_iri: "urn:grafr:entity:src/routes.rs#get_order_handler"
@@ -915,11 +927,12 @@ async fn polyglot_golden_end_to_end_architectural_lifecycle_regression() {
                     rationale: Some("Python SQL settlement reconciler.".to_string()),
                 },
             ],
-            usage: TokenUsage {
-                input_tokens: 960,
-                output_tokens: 340,
+                usage: TokenUsage {
+                    input_tokens: 960,
+                    output_tokens: 340,
+                },
             },
-        });
+        );
 
     let enrich_report = run_enrichment(
         repo.path(),
@@ -1569,7 +1582,9 @@ pub fn build_api_router() -> Router {
     .assert_success();
 
     assert_all_grafr_rdf_files_zero_blank_nodes(&repo.grafr_dir());
-    repo.git_commit_all("chore: commit active reconciliation change plan, shacl invariants, and behavioral gate");
+    repo.git_commit_all(
+        "chore: commit active reconciliation change plan, shacl invariants, and behavioral gate",
+    );
 
     // Connect external coding agent over `grafr mcp` (`stdio` proxy to worktree daemon).
     let mut mcp_cmd = tokio::process::Command::new(ws.grafr_bin());
@@ -1577,10 +1592,10 @@ pub fn build_api_router() -> Router {
         .current_dir(repo.path())
         .env("GRAFR_TRUST_STORE_PATH", trust_str)
         .arg("mcp");
-    let mcp = ()
-        .serve(TokioChildProcess::new(mcp_cmd).expect("spawn grafr mcp"))
-        .await
-        .expect("handshake MCP stdio client");
+    let mcp =
+        ().serve(TokioChildProcess::new(mcp_cmd).expect("spawn grafr mcp"))
+            .await
+            .expect("handshake MCP stdio client");
 
     // Agent inspects `grafr://shapes` and `grafr://plan` resources first.
     let shapes_resource = mcp
@@ -1745,7 +1760,10 @@ impl BillingService {
         0
     );
     assert_eq!(converged_verify["behavioral_gate"]["passed"], true);
-    assert_eq!(converged_verify["behavioral_gate"]["configured_commands"], 1);
+    assert_eq!(
+        converged_verify["behavioral_gate"]["configured_commands"],
+        1
+    );
 
     let _ = mcp.cancel().await;
 
@@ -1756,8 +1774,10 @@ impl BillingService {
         .stdout_json();
     assert_eq!(completed["cleared_operations"], 4);
 
-    let desired_at_rest =
-        assert_zero_blank_nodes_in_trig("desired.trig at rest", &repo.read_file(".grafr/desired.trig"));
+    let desired_at_rest = assert_zero_blank_nodes_in_trig(
+        "desired.trig at rest",
+        &repo.read_file(".grafr/desired.trig"),
+    );
     assert!(
         desired_at_rest.is_empty(),
         "completed Change Plan must empty .grafr/desired.trig to zero quads at rest"
@@ -1769,7 +1789,6 @@ impl BillingService {
     );
     assert_all_grafr_rdf_files_zero_blank_nodes(&repo.grafr_dir());
 }
-
 
 /// Generates a realistic >= 50,000 non-empty LOC polyglot repository across ~455 Rust,
 /// TypeScript/TSX, Python, SQL, and manifest files with cross-file imports, types, functions,
@@ -2286,7 +2305,10 @@ export function OrderWorkspaceCard{i:03}(props: OrderCardProps{i:03}) {{
 }}
 "#
         );
-        emit(&format!("frontend/src/views/OrderCard_{i:03}.tsx"), view_tsx);
+        emit(
+            &format!("frontend/src/views/OrderCard_{i:03}.tsx"),
+            view_tsx,
+        );
     }
 
     // 5. Python Background Worker (85 processor .py + 85 consumer .py + 3 __init__.py = 173 files)
@@ -2478,7 +2500,11 @@ fn cold_two_pass_indexing_50k_loc_polyglot_corpus_meets_throughput_budget() {
 
     println!(
         "[grafr-50k-benchmark] profile={} files={} non_empty_loc={} entities={} resolved_relations={} actual_quads={} cold_init_ms={}",
-        if cfg!(debug_assertions) { "debug" } else { "release" },
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        },
         files_indexed,
         non_empty_loc,
         entities_extracted,
@@ -2547,7 +2573,6 @@ fn cold_two_pass_indexing_50k_loc_polyglot_corpus_meets_throughput_budget() {
     );
 }
 
-
 #[test]
 fn release_packaging_manifests_and_workflow_satisfy_cross_platform_v0_1_0_invariants() {
     let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2565,7 +2590,10 @@ fn release_packaging_manifests_and_workflow_satisfy_cross_platform_v0_1_0_invari
         .get("workspace")
         .and_then(|w| w.get("package"))
         .expect("[workspace.package] table in root Cargo.toml");
-    assert_eq!(ws_pkg.get("version").and_then(|v| v.as_str()), Some("0.1.0"));
+    assert_eq!(
+        ws_pkg.get("version").and_then(|v| v.as_str()),
+        Some("0.1.0")
+    );
     for required_meta in ["description", "repository", "homepage", "license"] {
         let val = ws_pkg
             .get(required_meta)
@@ -2649,9 +2677,7 @@ fn release_packaging_manifests_and_workflow_satisfy_cross_platform_v0_1_0_invari
         .expect("[dist] section in dist-workspace.toml");
 
     assert_eq!(
-        dist_cfg
-            .get("cargo-dist-version")
-            .and_then(|v| v.as_str()),
+        dist_cfg.get("cargo-dist-version").and_then(|v| v.as_str()),
         Some("0.34.0"),
         "dist-workspace.toml must pin `cargo-dist-version = \"0.34.0\"`"
     );
@@ -2704,11 +2730,7 @@ fn release_packaging_manifests_and_workflow_satisfy_cross_platform_v0_1_0_invari
         workflow_raw.contains("v*.*.*"),
         "release.yml must trigger on `v*.*.*` version tags"
     );
-    for perm in [
-        "contents: write",
-        "id-token: write",
-        "attestations: write",
-    ] {
+    for perm in ["contents: write", "id-token: write", "attestations: write"] {
         assert!(
             workflow_raw.contains(perm),
             "release.yml must grant `{perm}` permission for GitHub Release & SLSA provenance attestations"

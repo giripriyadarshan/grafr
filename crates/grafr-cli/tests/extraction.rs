@@ -604,20 +604,29 @@ def build_session(dep=Depends()) -> AsyncSession:
 
     // Untracked decoy source files inside vendor, build-artifact, virtualenv, and hidden directories
     // (explicitly NOT listed in .gitignore so walker exclusion itself is exercised).
-    repo.write_file("target/debug/build/generated.rs", "pub fn leaked_target_fn() {}\n");
-    repo.write_file("node_modules/@prisma/client/index.ts", "export class LeakedPrisma {}\n");
-    repo.write_file(".venv/lib/python3.13/site-packages/fastapi.py", "class LeakedFastAPI:\n    pass\n");
-    repo.write_file(".vendor_cache/internal_mirror.py", "def leaked_hidden_vendor():\n    pass\n");
+    repo.write_file(
+        "target/debug/build/generated.rs",
+        "pub fn leaked_target_fn() {}\n",
+    );
+    repo.write_file(
+        "node_modules/@prisma/client/index.ts",
+        "export class LeakedPrisma {}\n",
+    );
+    repo.write_file(
+        ".venv/lib/python3.13/site-packages/fastapi.py",
+        "class LeakedFastAPI:\n    pass\n",
+    );
+    repo.write_file(
+        ".vendor_cache/internal_mirror.py",
+        "def leaked_hidden_vendor():\n    pass\n",
+    );
 
     let summary = repo
         .run_grafr(&["init", "--json"])
         .assert_success()
         .stdout_json();
     assert!(
-        summary["index"]["external_symbols"]
-            .as_u64()
-            .unwrap_or(0)
-            >= 8,
+        summary["index"]["external_symbols"].as_u64().unwrap_or(0) >= 8,
         "expected external symbols in index summary: {summary}"
     );
 
@@ -780,7 +789,8 @@ def valid_py_after() -> int:
         }
         "#,
     );
-    let errored_mods: BTreeSet<String> = errored_rows.into_iter().map(|r| r["mod"].clone()).collect();
+    let errored_mods: BTreeSet<String> =
+        errored_rows.into_iter().map(|r| r["mod"].clone()).collect();
     assert!(errored_mods.contains("urn:grafr:entity:src/wip.rs"));
     assert!(errored_mods.contains("urn:grafr:entity:web/src/wip.ts"));
     assert!(errored_mods.contains("urn:grafr:entity:worker/wip.py"));
@@ -801,7 +811,10 @@ def valid_py_after() -> int:
         }
         "#,
     );
-    let entity_iris: BTreeSet<String> = actual_entities.into_iter().map(|r| r["e"].clone()).collect();
+    let entity_iris: BTreeSet<String> = actual_entities
+        .into_iter()
+        .map(|r| r["e"].clone())
+        .collect();
 
     for expected_sibling in [
         "urn:grafr:entity:src/clean.rs#clean_helper",
@@ -1014,13 +1027,31 @@ def consume_order_paid(event: dict) -> None:
     };
 
     assert_role("urn:grafr:entity:src/http.rs#get_order", "HttpHandler");
-    assert_role("urn:grafr:entity:worker/routes.py#create_order_endpoint", "HttpHandler");
+    assert_role(
+        "urn:grafr:entity:worker/routes.py#create_order_endpoint",
+        "HttpHandler",
+    );
     assert_role("urn:grafr:entity:src/repo.rs#OrderRepository", "Repository");
-    assert_role("urn:grafr:entity:src/repo.rs#OrderRepository::find_by_id", "Repository");
-    assert_role("urn:grafr:entity:web/src/store.ts#saveInvoiceRecord", "Repository");
-    assert_role("urn:grafr:entity:src/events.rs#publish_order_paid", "EventPublisher");
-    assert_role("urn:grafr:entity:web/src/bus.ts#emitInvoiceIssued", "EventPublisher");
-    assert_role("urn:grafr:entity:worker/tasks.py#consume_order_paid", "EventConsumer");
+    assert_role(
+        "urn:grafr:entity:src/repo.rs#OrderRepository::find_by_id",
+        "Repository",
+    );
+    assert_role(
+        "urn:grafr:entity:web/src/store.ts#saveInvoiceRecord",
+        "Repository",
+    );
+    assert_role(
+        "urn:grafr:entity:src/events.rs#publish_order_paid",
+        "EventPublisher",
+    );
+    assert_role(
+        "urn:grafr:entity:web/src/bus.ts#emitInvoiceIssued",
+        "EventPublisher",
+    );
+    assert_role(
+        "urn:grafr:entity:worker/tasks.py#consume_order_paid",
+        "EventConsumer",
+    );
     assert_role(
         "urn:grafr:entity:src/custom_ledger.rs#InHouseJournal::append_journal_frame",
         "Repository",
@@ -1380,10 +1411,7 @@ export class BillingClient {
         ORDER BY ?ent
         "#,
     );
-    let rust_from_iris: Vec<&str> = rust_from_rows
-        .iter()
-        .map(|r| r["ent"].as_str())
-        .collect();
+    let rust_from_iris: Vec<&str> = rust_from_rows.iter().map(|r| r["ent"].as_str()).collect();
     assert_eq!(
         rust_from_iris.len(),
         2,

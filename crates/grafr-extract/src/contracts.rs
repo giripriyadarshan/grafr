@@ -120,7 +120,10 @@ pub fn extract_embedded_sql_contracts(raw_literal: &str) -> Vec<ContractRecord> 
     }
 
     let first_upper = tokens[0].to_ascii_uppercase();
-    if !matches!(first_upper.as_str(), "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "WITH") {
+    if !matches!(
+        first_upper.as_str(),
+        "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "WITH"
+    ) {
         return Vec::new();
     }
 

@@ -53,7 +53,9 @@ pub enum StoreError {
     #[error("SPARQL output serialization error: {0}")]
     OutputFormat(String),
 
-    #[error("mutations to graph '{0}' are forbidden; only vocabulary, semantic, and desired graphs accept write-through updates")]
+    #[error(
+        "mutations to graph '{0}' are forbidden; only vocabulary, semantic, and desired graphs accept write-through updates"
+    )]
     ProtectedGraphMutation(String),
 }
 
@@ -211,7 +213,10 @@ impl GrafrStore {
         }
         let graph_ref = GraphNameRef::NamedNode(NamedNodeRef::new_unchecked(kind.iri()));
         let mut count = 0usize;
-        for item in self.store.quads_for_pattern(None, None, None, Some(graph_ref)) {
+        for item in self
+            .store
+            .quads_for_pattern(None, None, None, Some(graph_ref))
+        {
             let _ = item?;
             count += 1;
         }
@@ -262,10 +267,12 @@ impl GrafrStore {
 
         let actual_ref =
             GraphNameRef::NamedNode(NamedNodeRef::new_unchecked(GraphKind::Actual.iri()));
-        let pre_actual_digest = compute_graph_multiset_digest(
-            self.store
-                .quads_for_pattern(None, None, None, Some(actual_ref)),
-        )?;
+        let pre_actual_digest = compute_graph_multiset_digest(self.store.quads_for_pattern(
+            None,
+            None,
+            None,
+            Some(actual_ref),
+        ))?;
 
         let snap_ontology = self.collect_graph_quads(GraphKind::Ontology)?;
         let snap_vocabulary = self.collect_graph_quads(GraphKind::Vocabulary)?;
@@ -339,9 +346,12 @@ impl GrafrStore {
             ));
         }
 
-        let post_actual_digest = compute_graph_multiset_digest(
-            tx.quads_for_pattern(None, None, None, Some(actual_ref)),
-        )?;
+        let post_actual_digest = compute_graph_multiset_digest(tx.quads_for_pattern(
+            None,
+            None,
+            None,
+            Some(actual_ref),
+        ))?;
         if post_actual_digest != pre_actual_digest {
             return Err(StoreError::ProtectedGraphMutation(
                 GraphKind::Actual.iri().to_string(),
@@ -620,7 +630,10 @@ impl GrafrStore {
     pub fn collect_graph_quads(&self, kind: GraphKind) -> Result<Vec<Quad>, StoreError> {
         let graph_ref = GraphNameRef::NamedNode(NamedNodeRef::new_unchecked(kind.iri()));
         let mut quads = Vec::new();
-        for item in self.store.quads_for_pattern(None, None, None, Some(graph_ref)) {
+        for item in self
+            .store
+            .quads_for_pattern(None, None, None, Some(graph_ref))
+        {
             quads.push(item?);
         }
         quads.sort_by(cmp_quads);

@@ -160,7 +160,11 @@ impl DaemonClient {
             let files_gone = !self.socket_path().exists() && !self.metadata_path().exists();
             #[cfg(not(unix))]
             let files_gone = !self.metadata_path().exists();
-            let lock_free = match fs::OpenOptions::new().read(true).write(true).open(&lock_path) {
+            let lock_free = match fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&lock_path)
+            {
                 Ok(f) => f.try_lock().is_ok(),
                 Err(_) => true,
             };
@@ -231,7 +235,9 @@ impl DaemonClient {
         let response: IpcResponse = serde_json::from_str(&line)?;
         match response {
             IpcResponse::Ok { payload } => Ok(Some(payload)),
-            IpcResponse::Error { code, message } => Err(DaemonClientError::Remote { code, message }),
+            IpcResponse::Error { code, message } => {
+                Err(DaemonClientError::Remote { code, message })
+            }
         }
     }
 
@@ -261,7 +267,9 @@ impl DaemonClient {
     /// upgrades the authenticated IPC socket into an MCP JSON-RPC byte stream, and bridges
     /// process `stdin`/`stdout` without ever opening `.grafr/db/` RocksDB in the client process.
     pub async fn proxy_mcp_stdio(&self, daemon_exe: &Path) -> Result<(), DaemonClientError> {
-        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader as TokioBufReader};
+        use tokio::io::{
+            AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader as TokioBufReader,
+        };
 
         let _ = self.send_or_spawn(daemon_exe, IpcRequest::Status)?;
 
@@ -389,9 +397,15 @@ fn connect_blocking_ipc(
     const ERROR_PIPE_BUSY: i32 = 231;
     let deadline = Instant::now() + Duration::from_millis(500);
     loop {
-        match fs::OpenOptions::new().read(true).write(true).open(pipe_name) {
+        match fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(pipe_name)
+        {
             Ok(file) => return Ok(Some(file)),
-            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline => {
+            Err(err)
+                if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline =>
+            {
                 thread::sleep(Duration::from_millis(5));
             }
             Err(err)
@@ -431,7 +445,9 @@ async fn connect_async_ipc(
     loop {
         match tokio::net::windows::named_pipe::ClientOptions::new().open(pipe_name) {
             Ok(client) => return Ok(client),
-            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline => {
+            Err(err)
+                if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline =>
+            {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             Err(err) => return Err(err),

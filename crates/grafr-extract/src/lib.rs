@@ -463,7 +463,10 @@ mod tests {
         let small_raw = actual_quad_strings(&store);
         assert_eq!(small.graphs.actual, small_raw.len());
         assert_eq!(
-            store.quad_counts().expect("cached quad counts after small diff").actual,
+            store
+                .quad_counts()
+                .expect("cached quad counts after small diff")
+                .actual,
             small_raw.len()
         );
         assert!(
@@ -490,7 +493,10 @@ mod tests {
         let large_raw = actual_quad_strings(&store);
         assert_eq!(large.graphs.actual, large_raw.len());
         assert_eq!(
-            store.quad_counts().expect("cached quad counts after large diff").actual,
+            store
+                .quad_counts()
+                .expect("cached quad counts after large diff")
+                .actual,
             large_raw.len()
         );
         assert!(large_raw.iter().any(|q| q.contains("#replaced_10>")));

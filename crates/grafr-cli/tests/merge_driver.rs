@@ -1101,4 +1101,3 @@ fn installed_grafr_on_path_uses_bare_grafr_while_cargo_target_uses_absolute_path
         "installed `grafr` matching PATH executable must wire bare `grafr` merge driver"
     );
 }
-

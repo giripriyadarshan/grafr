@@ -220,74 +220,74 @@ pub fn get_semantic_context_in_store(
         None
     };
 
-    let (resolved_target_kind, mut seed_entities, seed_concept_iri) =
-        if let Some(c_iri) = candidate_concept_iri
-            && let Some(concept) = concepts_by_iri.get(&c_iri)
+    let (resolved_target_kind, mut seed_entities, seed_concept_iri) = if let Some(c_iri) =
+        candidate_concept_iri
+        && let Some(concept) = concepts_by_iri.get(&c_iri)
+    {
+        let mut seeds: BTreeSet<String> = concept
+            .bound_entities
+            .iter()
+            .filter(|e| snapshot.entities.contains_key(*e))
+            .cloned()
+            .collect();
+        // Also include entities bound to direct narrower child concepts of `c_iri`.
+        for child in concepts_by_iri.values() {
+            if child.broader_iris.contains(&c_iri) {
+                for ent in &child.bound_entities {
+                    if snapshot.entities.contains_key(ent) {
+                        seeds.insert(ent.clone());
+                    }
+                }
+            }
+        }
+        (
+            "domain_concept".to_string(),
+            seeds.into_iter().collect::<Vec<_>>(),
+            Some(c_iri),
+        )
+    } else {
+        let direct_entity = if snapshot.entities.contains_key(trimmed_target)
+            || snapshot.external_symbols.contains_key(trimmed_target)
         {
-            let mut seeds: BTreeSet<String> = concept
-                .bound_entities
-                .iter()
-                .filter(|e| snapshot.entities.contains_key(*e))
-                .cloned()
-                .collect();
-            // Also include entities bound to direct narrower child concepts of `c_iri`.
-            for child in concepts_by_iri.values() {
-                if child.broader_iris.contains(&c_iri) {
-                    for ent in &child.bound_entities {
-                        if snapshot.entities.contains_key(ent) {
-                            seeds.insert(ent.clone());
-                        }
-                    }
-                }
-            }
-            (
-                "domain_concept".to_string(),
-                seeds.into_iter().collect::<Vec<_>>(),
-                Some(c_iri),
-            )
+            Some(trimmed_target.to_string())
+        } else if let Some((p, sym)) = trimmed_target.split_once('#') {
+            let candidate = code_entity_iri(p, sym).as_str().to_string();
+            snapshot
+                .entities
+                .contains_key(&candidate)
+                .then_some(candidate)
         } else {
-            let direct_entity = if snapshot.entities.contains_key(trimmed_target)
-                || snapshot.external_symbols.contains_key(trimmed_target)
-            {
-                Some(trimmed_target.to_string())
-            } else if let Some((p, sym)) = trimmed_target.split_once('#') {
-                let candidate = code_entity_iri(p, sym).as_str().to_string();
-                snapshot
-                    .entities
-                    .contains_key(&candidate)
-                    .then_some(candidate)
-            } else {
-                None
-            };
+            None
+        };
 
-            if let Some(ent_iri) = direct_entity {
-                let mut seeds = vec![ent_iri.clone()];
-                if let Some(children) = snapshot.module_defines.get(&ent_iri) {
-                    for child in children {
-                        if !seeds.contains(child) {
-                            seeds.push(child.clone());
-                        }
+        if let Some(ent_iri) = direct_entity {
+            let mut seeds = vec![ent_iri.clone()];
+            if let Some(children) = snapshot.module_defines.get(&ent_iri) {
+                for child in children {
+                    if !seeds.contains(child) {
+                        seeds.push(child.clone());
                     }
                 }
-                ("code_entity".to_string(), seeds, None)
-            } else {
-                let norm_path = normalize_repo_path(trimmed_target);
-                let dir_prefix = format!("{norm_path}/");
-                let path_matches: Vec<String> = snapshot
-                    .entities
-                    .values()
-                    .filter(|e| e.repo_path == norm_path || e.repo_path.starts_with(&dir_prefix))
-                    .map(|e| e.entity_iri.clone())
-                    .collect();
-
-                if path_matches.is_empty() {
-                    return Err(format!(
-                        "target '{trimmed_target}' did not match any DomainConcept, CodeEntity, or repository path"
-                    ));
-                }
-                ("repo_path".to_string(), path_matches, None)
             }
-        };
+            ("code_entity".to_string(), seeds, None)
+        } else {
+            let norm_path = normalize_repo_path(trimmed_target);
+            let dir_prefix = format!("{norm_path}/");
+            let path_matches: Vec<String> = snapshot
+                .entities
+                .values()
+                .filter(|e| e.repo_path == norm_path || e.repo_path.starts_with(&dir_prefix))
+                .map(|e| e.entity_iri.clone())
+                .collect();
+
+            if path_matches.is_empty() {
+                return Err(format!(
+                    "target '{trimmed_target}' did not match any DomainConcept, CodeEntity, or repository path"
+                ));
+            }
+            ("repo_path".to_string(), path_matches, None)
+        }
+    };
 
     seed_entities.sort();
     seed_entities.dedup();
@@ -915,10 +915,12 @@ impl GraphNeighborhoodSnapshot {
                 continue;
             }
 
-            let ent = entities.entry(subj.clone()).or_insert_with(|| RawActualEntity {
-                entity_iri: subj,
-                ..RawActualEntity::default()
-            });
+            let ent = entities
+                .entry(subj.clone())
+                .or_insert_with(|| RawActualEntity {
+                    entity_iri: subj,
+                    ..RawActualEntity::default()
+                });
 
             if p == RDF_TYPE_IRI {
                 if let Term::NamedNode(ref o) = t.object {
@@ -1013,8 +1015,14 @@ impl GraphNeighborhoodSnapshot {
             }
             let kind = r.kind.unwrap_or_else(|| "dependsOn".to_string());
 
-            adjacency.entry(src.clone()).or_default().insert(dst.clone());
-            adjacency.entry(dst.clone()).or_default().insert(src.clone());
+            adjacency
+                .entry(src.clone())
+                .or_default()
+                .insert(dst.clone());
+            adjacency
+                .entry(dst.clone())
+                .or_default()
+                .insert(src.clone());
             inbound_edges
                 .entry(dst.clone())
                 .or_default()
@@ -1041,8 +1049,14 @@ impl GraphNeighborhoodSnapshot {
                 .unwrap_or_default();
             let shared: Vec<String> = src_keys.intersection(&dst_keys).cloned().collect();
 
-            adjacency.entry(src.clone()).or_default().insert(dst.clone());
-            adjacency.entry(dst.clone()).or_default().insert(src.clone());
+            adjacency
+                .entry(src.clone())
+                .or_default()
+                .insert(dst.clone());
+            adjacency
+                .entry(dst.clone())
+                .or_default()
+                .insert(src.clone());
             inbound_edges
                 .entry(dst.clone())
                 .or_default()
@@ -1066,7 +1080,10 @@ impl GraphNeighborhoodSnapshot {
         }
     }
 
-    fn collect_inbound_callers(&self, target_entities: &BTreeSet<String>) -> Vec<AffectedCallerSummary> {
+    fn collect_inbound_callers(
+        &self,
+        target_entities: &BTreeSet<String>,
+    ) -> Vec<AffectedCallerSummary> {
         let mut out = BTreeSet::new();
         for dst in target_entities {
             let Some(incoming) = self.inbound_edges.get(dst) else {
@@ -1104,7 +1121,9 @@ fn matches_iri_or_module_prefix(actual_iri: &str, pattern_iri: &str) -> bool {
         || actual_iri.starts_with(&format!("{pattern_iri}#"))
 }
 
-pub fn collect_all_shape_files(shapes_dir: &Path) -> Result<Vec<std::path::PathBuf>, std::io::Error> {
+pub fn collect_all_shape_files(
+    shapes_dir: &Path,
+) -> Result<Vec<std::path::PathBuf>, std::io::Error> {
     let mut files = Vec::new();
     if !shapes_dir.is_dir() {
         return Ok(files);

@@ -16,9 +16,7 @@ use grafr_core::iri::{DESIRED_GRAPH_IRI, GR_NAMESPACE, RDF_TYPE_IRI, canonical_p
 use grafr_core::rdf::{RdfError, parse_canonical_trig, serialize_canonical_trig};
 use oxrdf::{GraphName, NamedOrBlankNode, Quad, Term};
 
-use crate::report::{
-    GovernanceReport, GovernanceViolation, GovernanceViolationKind, VerifyError,
-};
+use crate::report::{GovernanceReport, GovernanceViolation, GovernanceViolationKind, VerifyError};
 
 const PROTECTED_SINGLE_FILES: [&str; 3] = [
     ".grafr/config.toml",

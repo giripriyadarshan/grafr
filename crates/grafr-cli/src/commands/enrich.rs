@@ -128,7 +128,10 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
                 estimate.usage.total_tokens,
                 estimate.estimated_cost_usd,
             );
-            eprint!("Proceed with paid {} enrichment? [y/N]: ", estimate.provider);
+            eprint!(
+                "Proceed with paid {} enrichment? [y/N]: ",
+                estimate.provider
+            );
             std::io::stderr().flush()?;
 
             let mut reply = String::new();

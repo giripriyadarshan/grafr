@@ -81,7 +81,10 @@ pub fn run(args: TrustArgs) -> anyhow::Result<()> {
             if json || args.json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
-                println!("Revoked Behavioral Gate trust for {}", report.worktree.display());
+                println!(
+                    "Revoked Behavioral Gate trust for {}",
+                    report.worktree.display()
+                );
             }
             Ok(())
         }

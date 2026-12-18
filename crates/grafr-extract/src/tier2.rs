@@ -2,16 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use grafr_core::iri::{
-    GraphKind, canonical_prefixes, code_entity_iri, gr_node,
-};
+use grafr_core::iri::{GraphKind, canonical_prefixes, code_entity_iri, gr_node};
 use grafr_core::store::GrafrStore;
 use oxrdf::{NamedNode, Quad};
 
 use crate::ExtractError;
-use crate::model::{
-    ContractPolarity, EntityKind, ExtractedFile, ResolutionConfidence, RoleSignal,
-};
+use crate::model::{ContractPolarity, EntityKind, ExtractedFile, ResolutionConfidence, RoleSignal};
 use crate::resolve::Pass2Output;
 
 const DB_PACKAGES: &[&str] = &[

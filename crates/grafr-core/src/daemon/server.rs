@@ -156,8 +156,9 @@ pub struct DaemonSessionGuard {
 pub type BoxedAsyncRead = Box<dyn AsyncRead + Unpin + Send>;
 pub type BoxedAsyncWrite = Box<dyn AsyncWrite + Unpin + Send>;
 pub type HttpRouterFactory = Arc<dyn Fn(DaemonHandle) -> Router + Send + Sync>;
-pub type McpStdioHandler =
-    Arc<dyn Fn(DaemonHandle, BoxedAsyncRead, BoxedAsyncWrite) -> BoxFuture<'static, ()> + Send + Sync>;
+pub type McpStdioHandler = Arc<
+    dyn Fn(DaemonHandle, BoxedAsyncRead, BoxedAsyncWrite) -> BoxFuture<'static, ()> + Send + Sync,
+>;
 
 /// Extension hooks allowing higher-level crates (`grafr-mcp`, `grafr-cli`) to mount `/mcp`
 /// Streamable HTTP, `/api/v1` REST routes, and `stdio` MCP stream handlers onto the daemon.
@@ -589,7 +590,8 @@ where
             } else {
                 let err_resp = IpcResponse::Error {
                     code: "unsupported".to_string(),
-                    message: "MCP stdio stream handler is not configured on this daemon".to_string(),
+                    message: "MCP stdio stream handler is not configured on this daemon"
+                        .to_string(),
                 };
                 let mut encoded = serde_json::to_vec(&err_resp).unwrap_or_default();
                 encoded.push(b'\n');
@@ -1339,7 +1341,9 @@ fn is_loopback_authority_for_port(
 }
 
 fn parse_exact_port(port_str: &str, expected_port: u16) -> bool {
-    !port_str.is_empty() && !port_str.starts_with('0') && port_str.parse::<u16>() == Ok(expected_port)
+    !port_str.is_empty()
+        && !port_str.starts_with('0')
+        && port_str.parse::<u16>() == Ok(expected_port)
 }
 
 #[cfg(unix)]
