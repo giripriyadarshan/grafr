@@ -300,7 +300,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1135,7 +1135,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "blake3",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "libc",
  "notify",
  "notify-debouncer-mini",
