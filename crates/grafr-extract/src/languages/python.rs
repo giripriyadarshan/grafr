@@ -108,9 +108,11 @@ fn collect_python_items<'tree>(
                                 .or_else(|| m.sub_capture("class_name"))
                         });
                         extract_python_definition(
-                            def_node,
-                            Some(child),
-                            def_name,
+                            PyDefInput {
+                                def_node,
+                                decorated_outer: Some(child),
+                                name_node_opt: def_name,
+                            },
                             source,
                             base_offset,
                             class_scope,
@@ -143,9 +145,11 @@ fn collect_python_items<'tree>(
                             .sub_capture("fn_name")
                             .or_else(|| qmatch.sub_capture("class_name"));
                         extract_python_definition(
-                            child,
-                            None,
-                            name_node,
+                            PyDefInput {
+                                def_node: child,
+                                decorated_outer: None,
+                                name_node_opt: name_node,
+                            },
                             source,
                             base_offset,
                             class_scope,
@@ -249,10 +253,14 @@ fn parse_python_import_from_statement(raw: &str, imports: &mut Vec<RawImport>) {
     }
 }
 
-fn extract_python_definition<'tree>(
+struct PyDefInput<'tree> {
     def_node: Node<'tree>,
     decorated_outer: Option<Node<'tree>>,
     name_node_opt: Option<Node<'tree>>,
+}
+
+fn extract_python_definition<'tree>(
+    input: PyDefInput<'tree>,
     source: &str,
     base_offset: usize,
     class_scope: Option<&str>,
@@ -260,6 +268,11 @@ fn extract_python_definition<'tree>(
     imports: &mut Vec<RawImport>,
     out: &mut Vec<PyEntityItem>,
 ) {
+    let PyDefInput {
+        def_node,
+        decorated_outer,
+        name_node_opt,
+    } = input;
     let outer = decorated_outer.unwrap_or(def_node);
     match def_node.kind() {
         "class_definition" => {

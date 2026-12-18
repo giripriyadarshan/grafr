@@ -63,16 +63,13 @@ pub fn extract_ts_or_js_with_queries(
     let query_index = collect_bundled_query_index(bundled_typescript_query(kind), root, source);
     let mut imports = Vec::new();
     let mut items = Vec::new();
-    collect_ts_items(
-        root,
+    let ctx = TsParseCtx {
         source,
-        0,
+        base_offset: 0,
         kind,
-        false,
-        &query_index,
-        &mut imports,
-        &mut items,
-    );
+        query_index: &query_index,
+    };
+    collect_ts_items(root, ctx, false, &mut imports, &mut items);
     if has_parse_error {
         resync_ts_errored_siblings(root, source, 0, kind, &lang, &mut imports, &mut items);
     }
@@ -120,16 +117,27 @@ pub fn extract_ts_or_js_with_queries(
     }
 }
 
-fn collect_ts_items<'tree>(
-    parent: Node<'tree>,
-    source: &str,
+#[derive(Clone, Copy)]
+struct TsParseCtx<'a, 'q, 'tree> {
+    source: &'a str,
     base_offset: usize,
     kind: FileKind,
+    query_index: &'a BundledQueryIndex<'q, 'tree>,
+}
+
+fn collect_ts_items<'tree>(
+    parent: Node<'tree>,
+    ctx: TsParseCtx<'_, '_, 'tree>,
     exported: bool,
-    query_index: &BundledQueryIndex<'_, 'tree>,
     imports: &mut Vec<RawImport>,
     out: &mut Vec<TsEntityItem>,
 ) {
+    let TsParseCtx {
+        source,
+        base_offset,
+        kind,
+        query_index,
+    } = ctx;
     let mut cursor = parent.walk();
     for child in parent.children(&mut cursor) {
         if let Some(qmatch) = query_index.match_for_node(child) {
@@ -146,16 +154,7 @@ fn collect_ts_items<'tree>(
                     if child.child_by_field_name("source").is_some() {
                         parse_ts_reexport_statement(child, source, imports);
                     } else {
-                        collect_ts_items(
-                            child,
-                            source,
-                            base_offset,
-                            kind,
-                            true,
-                            query_index,
-                            imports,
-                            out,
-                        );
+                        collect_ts_items(child, ctx, true, imports, out);
                     }
                 }
                 "type_def" => {
@@ -247,16 +246,7 @@ fn collect_ts_items<'tree>(
                             });
 
                             if let Some(body) = body_node {
-                                collect_ts_class_methods(
-                                    body,
-                                    source,
-                                    base_offset,
-                                    kind,
-                                    &class_name,
-                                    class_vis,
-                                    query_index,
-                                    out,
-                                );
+                                collect_ts_class_methods(body, ctx, &class_name, class_vis, out);
                             }
                         }
                     }
@@ -326,15 +316,7 @@ fn collect_ts_items<'tree>(
                         }
                     }
                     if child.has_error() {
-                        recover_ts_errored_subtree(
-                            child,
-                            source,
-                            base_offset,
-                            kind,
-                            query_index,
-                            imports,
-                            out,
-                        );
+                        recover_ts_errored_subtree(child, ctx, imports, out);
                     }
                 }
                 "var_decl" => {
@@ -348,62 +330,34 @@ fn collect_ts_items<'tree>(
                         out,
                     );
                     if child.has_error() {
-                        recover_ts_errored_subtree(
-                            child,
-                            source,
-                            base_offset,
-                            kind,
-                            query_index,
-                            imports,
-                            out,
-                        );
+                        recover_ts_errored_subtree(child, ctx, imports, out);
                     }
                 }
                 _ => {}
             }
         } else if child.has_error() {
-            recover_ts_errored_subtree(child, source, base_offset, kind, query_index, imports, out);
+            recover_ts_errored_subtree(child, ctx, imports, out);
         }
     }
 }
 
 fn recover_ts_errored_subtree<'tree>(
     node: Node<'tree>,
-    source: &str,
-    base_offset: usize,
-    kind: FileKind,
-    query_index: &BundledQueryIndex<'_, 'tree>,
+    ctx: TsParseCtx<'_, '_, 'tree>,
     imports: &mut Vec<RawImport>,
     out: &mut Vec<TsEntityItem>,
 ) {
+    let TsParseCtx { query_index, .. } = ctx;
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         if let Some(qmatch) = query_index.match_for_node(child) {
             match qmatch.tag {
                 "export" => {
-                    collect_ts_items(
-                        child,
-                        source,
-                        base_offset,
-                        kind,
-                        true,
-                        query_index,
-                        imports,
-                        out,
-                    );
+                    collect_ts_items(child, ctx, true, imports, out);
                     continue;
                 }
                 "class_def" | "type_def" | "callable" | "callable_sig" => {
-                    collect_ts_items(
-                        node,
-                        source,
-                        base_offset,
-                        kind,
-                        false,
-                        query_index,
-                        imports,
-                        out,
-                    );
+                    collect_ts_items(node, ctx, false, imports, out);
                     return;
                 }
                 _ => {}
@@ -416,26 +370,10 @@ fn recover_ts_errored_subtree<'tree>(
             | "object"
             | "expression_statement"
             | "parenthesized_expression" => {
-                recover_ts_errored_subtree(
-                    child,
-                    source,
-                    base_offset,
-                    kind,
-                    query_index,
-                    imports,
-                    out,
-                );
+                recover_ts_errored_subtree(child, ctx, imports, out);
             }
             _ if child.has_error() => {
-                recover_ts_errored_subtree(
-                    child,
-                    source,
-                    base_offset,
-                    kind,
-                    query_index,
-                    imports,
-                    out,
-                );
+                recover_ts_errored_subtree(child, ctx, imports, out);
             }
             _ => {}
         }
@@ -629,9 +567,13 @@ fn resync_ts_errored_siblings(
                 let sub_root = sub_tree.root_node();
                 let sub_index =
                     collect_bundled_query_index(bundled_typescript_query(kind), sub_root, suffix);
-                collect_ts_items(
-                    sub_root, suffix, next_base, kind, false, &sub_index, imports, entities,
-                );
+                let sub_ctx = TsParseCtx {
+                    source: suffix,
+                    base_offset: next_base,
+                    kind,
+                    query_index: &sub_index,
+                };
+                collect_ts_items(sub_root, sub_ctx, false, imports, entities);
                 if sub_root.has_error() {
                     resync_ts_errored_siblings(
                         sub_root, suffix, next_base, kind, lang, imports, entities,
@@ -766,14 +708,17 @@ fn parse_ts_import_clause(clause: &str, module_spec: &str, imports: &mut Vec<Raw
 
 fn collect_ts_class_methods<'tree>(
     body: Node<'tree>,
-    source: &str,
-    base_offset: usize,
-    kind: FileKind,
+    ctx: TsParseCtx<'_, '_, 'tree>,
     class_name: &str,
     class_vis: Visibility,
-    query_index: &BundledQueryIndex<'_, 'tree>,
     out: &mut Vec<TsEntityItem>,
 ) {
+    let TsParseCtx {
+        source,
+        base_offset,
+        kind,
+        query_index,
+    } = ctx;
     let mut cursor = body.walk();
     for member in body.children(&mut cursor) {
         if let Some(qmatch) = query_index.match_for_node(member)

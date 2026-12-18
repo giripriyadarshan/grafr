@@ -1358,6 +1358,7 @@ fn full_toml_secret_validation_secret_cli_status_mcp_eof_and_store_update_safety
             .expect("make .grafr read-only");
         let is_read_only = std::fs::OpenOptions::new()
             .create(true)
+            .truncate(true)
             .write(true)
             .open(grafr_dir.join(".probe_ro"))
             .is_err();

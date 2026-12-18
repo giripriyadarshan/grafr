@@ -757,8 +757,9 @@ fn compute_graph_multiset_digest(
         for (acc, byte) in xor.iter_mut().zip(hash.iter()) {
             *acc ^= *byte;
         }
-        for (lane, chunk) in sum.iter_mut().zip(hash.chunks_exact(8)) {
-            let word = u64::from_le_bytes(chunk.try_into().expect("8-byte BLAKE3 chunk"));
+        let (chunks, _) = hash.as_chunks::<8>();
+        for (lane, chunk) in sum.iter_mut().zip(chunks) {
+            let word = u64::from_le_bytes(*chunk);
             *lane = lane.wrapping_add(word);
         }
     }

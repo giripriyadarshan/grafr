@@ -199,8 +199,7 @@ fn collect_rust_items<'tree>(
                                 &qualified_name,
                                 visibility,
                                 query_index,
-                                &mut acc.route_handlers,
-                                &mut acc.items,
+                                acc,
                             );
                         }
                     }
@@ -216,10 +215,12 @@ fn collect_rust_items<'tree>(
                             child,
                             name_opt,
                             source,
-                            scope_prefix,
-                            None,
-                            None,
-                            &attrs,
+                            &RustFnContext {
+                                scope_prefix,
+                                enclosing_type: None,
+                                default_vis: None,
+                                attrs: &attrs,
+                            },
                             &mut acc.route_handlers,
                         )
                     {
@@ -283,10 +284,12 @@ fn collect_rust_items<'tree>(
                                         member,
                                         name_opt,
                                         source,
-                                        &impl_scope,
-                                        Some(&impl_type),
-                                        None,
-                                        &attrs,
+                                        &RustFnContext {
+                                            scope_prefix: &impl_scope,
+                                            enclosing_type: Some(&impl_type),
+                                            default_vis: None,
+                                            attrs: &attrs,
+                                        },
                                         &mut acc.route_handlers,
                                     ) {
                                         entity
@@ -466,8 +469,7 @@ fn collect_rust_trait_methods<'tree>(
     trait_qualified: &str,
     trait_vis: Visibility,
     query_index: &BundledQueryIndex<'_, 'tree>,
-    route_handlers: &mut BTreeMap<String, Vec<String>>,
-    out: &mut Vec<RustEntityItem>,
+    acc: &mut RustCollectAcc,
 ) {
     let mut cursor = body.walk();
     for member in body.children(&mut cursor) {
@@ -483,13 +485,15 @@ fn collect_rust_trait_methods<'tree>(
                     member,
                     name_opt,
                     source,
-                    trait_qualified,
-                    Some(trait_qualified),
-                    Some(trait_vis),
-                    &[],
-                    route_handlers,
+                    &RustFnContext {
+                        scope_prefix: trait_qualified,
+                        enclosing_type: Some(trait_qualified),
+                        default_vis: Some(trait_vis),
+                        attrs: &[],
+                    },
+                    &mut acc.route_handlers,
                 ) {
-                    out.push(RustEntityItem {
+                    acc.items.push(RustEntityItem {
                         entity,
                         span: (
                             base_offset + member.start_byte(),
@@ -510,7 +514,7 @@ fn collect_rust_trait_methods<'tree>(
                             node_text(member, source).trim_end_matches(';'),
                             FileKind::Rust,
                         );
-                        out.push(RustEntityItem {
+                        acc.items.push(RustEntityItem {
                             entity: ExtractedEntity {
                                 qualified_name: qualify(trait_qualified, &short_name),
                                 short_name,
@@ -538,16 +542,26 @@ fn collect_rust_trait_methods<'tree>(
     }
 }
 
+struct RustFnContext<'a> {
+    scope_prefix: &'a str,
+    enclosing_type: Option<&'a str>,
+    default_vis: Option<Visibility>,
+    attrs: &'a [String],
+}
+
 fn extract_rust_function(
     node: Node<'_>,
     name_node_opt: Option<Node<'_>>,
     source: &str,
-    scope_prefix: &str,
-    enclosing_type: Option<&str>,
-    default_vis: Option<Visibility>,
-    attrs: &[String],
+    ctx: &RustFnContext<'_>,
     route_handlers: &mut BTreeMap<String, Vec<String>>,
 ) -> Option<ExtractedEntity> {
+    let RustFnContext {
+        scope_prefix,
+        enclosing_type,
+        default_vis,
+        attrs,
+    } = *ctx;
     let name_node = name_node_opt.or_else(|| node.child_by_field_name("name"))?;
     let short_name = node_text(name_node, source).trim().to_string();
     if short_name.is_empty() {

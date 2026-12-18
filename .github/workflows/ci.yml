@@ -50,8 +50,16 @@ jobs:
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Check Rust formatting (`cargo fmt`)
+        run: cargo fmt --all -- --check
+
+      - name: Lint Rust workspace (`cargo clippy`)
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run Rust workspace tests
         run: cargo test --workspace

@@ -195,6 +195,33 @@ async fn proxy_to_vite(base_url: &str, uri: &Uri, req_headers: &HeaderMap) -> Re
     }
 }
 
+fn render_spa_path(path: &str, strict_not_found: bool) -> Response {
+    if let Some(asset) = get_embedded_spa_asset(path) {
+        return asset_into_response(asset);
+    }
+    if !strict_not_found && let Some(index) = get_embedded_spa_asset("index.html") {
+        return asset_into_response(index);
+    }
+    (StatusCode::NOT_FOUND, "not found").into_response()
+}
+
+fn asset_into_response(asset: SpaAsset) -> Response {
+    let cache_control = if asset.immutable {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, asset.content_type),
+            (header::CACHE_CONTROL, cache_control),
+        ],
+        asset.bytes.into_owned(),
+    )
+        .into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,31 +289,4 @@ mod tests {
 
         server.abort();
     }
-}
-
-fn render_spa_path(path: &str, strict_not_found: bool) -> Response {
-    if let Some(asset) = get_embedded_spa_asset(path) {
-        return asset_into_response(asset);
-    }
-    if !strict_not_found && let Some(index) = get_embedded_spa_asset("index.html") {
-        return asset_into_response(index);
-    }
-    (StatusCode::NOT_FOUND, "not found").into_response()
-}
-
-fn asset_into_response(asset: SpaAsset) -> Response {
-    let cache_control = if asset.immutable {
-        "public, max-age=31536000, immutable"
-    } else {
-        "no-cache"
-    };
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, asset.content_type),
-            (header::CACHE_CONTROL, cache_control),
-        ],
-        asset.bytes.into_owned(),
-    )
-        .into_response()
 }
