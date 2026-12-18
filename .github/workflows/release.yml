@@ -57,7 +57,7 @@ jobs:
           echo "EOF" >> "$GITHUB_OUTPUT"
 
       - name: Upload dist plan manifest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-plan-manifest
           path: dist-manifest.json
@@ -159,7 +159,7 @@ jobs:
           subject-path: "target/distrib/*"
 
       - name: Upload platform release archives
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: artifacts-${{ matrix.target }}
           path: target/distrib/*
@@ -237,7 +237,7 @@ jobs:
           ls -lh target/packages
 
       - name: Upload Linux packages artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-packages
           path: target/packages/*
@@ -287,7 +287,7 @@ jobs:
           path: target/distrib
 
       - name: Upload global installers, Linux packages, and Homebrew formula artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: global-installers
           path: target/distrib/*
