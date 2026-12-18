@@ -1,0 +1,63 @@
+# Runs the Visual Graph Studio typecheck/build, Rust workspace test suite, and Studio Vitest
+# suite (including the live-daemon integration test) on pushes to main and pull requests.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test (Rust + Studio)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang libclang-dev cmake pkg-config
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Studio dependencies
+        run: npm --prefix web ci
+
+      - name: Typecheck and build Studio bundle (`web/dist`)
+        run: npm --prefix web run build
+
+      - name: Run Studio unit tests
+        run: npm --prefix web test -- src/StudioApp.test.tsx
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Ensure `grafr` debug binary is built for live Studio tests
+        run: cargo build --bin grafr
+
+      - name: Run Studio test suite (unit + live daemon)
+        run: npm --prefix web test
