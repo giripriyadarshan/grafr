@@ -37,7 +37,7 @@ When a human really does want to change a Governance Artifact before committing,
 1. Re-indexes changed files into `graph:actual` and re-runs Tier-2 materialization.
 2. Evaluates every Change Operation in the active [Change Plan](change-plans.md). Each
    `RequireEntity`, `RequireRelation`, and `ForbidRelation` must be satisfied.
-3. Validates the graphs against every SHACL shapes file in `.grafr/shapes/` using `rudof`.
+3. Validates the graphs against every SHACL shapes file in `.grafr/shapes/` using `shacl-rust`.
    Any `sh:Violation` fails the gate.
 
 Only **resolved** structural relations are considered by default. Use `--include-heuristic`

@@ -37,9 +37,8 @@ rmcp = { version = "3.16.0", default-features = false, features = [
 ] }
 schemars = "1.2.3"
 
-# Native SHACL Validation (use `shacl` + `rudof_rdf` directly instead of umbrella `rudof_lib`)
-rudof_rdf = { version = "0.3.49", default-features = false, features = ["sparql"] }
-shacl = "0.3.49"
+# Native SHACL Validation (SHACL Core + SHACL-SPARQL on Oxigraph, strict W3C RDF 1.1)
+shacl-rust = "0.2.12"
 
 # RDF 1.1 Quadstore, SPARQL 1.1 & Turtle/TriG Serialization (strict W3C RDF 1.1, no rdf-12)
 oxigraph = "0.5.14"

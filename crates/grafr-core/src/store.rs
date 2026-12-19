@@ -990,14 +990,6 @@ pub fn term_to_sparql_json(term: &Term) -> serde_json::Value {
             "value": bnode.as_str(),
         }),
         Term::Literal(lit) => literal_to_sparql_json(lit),
-        Term::Triple(triple) => serde_json::json!({
-            "type": "triple",
-            "value": {
-                "subject": triple.subject.to_string(),
-                "predicate": triple.predicate.to_string(),
-                "object": triple.object.to_string(),
-            },
-        }),
     }
 }
 
