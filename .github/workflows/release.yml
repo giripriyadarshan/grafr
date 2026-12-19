@@ -300,7 +300,7 @@ jobs:
 
       - name: Publish GitHub Release artifacts and installers
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.plan.outputs.tag }}
           generate_release_notes: true
