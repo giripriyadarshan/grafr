@@ -1,4 +1,4 @@
-//! SHACL Architectural Invariant evaluation via `shacl` + `rudof_rdf` with `Resolved` vs `Heuristic` filtering.
+//! SHACL Architectural Invariant evaluation via `shacl-rust` with `Resolved` vs `Heuristic` filtering.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -7,17 +7,14 @@ use std::path::Path;
 use grafr_core::daemon::client::DaemonClient;
 use grafr_core::daemon::protocol::{IpcPayload, IpcRequest};
 use grafr_core::daemon::server::WorktreeIndexer;
-use grafr_core::iri::{GR_NAMESPACE, GraphKind, RDF_TYPE_IRI, canonical_prefixes, gr_node};
+use grafr_core::iri::{
+    GR_NAMESPACE, GraphKind, RDF_TYPE_IRI, SHACL_NAMESPACE, canonical_prefixes, gr_node,
+};
 use grafr_core::rdf::{parse_canonical_trig, parse_canonical_turtle, serialize_canonical_turtle};
 use grafr_core::store::{GrafrStore, SparqlOutputFormat};
-use oxrdf::{NamedNode, NamedOrBlankNode, Term, Triple};
-use rudof_rdf::rdf_core::RDFFormat;
-use rudof_rdf::rdf_impl::{OxigraphInMemory, ReaderMode};
-use shacl::ir::IRSchema;
-use shacl::types::Severity;
-use shacl::validator::processor::{GraphValidation, ShaclProcessor};
-use shacl::validator::store::Graph;
-use shacl::validator::{ShaclConfig, ShaclValidationMode};
+use oxrdf::{Graph, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term, TermRef, Triple};
+use shacl_rust::validation::dataset::ValidationDataset;
+use shacl_rust::{Path as ShaclPath, PathElement, parse_shapes, sh, validate};
 
 use crate::VerifyBackend;
 use crate::plan::{EvaluatedPlanOperation, evaluate_change_plan_from_triples};
@@ -567,62 +564,99 @@ fn kind_is_calls(kind: Option<&str>) -> bool {
     })
 }
 
+fn format_term_ref(term: TermRef<'_>) -> String {
+    match term {
+        TermRef::NamedNode(nn) => nn.as_str().to_string(),
+        TermRef::BlankNode(bn) => format!("_:{}", bn.as_str()),
+        TermRef::Literal(lit) => lit.to_string(),
+    }
+}
+
+fn format_named_or_blank_ref(node: NamedOrBlankNodeRef<'_>) -> String {
+    match node {
+        NamedOrBlankNodeRef::NamedNode(nn) => nn.as_str().to_string(),
+        NamedOrBlankNodeRef::BlankNode(bn) => format!("_:{}", bn.as_str()),
+    }
+}
+
+fn format_path_element(element: &PathElement<'_>) -> String {
+    match element {
+        PathElement::Iri(iri) => iri.as_str().to_string(),
+        PathElement::Inverse(iri) => format!("^({})", iri.as_str()),
+        PathElement::ZeroOrMore(inner) => format!("({}*)", format_path_element(inner)),
+        PathElement::OneOrMore(inner) => format!("({}+)", format_path_element(inner)),
+        PathElement::ZeroOrOne(inner) => format!("({}?)", format_path_element(inner)),
+        PathElement::Alternative(alts) => {
+            let rendered: Vec<String> = alts.iter().map(format_path_element).collect();
+            format!("({})", rendered.join(" | "))
+        }
+    }
+}
+
+fn format_shacl_path(path: &ShaclPath<'_>) -> String {
+    let elements = path.get_elements();
+    if elements.len() == 1 {
+        return format_path_element(&elements[0]);
+    }
+    let rendered: Vec<String> = elements.iter().map(format_path_element).collect();
+    format!("({})", rendered.join(" / "))
+}
+
 fn run_shacl_validation(
     data_ttl: String,
     shapes_ttl: String,
 ) -> Result<Vec<ShaclViolation>, VerifyError> {
-    let data_graph =
-        OxigraphInMemory::from_str(&data_ttl, &RDFFormat::Turtle, None, &ReaderMode::default())
-            .map_err(|err| {
-                VerifyError::ShaclEngine(format!("failed loading data into SHACL engine: {err}"))
-            })?;
+    let data_triples = parse_canonical_turtle(&data_ttl, "shacl data graph").map_err(|err| {
+        VerifyError::ShaclEngine(format!("failed loading data into SHACL engine: {err}"))
+    })?;
+    let mut data_graph = Graph::new();
+    for triple in &data_triples {
+        data_graph.insert(triple.as_ref());
+    }
 
-    let graph = Graph::try_from(data_graph).map_err(|err| {
-        VerifyError::ShaclEngine(format!("failed building SHACL data graph: {err}"))
+    let shape_triples = parse_canonical_turtle(&shapes_ttl, "shacl shapes graph")
+        .map_err(|err| VerifyError::ShaclEngine(format!("failed loading SHACL shapes: {err}")))?;
+    let mut shapes_graph = Graph::new();
+    for triple in &shape_triples {
+        shapes_graph.insert(triple.as_ref());
+    }
+
+    let dataset = ValidationDataset::from_graphs(data_graph, shapes_graph).map_err(|err| {
+        VerifyError::ShaclEngine(format!("failed building SHACL validation dataset: {err}"))
     })?;
 
-    let schema = IRSchema::from_str(
-        &shapes_ttl,
-        &RDFFormat::Turtle,
-        None,
-        &ReaderMode::default(),
-    )
-    .map_err(|err| VerifyError::ShaclEngine(format!("failed loading SHACL shapes: {err}")))?;
+    let shapes = parse_shapes(dataset.shapes_graph())
+        .map_err(|err| VerifyError::ShaclEngine(format!("failed loading SHACL shapes: {err}")))?;
 
-    let mut validator = GraphValidation::new(graph);
-    let report = ShaclProcessor::validate(
-        &mut validator,
-        &schema,
-        &ShaclValidationMode::Native,
-        &ShaclConfig::default(),
-    )
-    .map_err(|err| VerifyError::ShaclEngine(format!("failed executing SHACL validation: {err}")))?;
-
-    if report.conforms() {
+    let report = validate(&dataset, &shapes);
+    if *report.get_conforms() {
         return Ok(Vec::new());
     }
 
     let mut violations = Vec::new();
-    for res in report.results() {
-        if res.severity() != &Severity::Violation {
+    for res in report.get_results() {
+        if res.severity() != sh::VIOLATION {
             continue;
         }
         let message = res
-            .message()
-            .get(None)
-            .cloned()
-            .or_else(|| {
-                let rendered = res.message().to_string();
-                (!rendered.trim().is_empty()).then_some(rendered)
-            })
+            .messages()
+            .iter()
+            .map(|m| m.trim())
+            .find(|m| !m.is_empty())
+            .map(ToString::to_string)
             .unwrap_or_else(|| "Architectural Invariant violated".to_string());
 
+        let constraint_component = res
+            .source_constraint_component()
+            .map(|nn| nn.as_str().to_string())
+            .unwrap_or_else(|| format!("{SHACL_NAMESPACE}ConstraintComponent"));
+
         violations.push(ShaclViolation {
-            focus_node: res.focus_node().to_string(),
-            source_shape: res.source().map(ToString::to_string),
-            result_path: res.path().map(ToString::to_string),
-            value: res.value().map(ToString::to_string),
-            constraint_component: res.constraint_component().to_string(),
+            focus_node: format_term_ref(res.focus_node()),
+            source_shape: Some(format_named_or_blank_ref(res.source_shape())),
+            result_path: res.result_path().map(format_shacl_path),
+            value: res.value().map(format_term_ref),
+            constraint_component,
             severity: "Violation".to_string(),
             message,
         });
@@ -634,4 +668,202 @@ fn run_shacl_validation(
             .then_with(|| a.message.cmp(&b.message))
     });
     Ok(violations)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shapes::{ForbiddenDependencyTarget, ShapeTemplate, generate_template_triples};
+    use grafr_core::scaffold::starter_shacl_triples;
+
+    fn serialize_shapes(triples: &[Triple]) -> String {
+        serialize_canonical_turtle(triples, &canonical_prefixes()).expect("serialize shapes")
+    }
+
+    #[test]
+    fn starter_property_shape_reports_bare_iris_for_min_count_violation() {
+        let shapes_ttl = serialize_shapes(&starter_shacl_triples());
+        let data_ttl = r#"@prefix gr: <https://grafr.dev/ontology/core#> .
+<urn:grafr:binding:missing_concept> a gr:SemanticBinding ;
+    gr:subjectEntity <urn:grafr:entity:src/lib.rs#fn_a> .
+"#
+        .to_string();
+
+        let violations =
+            run_shacl_validation(data_ttl, shapes_ttl).expect("SHACL validation should succeed");
+        assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+        let v = &violations[0];
+        assert_eq!(v.focus_node, "urn:grafr:binding:missing_concept");
+        assert_eq!(
+            v.source_shape.as_deref(),
+            Some("https://grafr.dev/ontology/core#SemanticBindingConceptPropertyShape")
+        );
+        assert_eq!(
+            v.result_path.as_deref(),
+            Some("https://grafr.dev/ontology/core#boundConcept")
+        );
+        assert_eq!(
+            v.constraint_component,
+            "http://www.w3.org/ns/shacl#MinCountConstraintComponent"
+        );
+        assert_eq!(v.severity, "Violation");
+    }
+
+    #[test]
+    fn filters_warning_and_info_severities_while_reporting_violations() {
+        let shapes_ttl = r#"@prefix gr: <https://grafr.dev/ontology/core#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+gr:WarnShape a sh:NodeShape ;
+    sh:targetClass gr:Module ;
+    sh:property gr:WarnRepoPathProp .
+
+gr:WarnRepoPathProp a sh:PropertyShape ;
+    sh:severity sh:Warning ;
+    sh:path gr:repoPath ;
+    sh:minCount 1 .
+
+gr:InfoShape a sh:NodeShape ;
+    sh:targetClass gr:Module ;
+    sh:property gr:InfoDescProp .
+
+gr:InfoDescProp a sh:PropertyShape ;
+    sh:severity sh:Info ;
+    sh:path gr:description ;
+    sh:minCount 1 .
+
+gr:ErrorShape a sh:NodeShape ;
+    sh:targetClass gr:Module ;
+    sh:property gr:ErrorLabelProp .
+
+gr:ErrorLabelProp a sh:PropertyShape ;
+    sh:severity sh:Violation ;
+    sh:path gr:qualifiedName ;
+    sh:minCount 1 .
+"#
+        .to_string();
+
+        let data_ttl = r#"@prefix gr: <https://grafr.dev/ontology/core#> .
+<urn:grafr:entity:src/a.rs> a gr:Module .
+"#
+        .to_string();
+
+        let violations =
+            run_shacl_validation(data_ttl, shapes_ttl).expect("SHACL validation should succeed");
+        assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+        assert_eq!(violations[0].focus_node, "urn:grafr:entity:src/a.rs");
+        assert_eq!(
+            violations[0].source_shape.as_deref(),
+            Some("https://grafr.dev/ontology/core#ErrorLabelProp")
+        );
+        assert_eq!(violations[0].severity, "Violation");
+    }
+
+    #[test]
+    fn builtin_sparql_templates_validate_violating_and_conforming_graphs() {
+        // 1. NoCircularModules
+        let (_, cycle_triples) =
+            generate_template_triples(&ShapeTemplate::NoCircularModules).expect("cycle template");
+        let cycle_shapes = serialize_shapes(&cycle_triples);
+        let cycle_bad = r#"@prefix gr: <https://grafr.dev/ontology/core#> .
+<urn:grafr:entity:src/a.rs> a gr:Module ; gr:dependsOn <urn:grafr:entity:src/b.rs> .
+<urn:grafr:entity:src/b.rs> a gr:Module ; gr:dependsOn <urn:grafr:entity:src/a.rs> .
+"#
+        .to_string();
+        let cycle_ok = r#"@prefix gr: <https://grafr.dev/ontology/core#> .
+<urn:grafr:entity:src/a.rs> a gr:Module ; gr:dependsOn <urn:grafr:entity:src/b.rs> .
+<urn:grafr:entity:src/b.rs> a gr:Module .
+"#
+        .to_string();
+        let cycle_violations =
+            run_shacl_validation(cycle_bad, cycle_shapes.clone()).expect("validate cycle bad");
+        assert_eq!(cycle_violations.len(), 2, "{cycle_violations:?}");
+        assert_eq!(cycle_violations[0].focus_node, "urn:grafr:entity:src/a.rs");
+        assert_eq!(cycle_violations[1].focus_node, "urn:grafr:entity:src/b.rs");
+        assert_eq!(
+            cycle_violations[0].message,
+            "Circular module dependency detected"
+        );
+        assert!(
+            run_shacl_validation(cycle_ok, cycle_shapes)
+                .expect("validate cycle ok")
+                .is_empty()
+        );
+
+        // 2. ForbidLayerDependency
+        let (_, forbid_triples) =
+            generate_template_triples(&ShapeTemplate::ForbidLayerDependency {
+                from_prefix: "src/domain".to_string(),
+                target: ForbiddenDependencyTarget::ModulePrefix("src/infra".to_string()),
+            })
+            .expect("forbid template");
+        let forbid_shapes = serialize_shapes(&forbid_triples);
+        let forbid_bad = r#"@prefix gr: <https://grafr.dev/ontology/core#> .
+<urn:grafr:entity:src/domain/order.rs> a gr:Module ;
+    gr:dependsOn <urn:grafr:entity:src/infra/db.rs> .
+<urn:grafr:entity:src/infra/db.rs> a gr:Module .
+"#
+        .to_string();
+        let forbid_ok = r#"@prefix gr: <https://grafr.dev/ontology/core#> .
+<urn:grafr:entity:src/app/handler.rs> a gr:Module ;
+    gr:dependsOn <urn:grafr:entity:src/infra/db.rs> .
+<urn:grafr:entity:src/infra/db.rs> a gr:Module .
+"#
+        .to_string();
+        let forbid_violations =
+            run_shacl_validation(forbid_bad, forbid_shapes.clone()).expect("validate forbid bad");
+        assert_eq!(forbid_violations.len(), 1, "{forbid_violations:?}");
+        assert_eq!(
+            forbid_violations[0].focus_node,
+            "urn:grafr:entity:src/domain/order.rs"
+        );
+        assert_eq!(
+            forbid_violations[0].message,
+            "Forbidden dependency from layer/module 'src/domain' to layer/module 'src/infra'"
+        );
+        assert!(
+            run_shacl_validation(forbid_ok, forbid_shapes)
+                .expect("validate forbid ok")
+                .is_empty()
+        );
+
+        // 3. RequirePublicEndpointCuratedConcept
+        let (_, ep_triples) =
+            generate_template_triples(&ShapeTemplate::RequirePublicEndpointCuratedConcept)
+                .expect("endpoint template");
+        let ep_shapes = serialize_shapes(&ep_triples);
+        let ep_bad = r#"@prefix gr: <https://grafr.dev/ontology/core#> .
+<urn:grafr:entity:src/api.rs#create> a gr:Endpoint ;
+    gr:visibility "public" .
+"#
+        .to_string();
+        let ep_ok = r#"@prefix gr: <https://grafr.dev/ontology/core#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+<urn:grafr:entity:src/api.rs#create> a gr:Endpoint ;
+    gr:visibility "public" .
+<urn:grafr:concept:orders> a skos:Concept ;
+    gr:curationState "curated" .
+<urn:grafr:binding:create> a gr:SemanticBinding ;
+    gr:subjectEntity <urn:grafr:entity:src/api.rs#create> ;
+    gr:boundConcept <urn:grafr:concept:orders> ;
+    gr:curationState "curated" .
+"#
+        .to_string();
+        let ep_violations =
+            run_shacl_validation(ep_bad, ep_shapes.clone()).expect("validate endpoint bad");
+        assert_eq!(ep_violations.len(), 1, "{ep_violations:?}");
+        assert_eq!(
+            ep_violations[0].focus_node,
+            "urn:grafr:entity:src/api.rs#create"
+        );
+        assert_eq!(
+            ep_violations[0].message,
+            "Public gr:Endpoint must have a Curated Domain Concept Semantic Binding"
+        );
+        assert!(
+            run_shacl_validation(ep_ok, ep_shapes)
+                .expect("validate endpoint ok")
+                .is_empty()
+        );
+    }
 }

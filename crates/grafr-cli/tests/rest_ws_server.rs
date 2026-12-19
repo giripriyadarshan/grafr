@@ -2131,7 +2131,7 @@ async fn hierarchy_shacl_cache_reuses_violations_across_requests_and_invalidates
     let s2 = shacl_cache_stats_for_worktree(repo.path());
     assert_eq!(
         s2.misses, s1.misses,
-        "repeated hierarchy drill-downs/lens switches must hit SHACL cache without re-running rudof"
+        "repeated hierarchy drill-downs/lens switches must hit SHACL cache without re-running SHACL validation"
     );
     assert_eq!(s2.hits, s1.hits + 3);
 
