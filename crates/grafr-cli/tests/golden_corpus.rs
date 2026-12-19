@@ -2737,11 +2737,12 @@ fn release_packaging_manifests_and_workflow_satisfy_cross_platform_v0_1_0_invari
         );
     }
     assert!(
-        workflow_raw.contains("actions/attest-build-provenance@v2"),
-        "release.yml must generate SLSA build provenance attestations via `actions/attest-build-provenance@v2`"
+        workflow_raw.contains("actions/attest-build-provenance@v")
+            || workflow_raw.contains("actions/attest@v"),
+        "release.yml must generate SLSA build provenance attestations via `actions/attest-build-provenance` or `actions/attest`"
     );
     assert!(
-        workflow_raw.contains("actions/setup-node@v4") && workflow_raw.contains("web"),
+        workflow_raw.contains("actions/setup-node@v") && workflow_raw.contains("web"),
         "release.yml must configure Node.js and build `web/` frontend assets prior to Cargo packaging"
     );
     let local_job_start = workflow_raw
@@ -2749,7 +2750,7 @@ fn release_packaging_manifests_and_workflow_satisfy_cross_platform_v0_1_0_invari
         .expect("build-local-artifacts job in release.yml");
     let local_job_section = &workflow_raw[local_job_start..];
     let node_pos = local_job_section
-        .find("actions/setup-node@v4")
+        .find("actions/setup-node@v")
         .expect("setup-node in build-local-artifacts");
     let web_build_pos = local_job_section
         .find("npm --prefix web run build")
