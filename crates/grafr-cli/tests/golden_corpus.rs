@@ -2722,6 +2722,31 @@ fn release_packaging_manifests_and_workflow_satisfy_cross_platform_invariants() 
         );
     }
 
+    if ws_pkg.get("license").is_none() && ws_pkg.get("license-file").is_some() {
+        assert_eq!(
+            dist_cfg.get("auto-includes").and_then(|v| v.as_bool()),
+            Some(false),
+            "dist-workspace.toml must set `auto-includes = false` when using workspace `license-file` (cargo-dist 0.34.0 bug)"
+        );
+        let includes: BTreeSet<&str> = dist_cfg
+            .get("include")
+            .and_then(|v| v.as_array())
+            .expect("`include` array in dist-workspace.toml when `auto-includes = false`")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        for asset in ["README.md", "LICENSE"] {
+            assert!(
+                includes.contains(asset),
+                "dist-workspace.toml `include` must contain `{asset}`; actual={includes:?}"
+            );
+            assert!(
+                workspace_root.join(asset).is_file(),
+                "included release asset `{asset}` must exist at workspace root"
+            );
+        }
+    }
+
     // 4. Validate `.github/workflows/release.yml` (tag trigger, Node.js `web/` build before cargo,
     // all 5 targets, installers, SLSA build provenance attestations, and required permissions).
     let workflow_path = workspace_root.join(".github/workflows/release.yml");
