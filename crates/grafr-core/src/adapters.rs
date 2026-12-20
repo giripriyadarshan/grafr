@@ -87,6 +87,8 @@ pub struct EnrichmentResponse {
 pub enum LlmProviderError {
     #[error("missing credentials for LLM provider '{provider}'")]
     MissingCredentials { provider: String },
+    #[error("LLM provider '{provider}' is forbidden on this surface: {message}")]
+    Forbidden { provider: String, message: String },
     #[error("LLM provider '{provider}' request failed: {message}")]
     Transport { provider: String, message: String },
     #[error("LLM provider '{provider}' returned invalid structured output: {message}")]
@@ -158,7 +160,10 @@ where
     F: Fn(&str) -> Option<String>,
 {
     let normalized = provider.trim().to_ascii_lowercase();
-    if normalized == "ollama" {
+    if normalized == "ollama"
+        || grafr_kernel::enrichment_guard::EnrichmentProviderKind::parse(&normalized)
+            .is_some_and(|kind| !kind.requires_api_key())
+    {
         return Ok(None);
     }
 
