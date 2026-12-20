@@ -578,7 +578,7 @@ jobs:
           pkgdesc="Local-first W3C semantic codebase graph, architectural control plane, and verification oracle"
           arch=('x86_64' 'aarch64')
           url="https://github.com/giripriyadarshan/grafr"
-          license=('MIT' 'Apache-2.0')
+          license=('custom:MITNC-1.0')
           depends=('gcc-libs' 'glibc')
           optdepends=('dbus: OS keyring credential storage via Secret Service')
           provides=('grafr')
@@ -594,8 +594,7 @@ jobs:
             install -Dm755 "\${_bin}" "\${pkgdir}/usr/bin/grafr"
             local _dir
             _dir="\$(dirname "\${_bin}")"
-            [ -f "\${_dir}/LICENSE-MIT" ] && install -Dm644 "\${_dir}/LICENSE-MIT" "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE-MIT"
-            [ -f "\${_dir}/LICENSE-APACHE" ] && install -Dm644 "\${_dir}/LICENSE-APACHE" "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE-APACHE"
+            [ -f "\${_dir}/LICENSE" ] && install -Dm644 "\${_dir}/LICENSE" "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
           }
           EOF
 
@@ -677,7 +676,7 @@ jobs:
               "version": version,
               "description": "Local-first W3C semantic codebase graph, architectural control plane, and verification oracle",
               "homepage": "https://giripriyadarshan.github.io/grafr/",
-              "license": "MIT|Apache-2.0",
+              "license": "LicenseRef-MITNC-1.0",
               "architecture": {"64bit": arch64},
               "bin": "grafr.exe",
               "checkver": {"github": "https://github.com/giripriyadarshan/grafr"},
