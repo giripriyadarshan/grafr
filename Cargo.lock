@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -1036,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "blake3",
@@ -1060,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-extract"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "blake3",
  "grafr-core",
@@ -1081,7 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-kernel"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "stateright",
  "subtle",
@@ -1089,7 +1089,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-mcp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "grafr-core",
@@ -1105,7 +1105,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-semantic"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "apple-native-keyring-store",
  "blake3",
@@ -1127,7 +1127,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-server"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "axum-extra",
@@ -1147,7 +1147,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-test-support"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "grafr-core",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-verify"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "blake3",
  "grafr-core",
