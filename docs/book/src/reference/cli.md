@@ -168,7 +168,7 @@ grafr secret status [--provider <PROVIDER>] [--json]
 | :--- | :--- |
 | `set` | Read an API key from an interactive prompt or stdin and store it in the OS keyring (`openai`, `anthropic`, `gemini`) |
 | `delete` | Remove a stored API key from the OS keyring (`openai`, `anthropic`, `gemini`) |
-| `status` | Report whether credentials resolve from `env`, `keyring`, or `none` (accepts `ollama` too) |
+| `status` | Report whether credentials resolve from `env`, `keyring`, or `none` (also accepts `ollama`, `claude-cli`, `codex-cli`, `agy`, `opencode-cli`) |
 
 ## `grafr shapes`
 
@@ -192,21 +192,23 @@ Estimate or run LLM enrichment. See [Semantic Enrichment & Curation](../guides/e
 
 ```sh
 grafr enrich [--dry-run] [-y|--yes] [--provider <P>] [--model <M>] [--endpoint <URL>]
-             [--module <PREFIX>] [--drifted-only] [--json] [--path <PATH>]
+             [--command <CMD>] [--module <PREFIX>] [--drifted-only] [--json] [--path <PATH>]
 ```
 
 | Option | Meaning |
 | :--- | :--- |
-| `--dry-run` | Print a token and cost estimate; call no provider |
-| `-y, --yes` | Skip interactive cost confirmation prompt for paid external BYOK providers (required in non-interactive mode) |
-| `--provider <PROVIDER>` | `ollama`, `openai`, `anthropic`, or `gemini` |
-| `--model <MODEL>` | Model identifier |
-| `--endpoint <ENDPOINT>` | Provider base URL (local Ollama host, proxy, …) |
+| `--dry-run` | Print a token and cost estimate; call no provider or subprocess |
+| `-y, --yes` | Skip interactive confirmation prompt for paid BYOK providers and local CLI agents (required in non-interactive mode) |
+| `--provider <PROVIDER>` | `ollama`, `openai`, `anthropic`, `gemini`, `claude-cli`, `codex-cli`, `agy` (alias `agy-cli`), `opencode-cli`, or `custom-cli` |
+| `--model <MODEL>` | Model identifier (omitted or `"default"` lets a CLI agent use its configured default) |
+| `--endpoint <ENDPOINT>` | Provider base URL (HTTP providers only; rejected for CLI agents) |
+| `--command <CMD>` | Direct-argv custom local CLI command without a shell (implies `--provider custom-cli`; CLI-only, rejected in `config.toml` and over HTTP) |
 | `--module <MODULE>` (alias `--scope`) | Limit to a repo-relative directory prefix |
 | `--drifted-only` | Only entities whose bindings are `drifted` |
 
 Defaults for provider, model, and endpoint come from `[enrichment]` in
-[`config.toml`](configuration.md#enrichment).
+[`config.toml`](configuration.md#enrichment). Live execution of CLI-agent providers is CLI-only
+and rejected over HTTP (`403 Forbidden`).
 
 ## `grafr curate`
 

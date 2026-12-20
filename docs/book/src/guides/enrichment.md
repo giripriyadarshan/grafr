@@ -21,17 +21,23 @@ Entities with an existing **curated** binding are never overwritten
 
 ## Choose a provider
 
-| Provider | `provider` | Credentials |
-| :--- | :--- | :--- |
-| Ollama (local, default) | `ollama` | none; enrichment can run fully offline |
-| OpenAI | `openai` | `OPENAI_API_KEY` |
-| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` |
-| Gemini | `gemini` | `GEMINI_API_KEY` |
+| Provider | `provider` | Credentials / Auth | Surface |
+| :--- | :--- | :--- | :--- |
+| Ollama (local, default) | `ollama` | none; enrichment can run fully offline | CLI & Web UI |
+| OpenAI | `openai` | `OPENAI_API_KEY` | CLI & Web UI |
+| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` | CLI & Web UI |
+| Gemini | `gemini` | `GEMINI_API_KEY` | CLI & Web UI |
+| Claude Code CLI | `claude-cli` | local `claude` login | **CLI only** (dry-run allowed in Web UI) |
+| Codex CLI | `codex-cli` | local `codex` login | **CLI only** (dry-run allowed in Web UI) |
+| Antigravity CLI | `agy` (alias `agy-cli`) | local `agy` login | **CLI only** (dry-run allowed in Web UI) |
+| OpenCode CLI | `opencode-cli` | local `opencode` login | **CLI only** (dry-run allowed in Web UI) |
+| Custom CLI | `custom-cli` via `--command` | command's own auth | **CLI only** (never in `config.toml` or Web UI) |
 
-Set defaults under `[enrichment]` in [`config.toml`](../reference/configuration.md#enrichment),
-or override per run with `--provider`, `--model`, and `--endpoint`. Keys come from the
-environment or the OS keyring; they are **never** written to the repository, and Grafr refuses
-to load a config that contains one.
+Set defaults under `[enrichment]` in [`config.toml`](../reference/configuration.md#enrichment)
+(fixed built-in provider names only; `custom-cli` and command/binary keys are rejected), or
+override per run with `--provider`, `--model`, and `--endpoint` (or `--command` on the CLI).
+API keys come from the environment or the OS keyring; they are **never** written to the
+repository, and Grafr refuses to load a config that contains one.
 
 To store or inspect API keys in the OS keyring:
 
@@ -40,6 +46,14 @@ grafr secret set anthropic        # reads the key from an interactive prompt or 
 grafr secret status               # check which providers have credentials (env / keyring)
 grafr secret delete anthropic     # remove the stored key from the OS keyring
 ```
+
+Built-in CLI agents (`claude-cli`, `codex-cli`, `agy`, `opencode-cli`) use their own CLI
+authentication and are never sent Grafr OS-keyring API keys. For security reasons, live CLI-agent
+execution is restricted strictly to the `grafr enrich` terminal command; `POST /api/v1/semantic/enrich`
+permits `dry_run: true` token estimates for built-in CLI agents and returns `403 Forbidden` for
+live runs and any `custom-cli` request. Built-in CLI agents run in an isolated empty temporary
+directory with non-interactive, tool-disabled/read-only/plan/sandbox flags and never through a
+shell.
 
 ## Estimate first
 
@@ -69,12 +83,28 @@ Nothing is sent to the provider during a dry run.
 grafr enrich --module src/billing        # one module (alias: --scope)
 grafr enrich --drifted-only              # only entities whose public interface changed
 grafr enrich --provider anthropic --yes  # skip interactive cost confirmation prompt
+grafr enrich --provider agy --yes        # run via local Antigravity CLI (CLI-only)
+grafr enrich --command "python3 ./scripts/enrich.py" --yes  # custom direct-argv CLI (no shell)
 grafr enrich --json                      # machine-readable report
 ```
 
-When using a paid external BYOK provider, Grafr prints the token/cost estimate and asks for
-confirmation before making API calls. In non-interactive shells, it refuses unless `--yes`
-(`-y`) is passed.
+When using a paid external BYOK provider or any local CLI agent, Grafr prints the target and
+token/cost estimate and asks for confirmation before executing. In non-interactive shells, it
+refuses unless `--yes` (`-y`) is passed.
+
+### Custom CLI contract (`--command`)
+
+`--command` is parsed into an argv array directly without invoking a shell (`/bin/sh -c` or
+`cmd /C`). It runs with the worktree root as `cwd`, receives the full prompt on `stdin`, and
+receives these environment variables:
+
+- `GRAFR_ENRICHMENT_REQUEST_FILE` — path to temporary JSON `EnrichmentRequest` file
+- `GRAFR_ENRICHMENT_SCHEMA_FILE` — path to temporary JSON Schema file
+- `GRAFR_ENRICHMENT_SYSTEM_PROMPT` — system instructions text
+- `GRAFR_ENRICHMENT_MODEL` — optional model override (set when `--model` is supplied)
+
+The command must write valid JSON matching `{ proposed_concepts, proposed_bindings, usage? }` to
+`stdout` (optional markdown code fences are stripped).
 
 ## Curating
 
