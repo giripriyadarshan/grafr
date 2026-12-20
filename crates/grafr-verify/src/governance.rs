@@ -13,7 +13,11 @@ use std::path::Path;
 use std::process::Command;
 
 use grafr_core::iri::{DESIRED_GRAPH_IRI, GR_NAMESPACE, RDF_TYPE_IRI, canonical_prefixes};
-use grafr_core::rdf::{RdfError, parse_canonical_trig, serialize_canonical_trig};
+use grafr_core::rdf::{RdfError, cmp_quads, parse_canonical_trig, serialize_canonical_trig};
+use grafr_kernel::governance::{
+    DesiredDeltaRejection, QuadRefView, is_valid_realized_by_binding,
+    verify_desired_plan_quads_delta,
+};
 use oxrdf::{GraphName, NamedOrBlankNode, Quad, Term};
 
 use crate::report::{GovernanceReport, GovernanceViolation, GovernanceViolationKind, VerifyError};
@@ -34,7 +38,11 @@ pub fn compute_governance_baseline_hash(worktree_root: &Path) -> Result<String, 
             worktree_root.display().to_string(),
         ));
     }
-    let (digest, _) = compute_working_governance_digest(worktree_root)?;
+    let (digest, _) =
+        compute_working_governance_digest(worktree_root).map_err(|err| match err {
+            WorkingDigestError::Verify(e) => e,
+            WorkingDigestError::DesiredPlan(v) => VerifyError::InvalidPlan(v.message),
+        })?;
     Ok(digest)
 }
 
@@ -159,7 +167,7 @@ fn verify_desired_plan_delta(
         message: "working-tree .grafr/desired.trig is not valid UTF-8".to_string(),
     })?;
 
-    let base_quads =
+    let mut base_quads =
         parse_canonical_trig(base_raw, "baseline .grafr/desired.trig").map_err(|err| {
             GovernanceViolation {
                 path: ".grafr/desired.trig".to_string(),
@@ -167,54 +175,73 @@ fn verify_desired_plan_delta(
                 message: format!("failed parsing baseline .grafr/desired.trig: {err}"),
             }
         })?;
-    let work_quads =
-        parse_canonical_trig(work_raw, "working-tree .grafr/desired.trig").map_err(|err| {
-            GovernanceViolation {
-                path: ".grafr/desired.trig".to_string(),
-                kind: GovernanceViolationKind::ParseError,
-                message: format!("failed parsing working-tree .grafr/desired.trig: {err}"),
-            }
+    let mut work_quads = parse_canonical_trig(work_raw, "working-tree .grafr/desired.trig")
+        .map_err(|err| GovernanceViolation {
+            path: ".grafr/desired.trig".to_string(),
+            kind: GovernanceViolationKind::ParseError,
+            message: format!("failed parsing working-tree .grafr/desired.trig: {err}"),
         })?;
 
-    let realized_by_pred = format!("{GR_NAMESPACE}realizedBy");
+    base_quads.sort_by(cmp_quads);
+    base_quads.dedup();
+    work_quads.sort_by(cmp_quads);
+    work_quads.dedup();
 
-    let (base_realized, base_requirements): (Vec<Quad>, Vec<Quad>) = base_quads
-        .into_iter()
-        .partition(|q| q.predicate.as_str() == realized_by_pred);
-    let (work_realized, work_requirements): (Vec<Quad>, Vec<Quad>) = work_quads
-        .into_iter()
-        .partition(|q| q.predicate.as_str() == realized_by_pred);
+    let baseline_require_entities = collect_desired_require_entities(&base_quads);
+    let base_pairs: Vec<(&Quad, QuadRefView<'_>)> =
+        base_quads.iter().map(|q| (q, quad_to_view(q))).collect();
+    let work_pairs: Vec<(&Quad, QuadRefView<'_>)> =
+        work_quads.iter().map(|q| (q, quad_to_view(q))).collect();
 
-    if base_requirements != work_requirements {
-        return Err(GovernanceViolation {
-            path: ".grafr/desired.trig".to_string(),
-            kind: GovernanceViolationKind::UnauthorizedPlanEdit,
-            message: format!(
-                "protected Change Plan requirements in '.grafr/desired.trig' were modified or deleted relative to baseline '{baseline}' (only gr:realizedBy bindings on baseline gr:RequireEntity operations are permitted)"
-            ),
-        });
+    verify_desired_plan_quads_delta(&base_pairs, &work_pairs, &baseline_require_entities)
+        .map_err(|rejection| map_desired_delta_rejection(rejection, &work_quads, baseline))
+}
+
+fn map_desired_delta_rejection(
+    rejection: DesiredDeltaRejection,
+    work_quads: &[Quad],
+    baseline: &str,
+) -> GovernanceViolation {
+    let message = match rejection {
+        DesiredDeltaRejection::ProtectedRequirementsModified => format!(
+            "protected Change Plan requirements in '.grafr/desired.trig' were modified or deleted relative to baseline '{baseline}' (only gr:realizedBy bindings on baseline gr:RequireEntity operations are permitted)"
+        ),
+        DesiredDeltaRejection::UnauthorizedRealizedBy { index } => format!(
+            "unauthorized gr:realizedBy quad '{}' in '.grafr/desired.trig': subject must be an existing baseline gr:RequireEntity in <{DESIRED_GRAPH_IRI}> and object must be a distinct concrete CodeEntity IRI",
+            work_quads[index]
+        ),
+        DesiredDeltaRejection::DuplicateRealizedBySubject { subject } => format!(
+            "duplicate gr:realizedBy binding for gr:RequireEntity '{subject}' in '.grafr/desired.trig': at most one binding per operation is permitted"
+        ),
+    };
+    GovernanceViolation {
+        path: ".grafr/desired.trig".to_string(),
+        kind: GovernanceViolationKind::UnauthorizedPlanEdit,
+        message,
     }
+}
 
-    let baseline_require_entities = collect_desired_require_entities(&base_requirements);
+enum WorkingDigestError {
+    Verify(VerifyError),
+    DesiredPlan(GovernanceViolation),
+}
 
-    let mut newly_added_bindings = 0usize;
-    for q in &work_realized {
-        if base_realized.contains(q) {
-            continue;
-        }
-        if !is_valid_realized_by_quad(q, &baseline_require_entities) {
-            return Err(GovernanceViolation {
-                path: ".grafr/desired.trig".to_string(),
-                kind: GovernanceViolationKind::UnauthorizedPlanEdit,
-                message: format!(
-                    "unauthorized gr:realizedBy quad '{q}' in '.grafr/desired.trig': subject must be an existing baseline gr:RequireEntity in <{DESIRED_GRAPH_IRI}> and object must be a concrete CodeEntity IRI"
-                ),
-            });
-        }
-        newly_added_bindings += 1;
+impl From<std::io::Error> for WorkingDigestError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Verify(VerifyError::Io(err))
     }
+}
 
-    Ok(newly_added_bindings)
+impl From<RdfError> for WorkingDigestError {
+    fn from(err: RdfError) -> Self {
+        Self::Verify(VerifyError::Rdf(err))
+    }
+}
+
+impl From<VerifyError> for WorkingDigestError {
+    fn from(err: VerifyError) -> Self {
+        Self::Verify(err)
+    }
 }
 
 fn evaluate_blake3_governance_baseline(
@@ -242,7 +269,16 @@ fn evaluate_blake3_governance_baseline(
     let (actual_hash, authorized_realized_by_count) =
         match compute_working_governance_digest(worktree_root) {
             Ok(res) => res,
-            Err(VerifyError::Rdf(err)) => {
+            Err(WorkingDigestError::DesiredPlan(violation)) => {
+                return Ok(GovernanceReport {
+                    passed: allow_governance_edits,
+                    baseline: baseline.to_string(),
+                    allow_governance_edits,
+                    authorized_realized_by_count: 0,
+                    violations: vec![violation],
+                });
+            }
+            Err(WorkingDigestError::Verify(VerifyError::Rdf(err))) => {
                 return Ok(GovernanceReport {
                     passed: allow_governance_edits,
                     baseline: baseline.to_string(),
@@ -255,7 +291,7 @@ fn evaluate_blake3_governance_baseline(
                     }],
                 });
             }
-            Err(err) => return Err(err),
+            Err(WorkingDigestError::Verify(err)) => return Err(err),
         };
 
     if actual_hash.eq_ignore_ascii_case(baseline) {
@@ -283,7 +319,9 @@ fn evaluate_blake3_governance_baseline(
     })
 }
 
-fn compute_working_governance_digest(worktree_root: &Path) -> Result<(String, usize), VerifyError> {
+fn compute_working_governance_digest(
+    worktree_root: &Path,
+) -> Result<(String, usize), WorkingDigestError> {
     let working_paths = list_working_governance_paths(worktree_root)?;
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"grafr:governance-baseline:v1\0");
@@ -303,16 +341,29 @@ fn compute_working_governance_digest(worktree_root: &Path) -> Result<(String, us
                 context: ".grafr/desired.trig".to_string(),
                 message: "working-tree .grafr/desired.trig is not valid UTF-8".to_string(),
             })?;
-            let quads = parse_canonical_trig(raw_str, ".grafr/desired.trig")?;
+            let mut quads = parse_canonical_trig(raw_str, ".grafr/desired.trig")?;
+            quads.sort_by(cmp_quads);
+            quads.dedup();
             let require_entities = collect_desired_require_entities(&quads);
-            let mut protected_quads = Vec::with_capacity(quads.len());
-            for q in quads {
-                if is_valid_realized_by_quad(&q, &require_entities) {
-                    valid_realized_by_count += 1;
-                } else {
-                    protected_quads.push(q);
-                }
-            }
+            let protected_quads: Vec<Quad> = quads
+                .iter()
+                .filter(|q| !is_valid_realized_by_quad(q, &require_entities))
+                .cloned()
+                .collect();
+            let protected_pairs: Vec<(&Quad, QuadRefView<'_>)> = protected_quads
+                .iter()
+                .map(|q| (q, quad_to_view(q)))
+                .collect();
+            let all_pairs: Vec<(&Quad, QuadRefView<'_>)> =
+                quads.iter().map(|q| (q, quad_to_view(q))).collect();
+            let binding_count =
+                verify_desired_plan_quads_delta(&protected_pairs, &all_pairs, &require_entities)
+                    .map_err(|rejection| {
+                        WorkingDigestError::DesiredPlan(map_desired_delta_rejection(
+                            rejection, &quads, "blake3",
+                        ))
+                    })?;
+            valid_realized_by_count += binding_count;
             let canonical_desired = serialize_canonical_trig(&protected_quads, &prefixes)?;
             let desired_bytes = canonical_desired.as_bytes();
             hasher.update(&(desired_bytes.len() as u64).to_le_bytes());
@@ -327,6 +378,27 @@ fn compute_working_governance_digest(worktree_root: &Path) -> Result<(String, us
         format!("blake3:{}", hasher.finalize().to_hex()),
         valid_realized_by_count,
     ))
+}
+
+fn quad_to_view(q: &Quad) -> QuadRefView<'_> {
+    let graph_iri = match &q.graph_name {
+        GraphName::NamedNode(n) => Some(n.as_str()),
+        GraphName::DefaultGraph | GraphName::BlankNode(_) => None,
+    };
+    let subject_iri = match &q.subject {
+        NamedOrBlankNode::NamedNode(n) => Some(n.as_str()),
+        NamedOrBlankNode::BlankNode(_) => None,
+    };
+    let object_iri = match &q.object {
+        Term::NamedNode(n) => Some(n.as_str()),
+        Term::BlankNode(_) | Term::Literal(_) => None,
+    };
+    QuadRefView {
+        graph_iri,
+        subject_iri,
+        predicate_iri: q.predicate.as_str(),
+        object_iri,
+    }
 }
 
 fn collect_desired_require_entities(quads: &[Quad]) -> BTreeSet<String> {
@@ -352,14 +424,8 @@ fn collect_desired_require_entities(quads: &[Quad]) -> BTreeSet<String> {
 }
 
 fn is_valid_realized_by_quad(q: &Quad, require_entities: &BTreeSet<String>) -> bool {
-    let realized_by_pred = format!("{GR_NAMESPACE}realizedBy");
-    q.predicate.as_str() == realized_by_pred
-        && matches!(&q.graph_name, GraphName::NamedNode(g) if g.as_str() == DESIRED_GRAPH_IRI)
-        && matches!(
-            &q.subject,
-            NamedOrBlankNode::NamedNode(subj) if require_entities.contains(subj.as_str())
-        )
-        && matches!(&q.object, Term::NamedNode(_))
+    let view = quad_to_view(q);
+    is_valid_realized_by_binding(&view, require_entities)
 }
 
 fn resolve_git_commit(worktree_root: &Path, baseline: &str) -> Result<String, String> {

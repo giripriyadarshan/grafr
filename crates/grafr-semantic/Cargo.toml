@@ -9,6 +9,7 @@ license.workspace = true
 blake3.workspace = true
 grafr-core.workspace = true
 grafr-extract.workspace = true
+grafr-kernel.workspace = true
 oxrdf.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -25,3 +26,6 @@ windows-native-keyring-store.workspace = true
 
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
 secret-service.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

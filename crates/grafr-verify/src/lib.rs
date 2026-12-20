@@ -15,8 +15,9 @@ use std::path::Path;
 use grafr_core::daemon::client::DaemonClient;
 use grafr_core::daemon::server::WorktreeIndexer;
 use grafr_core::store::GrafrStore;
+use grafr_kernel::governance::evaluate_three_stage_verdict;
 
-use crate::behavioral::evaluate_behavioral_gate;
+use crate::behavioral::evaluate_behavioral_gate_with_governance;
 use crate::governance::evaluate_governance_integrity;
 use crate::report::{
     BehavioralGateReport, SemanticGateReport, VerificationOptions, VerificationReport, VerifyError,
@@ -111,9 +112,14 @@ pub fn verify_worktree_with_backend(
     let semantic_gate = semantic_res?;
 
     // Stage 3: Behavioral Gate (explicit configured commands gated on human trust ledger).
-    let behavioral_gate = evaluate_behavioral_gate(&canonical_root)?;
+    let behavioral_gate =
+        evaluate_behavioral_gate_with_governance(&canonical_root, governance.passed)?;
 
-    let passed = governance.passed && semantic_gate.passed && behavioral_gate.passed;
+    let passed = evaluate_three_stage_verdict(
+        governance.passed,
+        semantic_gate.passed,
+        behavioral_gate.passed,
+    );
 
     Ok(VerificationReport {
         passed,

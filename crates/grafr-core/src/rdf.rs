@@ -12,12 +12,14 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
+use grafr_kernel::rdf_order::{
+    GraphNameOrder, QuadOrder, SubjectOrder, TermOrder, cmp_predicate_iri, cmp_quad_order,
+    cmp_subject_order, cmp_term_order,
+};
 use oxrdf::{GraphName, NamedNodeRef, NamedOrBlankNode, Quad, QuadRef, Term, Triple, TripleRef};
 use oxttl::{TriGParser, TriGSerializer, TurtleParser, TurtleSerializer};
 use tempfile::NamedTempFile;
 use thiserror::Error;
-
-use crate::iri::RDF_TYPE_IRI;
 
 #[derive(Debug, Error)]
 pub enum RdfError {
@@ -269,60 +271,53 @@ pub fn cmp_triples(a: &Triple, b: &Triple) -> Ordering {
 }
 
 pub fn cmp_quads(a: &Quad, b: &Quad) -> Ordering {
-    cmp_graph_name(&a.graph_name, &b.graph_name)
-        .then_with(|| cmp_subject(&a.subject, &b.subject))
-        .then_with(|| cmp_predicate(a.predicate.as_str(), b.predicate.as_str()))
-        .then_with(|| cmp_term(&a.object, &b.object))
-}
-
-fn cmp_graph_name(a: &GraphName, b: &GraphName) -> Ordering {
-    match (a, b) {
-        (GraphName::DefaultGraph, GraphName::DefaultGraph) => Ordering::Equal,
-        (GraphName::DefaultGraph, _) => Ordering::Less,
-        (_, GraphName::DefaultGraph) => Ordering::Greater,
-        (GraphName::NamedNode(na), GraphName::NamedNode(nb)) => na.as_str().cmp(nb.as_str()),
-        (GraphName::NamedNode(_), GraphName::BlankNode(_)) => Ordering::Less,
-        (GraphName::BlankNode(_), GraphName::NamedNode(_)) => Ordering::Greater,
-        (GraphName::BlankNode(ba), GraphName::BlankNode(bb)) => ba.as_str().cmp(bb.as_str()),
-    }
+    cmp_quad_order(&to_quad_order(a), &to_quad_order(b))
 }
 
 fn cmp_subject(a: &NamedOrBlankNode, b: &NamedOrBlankNode) -> Ordering {
-    match (a, b) {
-        (NamedOrBlankNode::NamedNode(na), NamedOrBlankNode::NamedNode(nb)) => {
-            na.as_str().cmp(nb.as_str())
-        }
-        (NamedOrBlankNode::NamedNode(_), NamedOrBlankNode::BlankNode(_)) => Ordering::Less,
-        (NamedOrBlankNode::BlankNode(_), NamedOrBlankNode::NamedNode(_)) => Ordering::Greater,
-        (NamedOrBlankNode::BlankNode(ba), NamedOrBlankNode::BlankNode(bb)) => {
-            ba.as_str().cmp(bb.as_str())
-        }
-    }
+    cmp_subject_order(&to_subject_order(a), &to_subject_order(b))
 }
 
 fn cmp_predicate(a: &str, b: &str) -> Ordering {
-    let a_is_type = a == RDF_TYPE_IRI;
-    let b_is_type = b == RDF_TYPE_IRI;
-    match (a_is_type, b_is_type) {
-        (true, true) => Ordering::Equal,
-        (true, false) => Ordering::Less,
-        (false, true) => Ordering::Greater,
-        (false, false) => a.cmp(b),
-    }
+    cmp_predicate_iri(a, b)
 }
 
 pub fn cmp_term(a: &Term, b: &Term) -> Ordering {
-    match (a, b) {
-        (Term::NamedNode(na), Term::NamedNode(nb)) => na.as_str().cmp(nb.as_str()),
-        (Term::NamedNode(_), _) => Ordering::Less,
-        (_, Term::NamedNode(_)) => Ordering::Greater,
-        (Term::Literal(la), Term::Literal(lb)) => la
-            .value()
-            .cmp(lb.value())
-            .then_with(|| la.language().unwrap_or("").cmp(lb.language().unwrap_or("")))
-            .then_with(|| la.datatype().as_str().cmp(lb.datatype().as_str())),
-        (Term::Literal(_), _) => Ordering::Less,
-        (_, Term::Literal(_)) => Ordering::Greater,
-        (Term::BlankNode(ba), Term::BlankNode(bb)) => ba.as_str().cmp(bb.as_str()),
+    cmp_term_order(&to_term_order(a), &to_term_order(b))
+}
+
+fn to_graph_name_order(graph_name: &GraphName) -> GraphNameOrder<'_> {
+    match graph_name {
+        GraphName::DefaultGraph => GraphNameOrder::DefaultGraph,
+        GraphName::NamedNode(n) => GraphNameOrder::NamedNode(n.as_str()),
+        GraphName::BlankNode(b) => GraphNameOrder::BlankNode(b.as_str()),
+    }
+}
+
+fn to_subject_order(subject: &NamedOrBlankNode) -> SubjectOrder<'_> {
+    match subject {
+        NamedOrBlankNode::NamedNode(n) => SubjectOrder::NamedNode(n.as_str()),
+        NamedOrBlankNode::BlankNode(b) => SubjectOrder::BlankNode(b.as_str()),
+    }
+}
+
+fn to_term_order(term: &Term) -> TermOrder<'_> {
+    match term {
+        Term::NamedNode(n) => TermOrder::NamedNode(n.as_str()),
+        Term::Literal(l) => TermOrder::Literal {
+            value: l.value(),
+            language: l.language(),
+            datatype: l.datatype().as_str(),
+        },
+        Term::BlankNode(b) => TermOrder::BlankNode(b.as_str()),
+    }
+}
+
+fn to_quad_order(quad: &Quad) -> QuadOrder<'_> {
+    QuadOrder {
+        graph: to_graph_name_order(&quad.graph_name),
+        subject: to_subject_order(&quad.subject),
+        predicate: quad.predicate.as_str(),
+        object: to_term_order(&quad.object),
     }
 }

@@ -12,6 +12,7 @@ use grafr_core::iri::{
 };
 use grafr_core::rdf::{parse_canonical_trig, parse_canonical_turtle, serialize_canonical_turtle};
 use grafr_core::store::{GrafrStore, SparqlOutputFormat};
+use grafr_kernel::curation::should_retain_direct_relation;
 use oxrdf::{Graph, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term, TermRef, Triple};
 use shacl_rust::validation::dataset::ValidationDataset;
 use shacl_rust::{Path as ShaclPath, PathElement, parse_shapes, sh, validate};
@@ -506,10 +507,11 @@ pub fn filter_and_normalize_actual_relations(
                 (&t.subject, &t.object)
         {
             let pair = (subj.as_str().to_string(), obj.as_str().to_string());
-            if !include_heuristic
-                && heuristic_tainted_pairs.contains(&pair)
-                && !supported_pairs.contains(&pair)
-            {
+            if !should_retain_direct_relation(
+                include_heuristic,
+                heuristic_tainted_pairs.contains(&pair),
+                supported_pairs.contains(&pair),
+            ) {
                 continue;
             }
 
@@ -519,8 +521,11 @@ pub fn filter_and_normalize_actual_relations(
             {
                 if let Some(mod_dst) = resolve_enclosing_module(obj.as_str())
                     && mod_src != mod_dst
-                    && (!heuristic_tainted_pairs.contains(&(mod_src.clone(), mod_dst.clone()))
-                        || supported_pairs.contains(&(mod_src.clone(), mod_dst.clone())))
+                    && should_retain_direct_relation(
+                        include_heuristic,
+                        heuristic_tainted_pairs.contains(&(mod_src.clone(), mod_dst.clone())),
+                        supported_pairs.contains(&(mod_src.clone(), mod_dst.clone())),
+                    )
                     && let Ok(mod_dst_node) = NamedNode::new(&mod_dst)
                 {
                     materialized_triples.push(Triple::new(
@@ -530,9 +535,12 @@ pub fn filter_and_normalize_actual_relations(
                     ));
                 }
                 if external_symbols.contains(obj.as_str())
-                    && (!heuristic_tainted_pairs
-                        .contains(&(mod_src.clone(), obj.as_str().to_string()))
-                        || supported_pairs.contains(&(mod_src, obj.as_str().to_string())))
+                    && should_retain_direct_relation(
+                        include_heuristic,
+                        heuristic_tainted_pairs
+                            .contains(&(mod_src.clone(), obj.as_str().to_string())),
+                        supported_pairs.contains(&(mod_src, obj.as_str().to_string())),
+                    )
                 {
                     materialized_triples.push(Triple::new(
                         mod_src_node,

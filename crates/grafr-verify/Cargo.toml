@@ -8,9 +8,13 @@ license.workspace = true
 [dependencies]
 blake3.workspace = true
 grafr-core.workspace = true
+grafr-kernel.workspace = true
 oxrdf.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shacl-rust.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

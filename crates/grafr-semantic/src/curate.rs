@@ -9,6 +9,7 @@ use grafr_core::iri::{
     GR_NAMESPACE, GraphKind, RDF_TYPE_IRI, SKOS_NAMESPACE, gr_node, semantic_binding_iri,
 };
 use grafr_core::rdf::cmp_triples;
+use grafr_kernel::curation::{CurationState, can_reject_record};
 use oxrdf::{Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 use serde::{Deserialize, Serialize};
 
@@ -271,7 +272,7 @@ pub fn curate_reject(
             if !b.is_binding {
                 continue;
             }
-            if b.curation_state.as_deref() == Some("curated") {
+            if !can_reject_record(parse_curation_state(b.curation_state.as_deref()), false) {
                 if let Some(ref c_iri) = b.bound_concept {
                     concepts_used_by_curated.insert(c_iri.clone());
                 }
@@ -281,7 +282,7 @@ pub fn curate_reject(
         }
         for (c_iri, c) in &concepts {
             if c.exists
-                && c.curation_state.as_deref() != Some("curated")
+                && can_reject_record(parse_curation_state(c.curation_state.as_deref()), false)
                 && !concepts_used_by_curated.contains(c_iri)
             {
                 reject_concepts.insert(c_iri.clone());
@@ -296,7 +297,7 @@ pub fn curate_reject(
             if let Some(b) = bindings.get(trimmed)
                 && b.is_binding
             {
-                if !force && b.curation_state.as_deref() == Some("curated") {
+                if !can_reject_record(parse_curation_state(b.curation_state.as_deref()), force) {
                     return Err(SemanticError::CurationProtected(format!(
                         "refusing to reject curated SemanticBinding '{trimmed}' without `--force`"
                     )));
@@ -308,7 +309,8 @@ pub fn curate_reject(
             let entity_bindings = collect_entity_or_module_bindings(&bindings, trimmed);
             if !entity_bindings.is_empty() {
                 for (b_iri, b) in entity_bindings {
-                    if !force && b.curation_state.as_deref() == Some("curated") {
+                    if !can_reject_record(parse_curation_state(b.curation_state.as_deref()), force)
+                    {
                         return Err(SemanticError::CurationProtected(format!(
                             "refusing to reject curated SemanticBinding '{b_iri}' on '{trimmed}' without `--force`"
                         )));
@@ -323,14 +325,17 @@ pub fn curate_reject(
             if let Some(c) = concepts.get(c_str)
                 && c.exists
             {
-                if !force && c.curation_state.as_deref() == Some("curated") {
+                if !can_reject_record(parse_curation_state(c.curation_state.as_deref()), force) {
                     return Err(SemanticError::CurationProtected(format!(
                         "refusing to reject curated DomainConcept '{c_str}' without `--force`"
                     )));
                 }
                 for (b_iri, b) in &bindings {
                     if b.is_binding && b.bound_concept.as_deref() == Some(c_str) {
-                        if !force && b.curation_state.as_deref() == Some("curated") {
+                        if !can_reject_record(
+                            parse_curation_state(b.curation_state.as_deref()),
+                            force,
+                        ) {
                             return Err(SemanticError::CurationProtected(format!(
                                 "refusing to reject DomainConcept '{c_str}' referenced by curated SemanticBinding '{b_iri}' without `--force`"
                             )));
@@ -627,6 +632,11 @@ pub fn curate_merge(
         preserved_alt_labels: preserved_alts,
         rewritten_bindings,
     })
+}
+
+fn parse_curation_state(raw: Option<&str>) -> CurationState {
+    raw.and_then(CurationState::parse)
+        .unwrap_or(CurationState::Inferred)
 }
 
 fn collect_entity_or_module_bindings<'a>(

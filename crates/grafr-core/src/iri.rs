@@ -88,12 +88,7 @@ pub fn gr_node(local: &str) -> NamedNode {
 
 /// Normalizes a repository-relative path to forward slashes with no leading `./` or `/`.
 pub fn normalize_repo_path(repo_rel_path: &str) -> String {
-    let unified = repo_rel_path.replace('\\', "/");
-    let trimmed = unified
-        .trim_start_matches("./")
-        .trim_start_matches('/')
-        .trim_end_matches('/');
-    encode_iri_segment(trimmed, true)
+    grafr_kernel::iri::normalize_repo_path(repo_rel_path)
 }
 
 /// Deterministic IRI for a repository `Module`: `urn:grafr:entity:<repo_relative_path>`.
@@ -192,66 +187,13 @@ pub fn change_operation_iri(operation_kind: &str, canonical_key: &str) -> NamedN
 ///
 /// Entities in root-level files (without a directory separator) map to `"root"`.
 pub fn semantic_shard_for_entity_iri(entity_iri: &str) -> String {
-    const PREFIX: &str = "urn:grafr:entity:";
-    let Some(rest) = entity_iri.strip_prefix(PREFIX) else {
-        return "root".to_string();
-    };
-    let path_part = rest.split('#').next().unwrap_or(rest);
-    let trimmed = path_part.trim_start_matches('/');
-    let Some((top_dir, _remainder)) = trimmed.split_once('/') else {
-        return "root".to_string();
-    };
-    let sanitized = sanitize_shard_name(top_dir);
-    if sanitized.is_empty() {
-        "root".to_string()
-    } else {
-        sanitized
-    }
-}
-
-fn sanitize_shard_name(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for ch in segment.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-            out.push(ch.to_ascii_lowercase());
-        } else if ch == '.' && !out.is_empty() {
-            out.push('_');
-        }
-    }
-    out.trim_matches('_').to_string()
+    grafr_kernel::iri::semantic_shard_for_entity_iri(entity_iri)
 }
 
 fn slugify(input: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in input.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() {
-        "unnamed".to_string()
-    } else {
-        trimmed.to_string()
-    }
+    grafr_kernel::iri::slugify(input)
 }
 
 fn encode_iri_segment(input: &str, allow_slash: bool) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        let allowed = byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'_' | b'.' | b'~' | b':' | b'@')
-            || (allow_slash && byte == b'/');
-        if allowed {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
+    grafr_kernel::iri::encode_iri_segment(input, allow_slash)
 }

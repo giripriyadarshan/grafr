@@ -8,6 +8,7 @@ use grafr_core::iri::{
     external_symbol_iri, gr_node, normalize_repo_path,
 };
 use grafr_core::rdf::{atomic_write_str, parse_canonical_turtle, serialize_canonical_turtle};
+use grafr_kernel::path_guard::validate_shape_filename;
 use oxrdf::{Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 use serde::{Deserialize, Serialize};
 
@@ -366,17 +367,13 @@ pub fn install_shape_template(
         ));
     }
 
-    let file_name = target_file.unwrap_or(DEFAULT_SHAPES_FILENAME).trim();
-    if file_name.is_empty()
-        || file_name.contains("..")
-        || file_name.contains('/')
-        || file_name.contains('\\')
-        || !file_name.ends_with(".ttl")
-    {
-        return Err(VerifyError::InvalidTemplate(format!(
-            "target shape file '{file_name}' must be a '.ttl' filename inside .grafr/shapes/"
-        )));
-    }
+    let raw_file_name = target_file.unwrap_or(DEFAULT_SHAPES_FILENAME);
+    let file_name = validate_shape_filename(raw_file_name).map_err(|reason| {
+        VerifyError::InvalidTemplate(format!(
+            "target shape file '{}' must be a valid '.ttl' filename inside .grafr/shapes/: {reason}",
+            raw_file_name.trim()
+        ))
+    })?;
 
     let (shape_iri, mut triples) = generate_template_triples(template)?;
     let shapes_dir = grafr_dir.join("shapes");

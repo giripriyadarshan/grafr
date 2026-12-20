@@ -14,10 +14,15 @@ use std::time::{Duration, Instant};
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{HeaderMap, Method, StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
+};
+use grafr_kernel::http_guard::{
+    constant_time_token_eq, cookie_header_has_valid_session, extract_bearer_token,
+    is_allowed_loopback_host_headers, is_allowed_loopback_origin_headers,
+    is_unauthenticated_bootstrap_route as is_kernel_unauthenticated_bootstrap_route,
 };
 use notify::RecursiveMode;
 use notify_debouncer_mini::{DebouncedEvent, DebouncedEventBatch, Debouncer, new_debouncer};
@@ -1151,7 +1156,7 @@ async fn loopback_auth_and_activity_middleware(
 
     let method = req.method();
     let path = req.uri().path();
-    if is_unauthenticated_bootstrap_route(method, path) {
+    if is_unauthenticated_bootstrap_route(method.as_str(), path) {
         return next.run(req).await;
     }
 
@@ -1162,20 +1167,8 @@ async fn loopback_auth_and_activity_middleware(
     next.run(req).await
 }
 
-fn is_unauthenticated_bootstrap_route(method: &Method, path: &str) -> bool {
-    if method == Method::POST && path == "/api/v1/auth/session" {
-        return true;
-    }
-    if (method == Method::GET || method == Method::HEAD)
-        && path != "/health"
-        && path != "/mcp"
-        && !path.starts_with("/mcp/")
-        && path != "/api"
-        && !path.starts_with("/api/")
-    {
-        return true;
-    }
-    false
+fn is_unauthenticated_bootstrap_route(method: &str, path: &str) -> bool {
+    is_kernel_unauthenticated_bootstrap_route(method, path)
 }
 
 /// Verifies either `Authorization: Bearer <token>` or `Cookie: grafr_session=<token>`
@@ -1184,8 +1177,8 @@ pub fn is_request_authenticated(handle: &DaemonHandle, headers: &HeaderMap) -> b
     let bearer_ok = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|raw| raw.trim().strip_prefix("Bearer "))
-        .is_some_and(|token| handle.verify_token(token.trim()));
+        .and_then(extract_bearer_token)
+        .is_some_and(|token| handle.verify_token(token));
     if bearer_ok {
         return true;
     }
@@ -1194,13 +1187,8 @@ pub fn is_request_authenticated(handle: &DaemonHandle, headers: &HeaderMap) -> b
         let Ok(raw_cookies) = cookie_hdr.to_str() else {
             continue;
         };
-        for part in raw_cookies.split(';') {
-            if let Some((name, val)) = part.trim().split_once('=')
-                && name.trim() == SESSION_COOKIE_NAME
-                && handle.verify_token(val.trim())
-            {
-                return true;
-            }
+        if cookie_header_has_valid_session(raw_cookies, SESSION_COOKIE_NAME, handle.token()) {
+            return true;
         }
     }
 
@@ -1225,125 +1213,29 @@ fn unauthorized_json_response(reason: &str) -> Response {
 }
 
 fn is_allowed_loopback_host(headers: &HeaderMap, expected_port: u16) -> bool {
-    let mut hosts = headers.get_all(header::HOST).iter();
-    let Some(host_val) = hosts.next() else {
-        return false;
-    };
-    if hosts.next().is_some() {
-        return false;
-    }
-    let Ok(host_str) = host_val.to_str() else {
-        return false;
-    };
-    let trimmed = host_str.trim();
-    !trimmed.is_empty() && is_loopback_authority_for_port(trimmed, expected_port, Some(80))
+    is_allowed_loopback_host_headers(
+        headers
+            .get_all(header::HOST)
+            .iter()
+            .map(|v| v.to_str().ok()),
+        expected_port,
+    )
 }
 
 fn is_allowed_loopback_origin(headers: &HeaderMap, expected_port: u16) -> bool {
-    let mut origins = headers.get_all(header::ORIGIN).iter();
-    let Some(origin_val) = origins.next() else {
-        return true;
-    };
-    if origins.next().is_some() {
-        return false;
-    }
-    let Ok(origin_str) = origin_val.to_str() else {
-        return false;
-    };
-    let trimmed = origin_str.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
-        return false;
-    }
-
     #[cfg(debug_assertions)]
-    if matches_vite_dev_origin(trimmed) {
-        return true;
-    }
+    let dev_origin = std::env::var("GRAFR_VITE_DEV_URL").ok();
+    #[cfg(not(debug_assertions))]
+    let dev_origin: Option<String> = None;
 
-    let Some((scheme, rest)) = trimmed.split_once("://") else {
-        return false;
-    };
-    let default_port = if scheme.eq_ignore_ascii_case("http") {
-        Some(80)
-    } else if scheme.eq_ignore_ascii_case("https") {
-        Some(443)
-    } else {
-        return false;
-    };
-    if let Some((authority, tail)) = rest.split_once('/') {
-        tail.is_empty() && is_loopback_authority_for_port(authority, expected_port, default_port)
-    } else {
-        is_loopback_authority_for_port(rest, expected_port, default_port)
-    }
-}
-
-#[cfg(debug_assertions)]
-fn matches_vite_dev_origin(origin: &str) -> bool {
-    let Ok(raw_dev) = std::env::var("GRAFR_VITE_DEV_URL") else {
-        return false;
-    };
-    let candidate = raw_dev.trim().trim_end_matches('/');
-    if candidate.is_empty() || candidate.eq_ignore_ascii_case("null") {
-        return false;
-    }
-    let Some((scheme, rest)) = candidate.split_once("://") else {
-        return false;
-    };
-    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        || rest.is_empty()
-        || rest.contains('/')
-        || rest.contains('?')
-        || rest.contains('#')
-        || rest.chars().any(char::is_whitespace)
-    {
-        return false;
-    }
-    origin == candidate
-}
-
-fn is_loopback_authority_for_port(
-    authority: &str,
-    expected_port: u16,
-    default_port: Option<u16>,
-) -> bool {
-    if authority.is_empty()
-        || authority.contains('@')
-        || authority.contains('/')
-        || authority.contains('?')
-        || authority.contains('#')
-        || authority.chars().any(char::is_whitespace)
-    {
-        return false;
-    }
-    if let Some(bracketed) = authority.strip_prefix('[') {
-        let Some((host, rest)) = bracketed.split_once(']') else {
-            return false;
-        };
-        if host != "::1" {
-            return false;
-        }
-        return match rest.strip_prefix(':') {
-            None => rest.is_empty() && default_port == Some(expected_port),
-            Some(port_str) => parse_exact_port(port_str, expected_port),
-        };
-    }
-    let (host, opt_port) = match authority.split_once(':') {
-        Some((h, p)) => (h, Some(p)),
-        None => (authority, None),
-    };
-    if !(host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")) {
-        return false;
-    }
-    match opt_port {
-        None => default_port == Some(expected_port),
-        Some(port_str) => parse_exact_port(port_str, expected_port),
-    }
-}
-
-fn parse_exact_port(port_str: &str, expected_port: u16) -> bool {
-    !port_str.is_empty()
-        && !port_str.starts_with('0')
-        && port_str.parse::<u16>() == Ok(expected_port)
+    is_allowed_loopback_origin_headers(
+        headers
+            .get_all(header::ORIGIN)
+            .iter()
+            .map(|v| v.to_str().ok()),
+        expected_port,
+        dev_origin.as_deref(),
+    )
 }
 
 #[cfg(unix)]
@@ -1461,17 +1353,4 @@ fn generate_cryptographic_token() -> Result<String, std::io::Error> {
         hex.push_str(&format!("{b:02x}"));
     }
     Ok(hex)
-}
-
-fn constant_time_token_eq(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    if ab.len() != bb.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in ab.iter().zip(bb.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
