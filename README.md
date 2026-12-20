@@ -8,7 +8,7 @@ Grafr ships as a single native Rust binary combining:
 - An auto-spawned per-worktree background daemon isolating local Oxigraph/RocksDB caches, live file/branch synchronization, authenticated loopback HTTP/WebSocket APIs, and `stdio` + `/mcp` Streamable HTTP MCP endpoints.
 - A three-stage verification gate (**Governance Artifact** integrity, SHACL + **Change Plan** **Semantic Gate**, and trusted **Behavioral Gate**) alongside an embedded C4 hierarchical visual studio.
 
-## Installation (`v0.1.0`)
+## Installation (`v0.1.1`)
 
 ```sh
 # macOS / Linux (Homebrew)
