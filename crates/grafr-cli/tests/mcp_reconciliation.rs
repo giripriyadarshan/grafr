@@ -537,7 +537,7 @@ async fn mcp_stdio_and_streamable_http_transports_enforce_bearer_auth_serve_reso
     );
 
     // 1b. Verify `2025-03-26` raw initialize + stateless follow-up POSTs succeed with `200 OK`,
-    // emit NO `Mcp-Session-Id` header (`legacy_session_mode: false`), and advertise `grafr` `0.1.0`.
+    // emit NO `Mcp-Session-Id` header (`legacy_session_mode: false`), and advertise `grafr` package version.
     let raw_init_2025 = http_client
         .post(&mcp_url)
         .bearer_auth(&token)
@@ -591,7 +591,7 @@ async fn mcp_stdio_and_streamable_http_transports_enforce_bearer_auth_serve_reso
             .await
             .expect("handshake Streamable HTTP MCP client");
 
-    // 3. Verify `serverInfo` reports `grafr` `0.1.0` plus all 7 MCP tools and 3 MCP resources on both transports.
+    // 3. Verify `serverInfo` reports `grafr` package version plus all 7 MCP tools and 3 MCP resources on both transports.
     for (label, client) in [("stdio", &stdio_client), ("http", &http_client_mcp)] {
         let peer_info = client
             .peer_info()
@@ -605,8 +605,10 @@ async fn mcp_stdio_and_streamable_http_transports_enforce_bearer_auth_serve_reso
             "{label} expected server_info.name == 'grafr'"
         );
         assert_eq!(
-            server_info.version, "0.1.0",
-            "{label} expected server_info.version == '0.1.0'"
+            server_info.version,
+            env!("CARGO_PKG_VERSION"),
+            "{label} expected server_info.version == '{}'",
+            env!("CARGO_PKG_VERSION")
         );
 
         let tools_res = client

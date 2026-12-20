@@ -2574,7 +2574,7 @@ fn cold_two_pass_indexing_50k_loc_polyglot_corpus_meets_throughput_budget() {
 }
 
 #[test]
-fn release_packaging_manifests_and_workflow_satisfy_cross_platform_v0_1_0_invariants() {
+fn release_packaging_manifests_and_workflow_satisfy_cross_platform_invariants() {
     let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -2592,7 +2592,7 @@ fn release_packaging_manifests_and_workflow_satisfy_cross_platform_v0_1_0_invari
         .expect("[workspace.package] table in root Cargo.toml");
     assert_eq!(
         ws_pkg.get("version").and_then(|v| v.as_str()),
-        Some("0.1.0")
+        Some(env!("CARGO_PKG_VERSION"))
     );
     for required_meta in ["description", "repository", "homepage", "license"] {
         let val = ws_pkg
