@@ -282,6 +282,7 @@ export interface EnrichReport {
   provider: string;
   model: string;
   endpoint: string;
+  cli_only?: boolean;
   credential_configured: boolean;
   entities_count: number;
   existing_concepts_count: number;
