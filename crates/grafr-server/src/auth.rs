@@ -3,6 +3,12 @@
 //! Exchanges the `0600` per-worktree `.grafr/daemon.json` token (delivered from the
 //! `#token=<token>` launch URL fragment or `Authorization: Bearer <token>`) into an
 //! `HttpOnly; SameSite=Strict; Path=/` browser session cookie (`grafr_session`).
+//!
+//! `Secure` is intentionally omitted because the daemon binds strictly to `127.0.0.1:<port>`
+//! over plain loopback HTTP (never exposed on a network interface) and enforces Kani-verified
+//! loopback `Host`/`Origin` anti-DNS-rebinding guards (`grafr_kernel::http_guard`). Keeping
+//! the cookie host-only without `Secure` preserves compatibility with Safari/WebKit and strict
+//! RFC 6265 HTTP cookie jars on `http://127.0.0.1`.
 
 use axum::{
     Json,
@@ -59,6 +65,8 @@ pub async fn create_session(
             .into_response();
     }
 
+    // `Secure` intentionally omitted: loopback-only plain HTTP (`127.0.0.1:<port>`), protected by
+    // host-only `HttpOnly; SameSite=Strict; Path=/`, `0600` token file, and Host/Origin guards.
     let cookie = Cookie::build((SESSION_COOKIE_NAME, handle.token().to_string()))
         .http_only(true)
         .same_site(SameSite::Strict)
@@ -86,6 +94,7 @@ pub async fn get_session(State(state): State<ServerState>) -> impl IntoResponse 
 }
 
 pub async fn delete_session(jar: CookieJar) -> impl IntoResponse {
+    // `Secure` intentionally omitted to match `create_session` cookie attributes on loopback HTTP.
     let clear_cookie = Cookie::build((SESSION_COOKIE_NAME, ""))
         .http_only(true)
         .same_site(SameSite::Strict)
