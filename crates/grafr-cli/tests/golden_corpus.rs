@@ -2597,6 +2597,11 @@ fn release_packaging_manifests_and_workflow_satisfy_cross_platform_invariants() 
     for required_meta in ["description", "repository", "homepage", "license"] {
         let val = ws_pkg
             .get(required_meta)
+            .or_else(|| {
+                (required_meta == "license")
+                    .then(|| ws_pkg.get("license-file"))
+                    .flatten()
+            })
             .and_then(|v| v.as_str())
             .unwrap_or("");
         assert!(
@@ -2855,15 +2860,22 @@ fn crates_io_and_binstall_metadata_satisfy_publish_invariants() {
         }
 
         for field in ["description", "repository", "homepage", "license"] {
-            let val = pkg
-                .get(field)
-                .and_then(|v| v.as_str())
-                .or_else(|| {
-                    pkg.get(field)
-                        .and_then(|t| t.get("workspace"))
-                        .and_then(|b| b.as_bool())
-                        .filter(|&b| b)
-                        .and_then(|_| ws_pkg.get(field).and_then(|v| v.as_str()))
+            // `license` may be satisfied by a non-SPDX `license-file`.
+            let keys: &[&str] = if field == "license" {
+                &["license", "license-file"]
+            } else {
+                &[field]
+            };
+            let val = keys
+                .iter()
+                .find_map(|key| {
+                    pkg.get(*key).and_then(|v| v.as_str()).or_else(|| {
+                        pkg.get(*key)
+                            .and_then(|t| t.get("workspace"))
+                            .and_then(|b| b.as_bool())
+                            .filter(|&b| b)
+                            .and_then(|_| ws_pkg.get(*key).and_then(|v| v.as_str()))
+                    })
                 })
                 .unwrap_or("");
             assert!(
