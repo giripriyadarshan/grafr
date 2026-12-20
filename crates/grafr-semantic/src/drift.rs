@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use grafr_core::iri::{GR_NAMESPACE, GraphKind, RDF_TYPE_IRI, gr_node};
 use grafr_core::rdf::cmp_quads;
 use grafr_core::store::{GrafrStore, StoreError};
+use grafr_kernel::curation::{DriftState, reconcile_binding_drift};
 use oxrdf::{Literal, NamedNode, NamedOrBlankNode, Quad, Term};
 use serde::{Deserialize, Serialize};
 
@@ -122,29 +123,30 @@ pub fn reconcile_semantic_drift(store: &GrafrStore) -> Result<DriftSummary, Stor
         let Some(entity_iri) = &st.subject_entity else {
             continue;
         };
-        let Some(actual_fp) = actual_fingerprints.get(entity_iri) else {
-            summary.bindings_checked += 1;
-            summary.drifted_bindings.push(binding_iri.clone());
-            if st.drift_state.as_deref() != Some("drifted") {
-                summary.newly_drifted_bindings.push(binding_iri.clone());
-                updates.insert(binding_iri.clone(), "drifted");
-            }
-            continue;
+        let actual_fp = actual_fingerprints.get(entity_iri).map(String::as_str);
+        let bound_fp = match (actual_fp, st.fingerprint.as_deref()) {
+            (Some(_), None) => continue,
+            (None, None) => "",
+            (_, Some(fp)) => fp,
         };
-        let Some(bound_fp) = &st.fingerprint else {
-            continue;
-        };
+        let current_state = st.drift_state.as_deref().and_then(DriftState::parse);
+        let (target_state, changed) = reconcile_binding_drift(actual_fp, bound_fp, current_state);
 
         summary.bindings_checked += 1;
-        if actual_fp != bound_fp {
-            summary.drifted_bindings.push(binding_iri.clone());
-            if st.drift_state.as_deref() != Some("drifted") {
-                summary.newly_drifted_bindings.push(binding_iri.clone());
-                updates.insert(binding_iri.clone(), "drifted");
+        match target_state {
+            DriftState::Drifted => {
+                summary.drifted_bindings.push(binding_iri.clone());
+                if changed {
+                    summary.newly_drifted_bindings.push(binding_iri.clone());
+                    updates.insert(binding_iri.clone(), target_state.as_str());
+                }
             }
-        } else if st.drift_state.as_deref() == Some("drifted") {
-            summary.restored_bindings.push(binding_iri.clone());
-            updates.insert(binding_iri.clone(), "verified");
+            DriftState::Verified => {
+                if changed {
+                    summary.restored_bindings.push(binding_iri.clone());
+                    updates.insert(binding_iri.clone(), target_state.as_str());
+                }
+            }
         }
     }
 

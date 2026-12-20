@@ -14,9 +14,11 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use grafr_core::iri::{ACTUAL_GRAPH_IRI, ONTOLOGY_GRAPH_IRI, canonical_prefixes};
+use grafr_core::iri::canonical_prefixes;
 use grafr_core::rdf::serialize_canonical_turtle;
-use grafr_core::store::{GrafrStore, StoreError, term_to_sparql_json};
+use grafr_core::store::{
+    GrafrStore, StoreError, term_to_sparql_json, validate_sparql_update_static,
+};
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use oxrdf::{NamedOrBlankNode, Term};
 use serde::Deserialize;
@@ -111,11 +113,8 @@ pub async fn execute_sparql_workbench(
             .into_response();
         }
 
-        if let Some(protected_graph) = references_protected_update_target(&trimmed) {
-            return SparqlApiError::Forbidden(format!(
-                "mutations to protected graph '{protected_graph}' are strictly forbidden"
-            ))
-            .into_response();
+        if let Err(err) = validate_sparql_update_static(&trimmed) {
+            return SparqlApiError::from(err).into_response();
         }
 
         let res = tokio::task::spawn_blocking(move || {
@@ -158,21 +157,6 @@ pub async fn execute_sparql_workbench(
         Ok(Err(err)) => err.into_response(),
         Err(join_err) => internal_error(&join_err.to_string()),
     }
-}
-
-/// Rejects direct `CLEAR`/`DROP`/`LOAD`/`CREATE`/`COPY`/`MOVE`/`ADD`/`INSERT DATA`/`DELETE DATA`
-/// statements targeting `urn:grafr:graph:actual` or `urn:grafr:graph:ontology` even when they
-/// would otherwise be a no-op (e.g. `CLEAR SILENT GRAPH <urn:grafr:graph:actual>` on an empty store).
-fn references_protected_update_target(sparql_update: &str) -> Option<&'static str> {
-    let where_split = sparql_update
-        .to_ascii_uppercase()
-        .find("WHERE")
-        .map(|idx| &sparql_update[..idx])
-        .unwrap_or(sparql_update);
-
-    [ACTUAL_GRAPH_IRI, ONTOLOGY_GRAPH_IRI]
-        .into_iter()
-        .find(|&protected| where_split.contains(protected))
 }
 
 fn evaluate_read_query_with_matches(

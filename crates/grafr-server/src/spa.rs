@@ -12,6 +12,7 @@ use axum::{
     http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
+use grafr_kernel::http_guard::is_control_plane_path;
 use rust_embed::RustEmbed;
 
 pub struct SpaAsset {
@@ -115,15 +116,6 @@ pub async fn serve_spa_fallback(
     }
 
     render_spa_path("index.html", false)
-}
-
-fn is_control_plane_path(raw_path: &str) -> bool {
-    raw_path == "/api"
-        || raw_path.starts_with("/api/")
-        || raw_path == "/mcp"
-        || raw_path.starts_with("/mcp/")
-        || raw_path == "/health"
-        || raw_path.starts_with("/health/")
 }
 
 #[cfg(debug_assertions)]

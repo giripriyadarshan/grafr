@@ -15,6 +15,9 @@ use grafr_core::iri::{
     domain_concept_iri, gr_node, normalize_repo_path, semantic_binding_iri,
 };
 use grafr_core::rdf::cmp_triples;
+use grafr_kernel::curation::{
+    CurationState, can_automation_modify_binding, can_automation_modify_concept,
+};
 use oxrdf::{Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 use serde::{Deserialize, Serialize};
 
@@ -647,16 +650,18 @@ fn validate_enrichment_response(
     Ok(())
 }
 
-struct AppliedTriplesOutcome {
-    vocab_triples: Vec<Triple>,
-    semantic_triples: Vec<Triple>,
-    concepts_written: usize,
-    bindings_written: usize,
-    skipped_curated_concepts: usize,
-    skipped_curated_bindings: usize,
+#[doc(hidden)]
+pub struct AppliedTriplesOutcome {
+    pub vocab_triples: Vec<Triple>,
+    pub semantic_triples: Vec<Triple>,
+    pub concepts_written: usize,
+    pub bindings_written: usize,
+    pub skipped_curated_concepts: usize,
+    pub skipped_curated_bindings: usize,
 }
 
-fn apply_inferred_proposals_to_triples(
+#[doc(hidden)]
+pub fn apply_inferred_proposals_to_triples(
     vocab_triples: &[Triple],
     semantic_triples: &[Triple],
     all_actual_fingerprints: &BTreeMap<String, String>,
@@ -689,14 +694,21 @@ fn apply_inferred_proposals_to_triples(
 
     let now_lit = current_utc_xsd_datetime();
 
-    // 1. Identify all `"curated"` DomainConcept IRIs in `vocabulary.ttl`.
-    let mut curated_concepts: BTreeSet<String> = BTreeSet::new();
+    // 1. Identify existing DomainConcept curation states in `vocabulary.ttl`.
+    let mut concept_curation: BTreeMap<String, CurationState> = BTreeMap::new();
     for t in vocab_triples {
         if t.predicate.as_str() == curation_state_pred
             && let (NamedOrBlankNode::NamedNode(s), Term::Literal(lit)) = (&t.subject, &t.object)
-            && lit.value() == "curated"
+            && let Some(state) = CurationState::parse(lit.value())
         {
-            curated_concepts.insert(s.as_str().to_string());
+            concept_curation
+                .entry(s.as_str().to_string())
+                .and_modify(|cur| {
+                    if state == CurationState::Curated {
+                        *cur = state;
+                    }
+                })
+                .or_insert(state);
         }
     }
 
@@ -707,7 +719,7 @@ fn apply_inferred_proposals_to_triples(
 
     for proposal in proposed_concepts {
         let concept_node = normalize_concept_ref(&proposal.slug);
-        if curated_concepts.contains(concept_node.as_str()) {
+        if !can_automation_modify_concept(concept_curation.get(concept_node.as_str()).copied()) {
             skipped_curated_concepts += 1;
             continue;
         }
@@ -787,7 +799,7 @@ fn apply_inferred_proposals_to_triples(
     out_vocab.dedup();
 
     // 2. Identify all `"curated"` SemanticBindings and the `CodeEntity` IRIs they protect.
-    let mut binding_curation: BTreeMap<String, String> = BTreeMap::new();
+    let mut binding_curation: BTreeMap<String, CurationState> = BTreeMap::new();
     let mut binding_subject: BTreeMap<String, String> = BTreeMap::new();
     let mut binding_concept: BTreeMap<String, String> = BTreeMap::new();
 
@@ -797,8 +809,17 @@ fn apply_inferred_proposals_to_triples(
         };
         let p = t.predicate.as_str();
         if p == curation_state_pred {
-            if let Term::Literal(lit) = &t.object {
-                binding_curation.insert(s.as_str().to_string(), lit.value().to_string());
+            if let Term::Literal(lit) = &t.object
+                && let Some(state) = CurationState::parse(lit.value())
+            {
+                binding_curation
+                    .entry(s.as_str().to_string())
+                    .and_modify(|cur| {
+                        if state == CurationState::Curated {
+                            *cur = state;
+                        }
+                    })
+                    .or_insert(state);
             }
         } else if p == subject_entity_pred {
             if let Term::NamedNode(o) = &t.object {
@@ -811,14 +832,12 @@ fn apply_inferred_proposals_to_triples(
         }
     }
 
-    let mut curated_binding_iris: BTreeSet<String> = BTreeSet::new();
     let mut curated_entity_iris: BTreeSet<String> = BTreeSet::new();
     for (b_iri, state) in &binding_curation {
-        if state == "curated" {
-            curated_binding_iris.insert(b_iri.clone());
-            if let Some(ent_iri) = binding_subject.get(b_iri) {
-                curated_entity_iris.insert(ent_iri.clone());
-            }
+        if *state == CurationState::Curated
+            && let Some(ent_iri) = binding_subject.get(b_iri)
+        {
+            curated_entity_iris.insert(ent_iri.clone());
         }
     }
 
@@ -832,9 +851,10 @@ fn apply_inferred_proposals_to_triples(
         let concept_node = normalize_concept_ref(&proposal.concept_slug);
         let binding_node = semantic_binding_iri(ent_iri, concept_node.as_str());
 
-        if curated_entity_iris.contains(ent_iri)
-            || curated_binding_iris.contains(binding_node.as_str())
-        {
+        if !can_automation_modify_binding(
+            binding_curation.get(binding_node.as_str()).copied(),
+            curated_entity_iris.contains(ent_iri),
+        ) {
             skipped_curated_bindings += 1;
             continue;
         }
@@ -908,7 +928,12 @@ fn apply_inferred_proposals_to_triples(
     let mut obsolete_inferred_bindings: BTreeSet<String> = BTreeSet::new();
     let mut obsolete_impl_pairs: BTreeSet<(String, String)> = BTreeSet::new();
     for (b_iri, ent_iri) in &binding_subject {
-        if refreshed_entities.contains(ent_iri) && !curated_binding_iris.contains(b_iri) {
+        if refreshed_entities.contains(ent_iri)
+            && can_automation_modify_binding(
+                binding_curation.get(b_iri).copied(),
+                curated_entity_iris.contains(ent_iri),
+            )
+        {
             obsolete_inferred_bindings.insert(b_iri.clone());
             if let Some(c_iri) = binding_concept.get(b_iri) {
                 obsolete_impl_pairs.insert((ent_iri.clone(), c_iri.clone()));

@@ -7,59 +7,53 @@
 //! subject IRI, writes a deterministic conflict report to `%A` and returns a conflict error so
 //! `git merge` exits non-zero with clear diagnostics.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::Path;
 
+use grafr_kernel::merge::{
+    detect_functional_slot_conflicts, is_language_scoped_skos_predicate,
+    is_unconditionally_functional_predicate, three_way_set_merge,
+};
 use oxrdf::{GraphName, NamedNode, NamedOrBlankNode, Quad, Term, Triple};
 use thiserror::Error;
 
-use crate::iri::{
-    GR_NAMESPACE, OWL_NAMESPACE, PROV_NAMESPACE, RDF_TYPE_IRI, SHACL_NAMESPACE, SKOS_NAMESPACE,
-    canonical_prefixes,
-};
+use crate::iri::{OWL_NAMESPACE, RDF_TYPE_IRI, canonical_prefixes};
 use crate::rdf::{
     RdfError, atomic_write_str, cmp_quads, cmp_term, parse_canonical_trig, parse_canonical_turtle,
     serialize_canonical_trig, serialize_canonical_turtle,
 };
 
-const SINGLE_VALUED_GR_LOCAL_NAMES: &[&str] = &[
-    "boundConcept",
-    "curationState",
-    "driftState",
-    "entityKind",
-    "hasParseError",
-    "intentPrompt",
-    "interfaceFingerprint",
-    "language",
-    "qualifiedName",
-    "realizedBy",
-    "relationKind",
-    "relationPredicate",
-    "relationSource",
-    "relationTarget",
-    "repoPath",
-    "resolutionConfidence",
-    "sourceEntity",
-    "subjectEntity",
-    "targetEntity",
-];
+#[derive(Clone, PartialEq, Eq)]
+struct OrderedQuad(Quad);
 
-const SINGLE_VALUED_SHACL_LOCAL_NAMES: &[&str] = &[
-    "ask",
-    "maxCount",
-    "minCount",
-    "namespace",
-    "path",
-    "prefix",
-    "select",
-    "severity",
-];
+impl Ord for OrderedQuad {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        cmp_quads(&self.0, &other.0)
+    }
+}
 
-const SINGLE_VALUED_PROV_LOCAL_NAMES: &[&str] = &["generatedAtTime"];
+impl PartialOrd for OrderedQuad {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
-const LANGUAGE_SCOPED_SKOS_LOCAL_NAMES: &[&str] = &["definition", "prefLabel"];
+#[derive(Clone, PartialEq, Eq)]
+struct OrderedTerm(Term);
+
+impl Ord for OrderedTerm {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        cmp_term(&self.0, &other.0)
+    }
+}
+
+impl PartialOrd for OrderedTerm {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 /// Canonical RDF document syntax handled by the semantic merge driver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,24 +231,15 @@ pub fn merge_rdf_strings(
     let dynamic_functional =
         collect_declared_functional_predicates(&[&base_quads, &ours_quads, &theirs_quads]);
 
-    let set_o: HashSet<Quad> = base_quads.iter().cloned().collect();
-    let set_a: HashSet<Quad> = ours_quads.iter().cloned().collect();
-    let set_b: HashSet<Quad> = theirs_quads.iter().cloned().collect();
+    let base_ord: Vec<OrderedQuad> = base_quads.iter().cloned().map(OrderedQuad).collect();
+    let ours_ord: Vec<OrderedQuad> = ours_quads.iter().cloned().map(OrderedQuad).collect();
+    let theirs_ord: Vec<OrderedQuad> = theirs_quads.iter().cloned().map(OrderedQuad).collect();
 
     // 3-way set algebra: M = (A \ O) ∪ (B \ O) ∪ (A ∩ B)
-    let mut merged_set: HashSet<Quad> = HashSet::new();
-    for q in set_a.difference(&set_o) {
-        merged_set.insert(q.clone());
-    }
-    for q in set_b.difference(&set_o) {
-        merged_set.insert(q.clone());
-    }
-    for q in set_a.intersection(&set_b) {
-        merged_set.insert(q.clone());
-    }
-
-    let mut merged_quads: Vec<Quad> = merged_set.into_iter().collect();
-    merged_quads.sort_by(cmp_quads);
+    let merged_quads: Vec<Quad> = three_way_set_merge(&base_ord, &ours_ord, &theirs_ord)
+        .into_iter()
+        .map(|oq| oq.0)
+        .collect();
 
     let prefixes = collect_merged_prefixes(base_raw, ours_raw, theirs_raw);
 
@@ -308,9 +293,9 @@ fn serialize_document(
     }
 }
 
-fn collect_declared_functional_predicates(quad_sets: &[&[Quad]]) -> HashSet<String> {
+fn collect_declared_functional_predicates(quad_sets: &[&[Quad]]) -> BTreeSet<String> {
     let owl_functional = format!("{OWL_NAMESPACE}FunctionalProperty");
-    let mut out = HashSet::new();
+    let mut out = BTreeSet::new();
     for set in quad_sets {
         for q in *set {
             if q.predicate.as_str() == RDF_TYPE_IRI
@@ -327,16 +312,14 @@ fn collect_declared_functional_predicates(quad_sets: &[&[Quad]]) -> HashSet<Stri
 
 fn classify_functional_key(
     quad: &Quad,
-    dynamic_functional: &HashSet<String>,
+    dynamic_functional: &BTreeSet<String>,
 ) -> Option<FunctionalPropertyKey> {
     let NamedOrBlankNode::NamedNode(subj) = &quad.subject else {
         return None;
     };
     let pred = quad.predicate.as_str();
 
-    let language_scope = if let Some(local) = pred.strip_prefix(SKOS_NAMESPACE)
-        && LANGUAGE_SCOPED_SKOS_LOCAL_NAMES.contains(&local)
-    {
+    let language_scope = if is_language_scoped_skos_predicate(pred) {
         let lang = match &quad.object {
             Term::Literal(lit) => lit
                 .language()
@@ -365,34 +348,24 @@ fn classify_functional_key(
     })
 }
 
-fn is_unconditionally_functional(pred: &str, dynamic_functional: &HashSet<String>) -> bool {
-    if dynamic_functional.contains(pred) {
-        return true;
-    }
-    if let Some(local) = pred.strip_prefix(GR_NAMESPACE) {
-        return SINGLE_VALUED_GR_LOCAL_NAMES.contains(&local);
-    }
-    if let Some(local) = pred.strip_prefix(SHACL_NAMESPACE) {
-        return SINGLE_VALUED_SHACL_LOCAL_NAMES.contains(&local);
-    }
-    if let Some(local) = pred.strip_prefix(PROV_NAMESPACE) {
-        return SINGLE_VALUED_PROV_LOCAL_NAMES.contains(&local);
-    }
-    false
+fn is_unconditionally_functional(pred: &str, dynamic_functional: &BTreeSet<String>) -> bool {
+    is_unconditionally_functional_predicate(pred, dynamic_functional)
 }
 
 fn group_functional_values(
     quads: &[Quad],
-    dynamic_functional: &HashSet<String>,
-) -> BTreeMap<FunctionalPropertyKey, Vec<Term>> {
-    let mut map: BTreeMap<FunctionalPropertyKey, Vec<Term>> = BTreeMap::new();
+    dynamic_functional: &BTreeSet<String>,
+) -> BTreeMap<FunctionalPropertyKey, Vec<OrderedTerm>> {
+    let mut map: BTreeMap<FunctionalPropertyKey, Vec<OrderedTerm>> = BTreeMap::new();
     for q in quads {
         if let Some(key) = classify_functional_key(q, dynamic_functional) {
-            map.entry(key).or_default().push(q.object.clone());
+            map.entry(key)
+                .or_default()
+                .push(OrderedTerm(q.object.clone()));
         }
     }
     for vals in map.values_mut() {
-        vals.sort_by(cmp_term);
+        vals.sort();
         vals.dedup();
     }
     map
@@ -403,40 +376,22 @@ fn detect_functional_conflicts(
     ours_quads: &[Quad],
     theirs_quads: &[Quad],
     merged_quads: &[Quad],
-    dynamic_functional: &HashSet<String>,
+    dynamic_functional: &BTreeSet<String>,
 ) -> Vec<FunctionalPropertyConflict> {
     let map_o = group_functional_values(base_quads, dynamic_functional);
     let map_a = group_functional_values(ours_quads, dynamic_functional);
     let map_b = group_functional_values(theirs_quads, dynamic_functional);
     let map_m = group_functional_values(merged_quads, dynamic_functional);
 
-    let mut all_keys: BTreeSet<FunctionalPropertyKey> = BTreeSet::new();
-    all_keys.extend(map_o.keys().cloned());
-    all_keys.extend(map_a.keys().cloned());
-    all_keys.extend(map_b.keys().cloned());
-
-    let mut conflicts = Vec::new();
-    for key in all_keys {
-        let vals_o = map_o.get(&key).map(Vec::as_slice).unwrap_or(&[]);
-        let vals_a = map_a.get(&key).map(Vec::as_slice).unwrap_or(&[]);
-        let vals_b = map_b.get(&key).map(Vec::as_slice).unwrap_or(&[]);
-        let vals_m = map_m.get(&key).map(Vec::as_slice).unwrap_or(&[]);
-
-        let a_changed = vals_a != vals_o;
-        let b_changed = vals_b != vals_o;
-        let contradictory_branch_mutation = a_changed && b_changed && vals_a != vals_b;
-        let cardinality_violation = vals_m.len() > 1;
-
-        if contradictory_branch_mutation || cardinality_violation {
-            conflicts.push(FunctionalPropertyConflict {
-                key,
-                base_values: vals_o.to_vec(),
-                ours_values: vals_a.to_vec(),
-                theirs_values: vals_b.to_vec(),
-            });
-        }
-    }
-    conflicts
+    detect_functional_slot_conflicts(&map_o, &map_a, &map_b, &map_m)
+        .into_iter()
+        .map(|conflict| FunctionalPropertyConflict {
+            key: conflict.key,
+            base_values: conflict.base_values.into_iter().map(|t| t.0).collect(),
+            ours_values: conflict.ours_values.into_iter().map(|t| t.0).collect(),
+            theirs_values: conflict.theirs_values.into_iter().map(|t| t.0).collect(),
+        })
+        .collect()
 }
 
 fn render_deterministic_conflict_report(
@@ -445,7 +400,7 @@ fn render_deterministic_conflict_report(
     prefixes: &BTreeMap<String, String>,
     merged_quads: &[Quad],
     conflicts: &[FunctionalPropertyConflict],
-    dynamic_functional: &HashSet<String>,
+    dynamic_functional: &BTreeSet<String>,
 ) -> Result<String, RdfError> {
     let conflict_keys: BTreeSet<&FunctionalPropertyKey> =
         conflicts.iter().map(|c| &c.key).collect();

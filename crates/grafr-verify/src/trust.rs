@@ -1,12 +1,15 @@
 //! Per-repository human trust ledger stored strictly outside the repository tree.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use grafr_core::config::{GrafrConfig, VerificationConfig};
+use grafr_kernel::governance::{TrustDecision, evaluate_trust_decision};
+use grafr_kernel::path_guard::{is_components_within_root, normalize_lexical_components};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
@@ -62,19 +65,24 @@ pub fn trust_status(worktree_root: &Path) -> Result<TrustStatusReport, VerifyErr
     let ledger = load_ledger(&store_path)?;
     let key = canonical_root.to_string_lossy().into_owned();
 
-    let (trusted, status, recorded_digest) = match ledger.repositories.get(&key) {
-        None => (false, "untrusted".to_string(), None),
-        Some(record) if record.verification_digest == current_digest => (
-            true,
-            "trusted".to_string(),
-            Some(record.verification_digest.clone()),
-        ),
-        Some(record) => (
-            false,
-            "config_changed".to_string(),
-            Some(record.verification_digest.clone()),
-        ),
-    };
+    let recorded_ref = ledger
+        .repositories
+        .get(&key)
+        .map(|record| record.verification_digest.as_str());
+    let (trusted, status, recorded_digest) =
+        match evaluate_trust_decision(recorded_ref, &current_digest) {
+            TrustDecision::Untrusted => (false, "untrusted".to_string(), None),
+            TrustDecision::Trusted => (
+                true,
+                "trusted".to_string(),
+                recorded_ref.map(ToOwned::to_owned),
+            ),
+            TrustDecision::ConfigChanged => (
+                false,
+                "config_changed".to_string(),
+                recorded_ref.map(ToOwned::to_owned),
+            ),
+        };
 
     Ok(TrustStatusReport {
         trusted,
@@ -238,29 +246,181 @@ pub fn resolve_trust_store_path(canonical_worktree: &Path) -> Result<PathBuf, Ve
         ));
     };
 
-    let normalized_check = if raw_path.exists() {
-        fs::canonicalize(&raw_path).unwrap_or_else(|_| raw_path.clone())
-    } else if let Some(parent) = raw_path.parent()
-        && parent.exists()
-    {
-        let canon_parent = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
-        match raw_path.file_name() {
-            Some(fname) => canon_parent.join(fname),
-            None => raw_path.clone(),
-        }
+    let normalized_candidate = normalize_path_for_containment(&raw_path)?;
+    let canon_worktree =
+        fs::canonicalize(canonical_worktree).unwrap_or_else(|_| canonical_worktree.to_path_buf());
+    let normalized_worktree = if canon_worktree.is_absolute() {
+        lexical_normalize_path(&canon_worktree, &[])
     } else {
-        raw_path.clone()
+        normalize_path_for_containment(&canon_worktree)?
     };
 
-    if normalized_check.starts_with(canonical_worktree) {
+    let candidate_keys = path_to_containment_keys(&normalized_candidate);
+    let root_keys = path_to_containment_keys(&normalized_worktree);
+    let candidate_refs: Vec<&str> = candidate_keys.iter().map(String::as_str).collect();
+    let root_refs: Vec<&str> = root_keys.iter().map(String::as_str).collect();
+
+    if is_components_within_root(&candidate_refs, &root_refs) {
         return Err(VerifyError::Trust(format!(
             "trust ledger path '{}' must reside outside repository worktree '{}'",
-            normalized_check.display(),
-            canonical_worktree.display()
+            normalized_candidate.display(),
+            normalized_worktree.display()
         )));
     }
 
     Ok(raw_path)
+}
+
+fn normalize_path_for_containment(raw_path: &Path) -> Result<PathBuf, VerifyError> {
+    const MAX_RESOLUTION_ITERS: usize = 32;
+
+    let mut current = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(raw_path)
+    };
+
+    for _ in 0..MAX_RESOLUTION_ITERS {
+        let mut next = None;
+
+        for anc in current.ancestors() {
+            let tail: Vec<OsString> = current
+                .strip_prefix(anc)
+                .map(|rel| rel.components().map(component_to_os_string).collect())
+                .unwrap_or_default();
+
+            if anc.exists() {
+                let resolved_prefix = fs::canonicalize(anc).unwrap_or_else(|_| anc.to_path_buf());
+                next = Some(lexical_normalize_path(&resolved_prefix, &tail));
+                break;
+            }
+
+            if let Ok(meta) = fs::symlink_metadata(anc)
+                && meta.file_type().is_symlink()
+            {
+                let target = fs::read_link(anc)?;
+                let base = if target.is_absolute() {
+                    target
+                } else {
+                    anc.parent().unwrap_or_else(|| Path::new("/")).join(target)
+                };
+                next = Some(lexical_normalize_path(&base, &tail));
+                break;
+            }
+        }
+
+        let resolved = next.unwrap_or_else(|| lexical_normalize_path(&current, &[]));
+        if resolved == current {
+            return Ok(resolved);
+        }
+        current = resolved;
+    }
+
+    Err(VerifyError::Trust(format!(
+        "trust ledger path '{}' exceeded path canonicalization depth limit",
+        raw_path.display()
+    )))
+}
+
+fn component_to_os_string(comp: Component<'_>) -> OsString {
+    match comp {
+        Component::Prefix(p) => p.as_os_str().to_os_string(),
+        Component::RootDir => OsString::from("/"),
+        Component::CurDir => OsString::from("."),
+        Component::ParentDir => OsString::from(".."),
+        Component::Normal(n) => n.to_os_string(),
+    }
+}
+
+fn lexical_normalize_path(base: &Path, tail: &[OsString]) -> PathBuf {
+    let mut prefix: Option<OsString> = None;
+    let mut has_root = false;
+    let mut raw_parts: Vec<OsString> = Vec::new();
+
+    for comp in base.components() {
+        match comp {
+            Component::Prefix(p) => prefix = Some(p.as_os_str().to_os_string()),
+            Component::RootDir => has_root = true,
+            Component::CurDir => raw_parts.push(OsString::from(".")),
+            Component::ParentDir => raw_parts.push(OsString::from("..")),
+            Component::Normal(n) => raw_parts.push(n.to_os_string()),
+        }
+    }
+    raw_parts.extend(tail.iter().cloned());
+
+    // Map arbitrary OsString components (including non-UTF-8 Unix names) onto unique ASCII
+    // placeholders so `grafr_kernel::path_guard::normalize_lexical_components` runs losslessly.
+    let mut os_values: Vec<OsString> = Vec::with_capacity(raw_parts.len());
+    let mut tokens: Vec<String> = Vec::with_capacity(raw_parts.len());
+    for part in raw_parts {
+        if part == "." {
+            tokens.push(".".to_string());
+        } else if part == ".." {
+            tokens.push("..".to_string());
+        } else {
+            let idx = os_values.len();
+            os_values.push(part);
+            tokens.push(format!("n{idx}"));
+        }
+    }
+
+    let token_refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
+    let normalized_tokens = normalize_lexical_components(has_root, &token_refs);
+
+    let mut out = PathBuf::new();
+    if let Some(p) = prefix {
+        out.push(p);
+    }
+    if has_root {
+        out.push(Component::RootDir.as_os_str());
+    }
+    for tok in normalized_tokens {
+        if tok == ".." {
+            out.push("..");
+        } else if let Some(idx_str) = tok.strip_prefix('n')
+            && let Ok(idx) = idx_str.parse::<usize>()
+            && let Some(val) = os_values.get(idx)
+        {
+            out.push(val);
+        }
+    }
+    out
+}
+
+fn path_to_containment_keys(path: &Path) -> Vec<String> {
+    let mut keys = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => keys.push(format!("p:{}", prefix_key(p.kind(), p))),
+            Component::RootDir => keys.push("/".to_string()),
+            Component::CurDir => keys.push(".".to_string()),
+            Component::ParentDir => keys.push("..".to_string()),
+            Component::Normal(n) => {
+                if let Some(s) = n.to_str() {
+                    keys.push(format!("u:{s}"));
+                } else {
+                    let bytes = n.as_encoded_bytes();
+                    let mut hex = String::with_capacity(2 + bytes.len() * 2);
+                    hex.push_str("b:");
+                    for b in bytes {
+                        use std::fmt::Write as _;
+                        let _ = write!(hex, "{b:02x}");
+                    }
+                    keys.push(hex);
+                }
+            }
+        }
+    }
+    keys
+}
+
+fn prefix_key(kind: Prefix<'_>, raw: std::path::PrefixComponent<'_>) -> String {
+    match kind {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            format!("disk:{}", (letter as char).to_ascii_lowercase())
+        }
+        _ => raw.as_os_str().to_string_lossy().into_owned(),
+    }
 }
 
 fn load_ledger(store_path: &Path) -> Result<TrustLedgerFile, VerifyError> {

@@ -1392,3 +1392,144 @@ fn concept_missing_curation_state_fails_public_endpoint_invariant_malformed_forb
         "empty-shapes + empty-plan `grafr verify` must still re-index modified source files"
     );
 }
+
+#[test]
+fn trust_store_rejects_nested_nonexistent_and_dotdot_paths_inside_repo() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+    let outside = ws.non_git_dir();
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    let nested_inside = repo.path().join("nonexistent/nested/trust.json");
+    repo.run_grafr_with_env(
+        &["trust", "--yes"],
+        &[("GRAFR_TRUST_STORE_PATH", nested_inside.to_str().unwrap())],
+    )
+    .assert_failure();
+    assert!(!nested_inside.exists());
+
+    let repo_name = repo
+        .path()
+        .file_name()
+        .expect("repo dir name")
+        .to_str()
+        .expect("utf8 repo name");
+    let dotdot_into_repo = outside.join("..").join(repo_name).join("nested/trust.json");
+    repo.run_grafr_with_env(
+        &["trust", "--yes"],
+        &[("GRAFR_TRUST_STORE_PATH", dotdot_into_repo.to_str().unwrap())],
+    )
+    .assert_failure();
+    assert!(!repo.path().join("nested/trust.json").exists());
+}
+
+#[test]
+fn governance_rejects_invalid_and_duplicate_realized_by_for_git_and_blake3_baselines() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"realized-by-strict\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file("src/lib.rs", "pub fn impl_one() {}\npub fn impl_two() {}\n");
+    repo.run_grafr(&["init"]).assert_success();
+
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:desired> {
+                <urn:grafr:plan:require-entity:strict> a gr:RequireEntity ;
+                    gr:entityKind "Callable" ;
+                    gr:repoPath "src/lib.rs" ;
+                    gr:qualifiedName "impl_one" ;
+                    gr:intentPrompt "Realize strict entity requirement" .
+            }
+        }
+        "#,
+    ])
+    .assert_success();
+
+    let orig_desired = repo.read_file(".grafr/desired.trig");
+    let hash_out = repo.run_grafr(&["verify", "--print-baseline-hash"]);
+    hash_out.assert_success();
+    let baseline_hash = hash_out.stdout.trim().to_string();
+
+    repo.git_commit_all("chore: commit baseline with RequireEntity");
+
+    // 1. Non-CodeEntity `gr:realizedBy <https://evil.example/not-entity>` fails both Git and blake3 baselines.
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:desired> {
+                <urn:grafr:plan:require-entity:strict> gr:realizedBy <https://evil.example/not-entity> .
+            }
+        }
+        "#,
+    ])
+    .assert_success();
+
+    let git_evil = repo
+        .run_grafr(&["verify", "--ci", "--json"])
+        .assert_failure()
+        .stdout_json();
+    assert_eq!(git_evil["governance"]["passed"], false);
+    assert_eq!(
+        git_evil["governance"]["violations"][0]["kind"],
+        "unauthorized_plan_edit"
+    );
+
+    let hash_evil = repo
+        .run_grafr(&["verify", "--ci", "--baseline", &baseline_hash, "--json"])
+        .assert_failure()
+        .stdout_json();
+    assert_eq!(hash_evil["governance"]["passed"], false);
+
+    // 2. Duplicate valid `gr:realizedBy` quads on the same `RequireEntity` fail both Git and blake3 baselines.
+    repo.write_file(".grafr/desired.trig", &orig_desired);
+    repo.run_grafr(&["init"]).assert_success();
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:desired> {
+                <urn:grafr:plan:require-entity:strict> gr:realizedBy <urn:grafr:entity:src/lib.rs#impl_one> ,
+                                                                     <urn:grafr:entity:src/lib.rs#impl_two> .
+            }
+        }
+        "#,
+    ])
+    .assert_success();
+
+    let git_dup = repo
+        .run_grafr(&["verify", "--ci", "--json"])
+        .assert_failure()
+        .stdout_json();
+    assert_eq!(git_dup["governance"]["passed"], false);
+    assert_eq!(
+        git_dup["governance"]["violations"][0]["kind"],
+        "unauthorized_plan_edit"
+    );
+
+    let hash_dup = repo
+        .run_grafr(&["verify", "--ci", "--baseline", &baseline_hash, "--json"])
+        .assert_failure()
+        .stdout_json();
+    assert_eq!(hash_dup["governance"]["passed"], false);
+    assert_eq!(
+        hash_dup["governance"]["violations"][0]["kind"],
+        "unauthorized_plan_edit"
+    );
+}

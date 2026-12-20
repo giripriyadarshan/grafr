@@ -79,6 +79,18 @@ async fn serve_cli_bootstraps_studio_url_enforces_host_origin_403_dual_auth_401_
         "non-loopback Host header must return 403 Forbidden even with valid Bearer token:\n{evil_host}"
     );
 
+    let plus_port_host = send_raw_http_request(
+        port,
+        &format!(
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1:+{port}\r\nAuthorization: Bearer {daemon_token}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(
+        parse_raw_http_status(&plus_port_host),
+        403,
+        "Host header with '+<port>' must return 403 Forbidden:\n{plus_port_host}"
+    );
+
     let client = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{port}");
 
@@ -150,6 +162,7 @@ async fn serve_cli_bootstraps_studio_url_enforces_host_origin_403_dual_auth_401_
 
     for protected_path in [
         "/health",
+        "/health/live",
         "/api/v1/auth/session",
         "/api/v1/graph/hierarchy",
         "/api/v1/events",
@@ -2320,4 +2333,67 @@ async fn websocket_lagged_receiver_emits_resync_required_event() {
     })
     .await;
     let _ = tokio::time::timeout(Duration::from_secs(3), daemon_task).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sparql_endpoint_rejects_multi_statement_and_graph_transfer_mutations_on_protected_graphs()
+{
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"sparql-guard-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file("src/lib.rs", "pub fn ok() {}\n");
+
+    let serve_json = repo
+        .run_grafr(&["serve", "--no-open", "--json"])
+        .assert_success()
+        .stdout_json();
+    let port = serve_json["port"].as_u64().expect("serve port") as u16;
+    let daemon_meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("parse daemon.json");
+    let token = daemon_meta["token"].as_str().expect("daemon token");
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::new();
+
+    let forbidden_updates = [
+        r#"DELETE DATA { GRAPH <urn:grafr:graph:vocabulary> { <urn:grafr:concept:x> <urn:grafr:p> "v" } }; CLEAR SILENT GRAPH <urn:grafr:graph:actual>"#,
+        r#"MOVE GRAPH <urn:grafr:graph:semantic> TO GRAPH <urn:grafr:graph:actual>"#,
+        r#"MOVE GRAPH <urn:grafr:graph:actual> TO GRAPH <urn:grafr:graph:semantic>"#,
+        r#"COPY GRAPH <urn:grafr:graph:vocabulary> TO GRAPH <urn:grafr:graph:ontology>"#,
+        r#"ADD GRAPH <urn:grafr:graph:semantic> TO GRAPH <urn:grafr:graph:actual>"#,
+        r#"ADD GRAPH <urn:grafr:graph:desired> TO GRAPH <urn:grafr:graph:ontology>"#,
+    ];
+
+    for query in forbidden_updates {
+        let res = client
+            .post(format!("{base}/api/v1/sparql"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({
+                "query": query,
+                "confirm_update": true,
+            }))
+            .send()
+            .await
+            .expect("POST /api/v1/sparql");
+        assert_eq!(
+            res.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "protected SPARQL update must return 403 Forbidden: {query}"
+        );
+    }
+
+    let bnode_res = client
+        .post(format!("{base}/api/v1/sparql"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "query": r#"INSERT DATA { GRAPH <urn:grafr:graph:semantic> { <urn:grafr:concept:x> <urn:grafr:p> _:b1 } }"#,
+            "confirm_update": true,
+        }))
+        .send()
+        .await
+        .expect("POST /api/v1/sparql with blank node");
+    assert_eq!(bnode_res.status(), reqwest::StatusCode::BAD_REQUEST);
 }

@@ -5,12 +5,21 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use grafr_kernel::sparql_guard::{
+    SparqlGuardViolation, UpdateOperationSummary, UpdateWriteTarget, validate_update_operations,
+};
 use oxigraph::model::{
     GraphName, GraphNameRef, Literal, NamedNodeRef, NamedOrBlankNode, Quad, Term, Triple,
 };
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use oxigraph::store::{LoaderError, StorageError, Store, Transaction};
 use serde::{Deserialize, Serialize};
+use spargebra::algebra::GraphTarget;
+use spargebra::term::{
+    GraphName as SpGraphName, GraphNamePattern as SpGraphNamePattern,
+    NamedOrBlankNode as SpNamedOrBlankNode, Term as SpTerm, TermPattern as SpTermPattern,
+};
+use spargebra::{GraphUpdateOperation, SparqlParser};
 use thiserror::Error;
 
 use crate::iri::{
@@ -259,7 +268,7 @@ impl GrafrStore {
         &self,
         sparql_update: &str,
     ) -> Result<GraphQuadCounts, StoreError> {
-        validate_update_targets_static(sparql_update)?;
+        validate_sparql_update_static(sparql_update)?;
 
         let parsed = SparqlEvaluator::new()
             .parse_update(sparql_update)
@@ -780,113 +789,110 @@ fn collect_tx_graph_quads(tx: &Transaction<'_>, kind: GraphKind) -> Result<Vec<Q
     Ok(quads)
 }
 
-fn validate_mutable_graph_iri(iri: &str) -> Result<(), StoreError> {
-    match GraphKind::from_iri(iri) {
-        Some(GraphKind::Vocabulary | GraphKind::Semantic | GraphKind::Desired) => Ok(()),
-        Some(GraphKind::Ontology | GraphKind::Actual) | None => {
-            Err(StoreError::ProtectedGraphMutation(iri.to_string()))
-        }
-    }
-}
-
-fn validate_graph_target_clause(target: &str) -> Result<(), StoreError> {
-    match target {
-        "DEFAULT" => Err(StoreError::ProtectedGraphMutation(
-            "default (unnamed) graph".to_string(),
-        )),
-        "ALL" => Err(StoreError::ProtectedGraphMutation("ALL graphs".to_string())),
-        "NAMED" => Err(StoreError::ProtectedGraphMutation(
-            "NAMED graphs".to_string(),
-        )),
-        _ => {
-            if let Some(iri) = target
-                .strip_prefix("GRAPH <")
-                .and_then(|s| s.strip_suffix('>'))
-            {
-                validate_mutable_graph_iri(iri)
-            } else {
-                Err(StoreError::ProtectedGraphMutation(target.to_string()))
-            }
-        }
-    }
-}
-
-fn validate_update_targets_static(sparql_update: &str) -> Result<(), StoreError> {
-    #[allow(deprecated)]
-    let parsed_ast = oxigraph::sparql::Update::parse(sparql_update, None)
+/// Statically validates a SPARQL 1.1 Update using `spargebra`'s typed AST and the formally
+/// verified `grafr-kernel` update policy before acquiring any store lock or executing writes.
+///
+/// Rejects mutations targeting `urn:grafr:graph:actual`, `urn:grafr:graph:ontology`, unknown
+/// named graphs, the default graph, `ALL`/`NAMED`, dynamic graph variables, and static blank
+/// nodes in `INSERT DATA` or `INSERT` templates.
+///
+/// Note: `spargebra` lowers identity `COPY`/`MOVE`/`ADD` (`X TO X`) to empty `operations`
+/// (a semantic no-op performing zero writes), while non-identity `COPY`/`MOVE`/`ADD` lower to
+/// `Drop` + `DeleteInsert` (or `DeleteInsert`) targeting both affected graphs.
+pub fn validate_sparql_update_static(sparql_update: &str) -> Result<(), StoreError> {
+    let parsed = SparqlParser::new()
+        .parse_update(sparql_update)
         .map_err(|err| StoreError::SparqlParse(err.to_string()))?;
-    let canonical = parsed_ast.to_string();
 
-    let mut in_write_block = false;
-    for line in canonical.lines() {
-        if in_write_block {
-            if line == "}" || line == "} ;" {
-                in_write_block = false;
-                continue;
-            }
-            if let Some(after_graph) = line.strip_prefix("\tGRAPH ") {
-                if let Some(rest) = after_graph.strip_prefix('<')
-                    && let Some((iri, _)) = rest.split_once('>')
-                {
-                    validate_mutable_graph_iri(iri)?;
-                } else {
-                    return Err(StoreError::ProtectedGraphMutation(
-                        "dynamic graph target in SPARQL update".to_string(),
-                    ));
+    let mut ops = Vec::new();
+    for operation in &parsed.operations {
+        match operation {
+            GraphUpdateOperation::InsertData { data } => {
+                for quad in data {
+                    ops.push(UpdateOperationSummary {
+                        target: spargebra_graph_name_target(&quad.graph_name),
+                        introduces_blank_node: matches!(
+                            quad.subject,
+                            SpNamedOrBlankNode::BlankNode(_)
+                        ) || matches!(quad.object, SpTerm::BlankNode(_)),
+                    });
                 }
-            } else if line.starts_with('\t') {
-                return Err(StoreError::ProtectedGraphMutation(
-                    "default (unnamed) graph".to_string(),
-                ));
-            } else {
-                return Err(StoreError::ProtectedGraphMutation(
-                    "unexpected update write clause".to_string(),
-                ));
             }
-            continue;
-        }
-
-        if matches!(
-            line,
-            "INSERT DATA {" | "DELETE DATA {" | "DELETE {" | "INSERT {"
-        ) {
-            in_write_block = true;
-            continue;
-        }
-
-        if let Some(rest) = line
-            .strip_prefix("CLEAR ")
-            .or_else(|| line.strip_prefix("DROP "))
-        {
-            let rest = rest.strip_prefix("SILENT ").unwrap_or(rest);
-            let target = rest.strip_suffix(" ;").unwrap_or(rest).trim();
-            validate_graph_target_clause(target)?;
-        } else if let Some(rest) = line.strip_prefix("CREATE ") {
-            let rest = rest.strip_prefix("SILENT ").unwrap_or(rest);
-            let target = rest.strip_suffix(" ;").unwrap_or(rest).trim();
-            validate_graph_target_clause(target)?;
-        } else if let Some(rest) = line.strip_prefix("LOAD ") {
-            let rest = rest.strip_prefix("SILENT ").unwrap_or(rest);
-            let rest = rest.strip_suffix(" ;").unwrap_or(rest).trim();
-            let after_src = rest
-                .strip_prefix('<')
-                .and_then(|s| s.split_once('>'))
-                .map(|(_, tail)| tail.trim())
-                .unwrap_or("");
-            if after_src.is_empty() {
-                return Err(StoreError::ProtectedGraphMutation(
-                    "default (unnamed) graph".to_string(),
-                ));
+            GraphUpdateOperation::DeleteData { data } => {
+                for quad in data {
+                    ops.push(UpdateOperationSummary {
+                        target: spargebra_graph_name_target(&quad.graph_name),
+                        introduces_blank_node: false,
+                    });
+                }
             }
-            if let Some(dest) = after_src.strip_prefix("INTO ") {
-                validate_graph_target_clause(dest.trim())?;
-            } else {
-                return Err(StoreError::ProtectedGraphMutation(after_src.to_string()));
+            GraphUpdateOperation::DeleteInsert { delete, insert, .. } => {
+                for quad in delete {
+                    ops.push(UpdateOperationSummary {
+                        target: spargebra_graph_name_pattern_target(&quad.graph_name),
+                        introduces_blank_node: false,
+                    });
+                }
+                for quad in insert {
+                    ops.push(UpdateOperationSummary {
+                        target: spargebra_graph_name_pattern_target(&quad.graph_name),
+                        introduces_blank_node: matches!(quad.subject, SpTermPattern::BlankNode(_))
+                            || matches!(quad.object, SpTermPattern::BlankNode(_)),
+                    });
+                }
+            }
+            GraphUpdateOperation::Load { destination, .. } => {
+                ops.push(UpdateOperationSummary {
+                    target: spargebra_graph_name_target(destination),
+                    introduces_blank_node: false,
+                });
+            }
+            GraphUpdateOperation::Clear { graph, .. }
+            | GraphUpdateOperation::Drop { graph, .. } => {
+                ops.push(UpdateOperationSummary {
+                    target: spargebra_graph_target(graph),
+                    introduces_blank_node: false,
+                });
+            }
+            GraphUpdateOperation::Create { graph, .. } => {
+                ops.push(UpdateOperationSummary {
+                    target: UpdateWriteTarget::NamedIri(graph.as_str()),
+                    introduces_blank_node: false,
+                });
             }
         }
     }
 
-    Ok(())
+    validate_update_operations(&ops).map_err(|violation| match violation {
+        SparqlGuardViolation::ProtectedGraph(target) => StoreError::ProtectedGraphMutation(target),
+        SparqlGuardViolation::BlankNodeForbidden => StoreError::Rdf(RdfError::BlankNodeForbidden {
+            context: "SPARQL update".to_string(),
+        }),
+    })
+}
+
+fn spargebra_graph_name_target(graph_name: &SpGraphName) -> UpdateWriteTarget<'_> {
+    match graph_name {
+        SpGraphName::DefaultGraph => UpdateWriteTarget::DefaultGraph,
+        SpGraphName::NamedNode(node) => UpdateWriteTarget::NamedIri(node.as_str()),
+    }
+}
+
+fn spargebra_graph_name_pattern_target(pattern: &SpGraphNamePattern) -> UpdateWriteTarget<'_> {
+    match pattern {
+        SpGraphNamePattern::DefaultGraph => UpdateWriteTarget::DefaultGraph,
+        SpGraphNamePattern::NamedNode(node) => UpdateWriteTarget::NamedIri(node.as_str()),
+        SpGraphNamePattern::Variable(_) => UpdateWriteTarget::DynamicVariable,
+    }
+}
+
+fn spargebra_graph_target(target: &GraphTarget) -> UpdateWriteTarget<'_> {
+    match target {
+        GraphTarget::DefaultGraph => UpdateWriteTarget::DefaultGraph,
+        GraphTarget::AllGraphs => UpdateWriteTarget::AllGraphs,
+        GraphTarget::NamedGraphs => UpdateWriteTarget::NamedGraphs,
+        GraphTarget::NamedNode(node) => UpdateWriteTarget::NamedIri(node.as_str()),
+    }
 }
 
 fn compute_canonical_grafr_digests(grafr_dir: &Path) -> BTreeMap<PathBuf, blake3::Hash> {

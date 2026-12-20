@@ -18,6 +18,8 @@ use grafr_core::rdf::{
     validate_triple_no_blank_nodes,
 };
 use grafr_core::store::{GrafrStore, SparqlOutputFormat};
+use grafr_kernel::curation::can_complete_change_plan;
+use grafr_kernel::iri::is_concrete_code_entity_iri;
 use oxrdf::{Literal, NamedNode, NamedNodeRef, NamedOrBlankNode, Term, Triple};
 use serde::{Deserialize, Serialize};
 
@@ -707,6 +709,13 @@ pub fn bind_change_operation(
 
     let op_node = parse_non_blank_iri(operation_iri, "operation_iri")?;
     let entity_node = parse_non_blank_iri(realized_entity_iri, "realized_entity_iri")?;
+    if !is_concrete_code_entity_iri(entity_node.as_str()) {
+        return Err(VerifyError::InvalidPlan(format!(
+            "realized_entity_iri '{}' must be a concrete CodeEntity IRI starting with '{}'",
+            entity_node.as_str(),
+            grafr_kernel::ENTITY_IRI_PREFIX
+        )));
+    }
     if op_node == entity_node {
         return Err(VerifyError::InvalidPlan(
             "operation_iri and realized_entity_iri must be distinct IRIs".to_string(),
@@ -832,7 +841,7 @@ pub fn complete_change_plan(
     include_heuristic: bool,
 ) -> Result<CompletePlanReport, VerifyError> {
     let status = evaluate_change_plan(worktree_root, backend, include_heuristic)?;
-    if !force && !status.all_satisfied {
+    if !can_complete_change_plan(status.all_satisfied, force) {
         let mut reasons = Vec::new();
         for op in &status.operations {
             if !op.satisfied {

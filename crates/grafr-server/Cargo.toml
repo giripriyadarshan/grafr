@@ -10,6 +10,7 @@ axum.workspace = true
 axum-extra.workspace = true
 blake3.workspace = true
 grafr-core.workspace = true
+grafr-kernel.workspace = true
 grafr-mcp.workspace = true
 grafr-semantic.workspace = true
 grafr-verify.workspace = true

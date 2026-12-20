@@ -1,0 +1,18 @@
+[package]
+name = "grafr-kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Zero-FFI formally verified policy, security, governance, and RDF-algebra kernel for Grafr"
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+subtle.workspace = true
+
+[dev-dependencies]
+stateright.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
