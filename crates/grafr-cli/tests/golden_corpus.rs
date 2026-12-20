@@ -2776,3 +2776,217 @@ fn release_packaging_manifests_and_workflow_satisfy_cross_platform_invariants() 
         );
     }
 }
+
+#[test]
+fn crates_io_and_binstall_metadata_satisfy_publish_invariants() {
+    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("resolve workspace root");
+
+    let root_cargo_raw = fs::read_to_string(workspace_root.join("Cargo.toml"))
+        .expect("read workspace root Cargo.toml");
+    let root_cargo: toml::Value =
+        toml::from_str(&root_cargo_raw).expect("parse workspace root Cargo.toml");
+    let ws_pkg = root_cargo
+        .get("workspace")
+        .and_then(|w| w.get("package"))
+        .expect("[workspace.package] table in root Cargo.toml");
+    let ws_version = ws_pkg
+        .get("version")
+        .and_then(|v| v.as_str())
+        .expect("[workspace.package].version");
+    let pinned_version = format!("={ws_version}");
+
+    let ws_deps = root_cargo
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(|d| d.as_table())
+        .expect("[workspace.dependencies] table in root Cargo.toml");
+
+    // `grafr-test-support` must remain unpublished and path-only in workspace dependencies.
+    let test_support_dir = workspace_root.join("crates/grafr-test-support");
+    let test_support_cargo: toml::Value = toml::from_str(
+        &fs::read_to_string(test_support_dir.join("Cargo.toml"))
+            .expect("read grafr-test-support Cargo.toml"),
+    )
+    .expect("parse grafr-test-support Cargo.toml");
+    assert_eq!(
+        test_support_cargo
+            .get("package")
+            .and_then(|p| p.get("publish"))
+            .and_then(|v| v.as_bool()),
+        Some(false),
+        "grafr-test-support must set `publish = false`"
+    );
+    let test_support_dep = ws_deps
+        .get("grafr-test-support")
+        .and_then(|v| v.as_table())
+        .expect("grafr-test-support in [workspace.dependencies]");
+    assert!(
+        !test_support_dep.contains_key("version"),
+        "grafr-test-support must remain path-only (no `version`) so Cargo strips it from published dev-dependencies"
+    );
+
+    // Every other workspace member must carry required crates.io metadata and a lockstep pinned version.
+    let mut member_dirs: Vec<_> = fs::read_dir(workspace_root.join("crates"))
+        .expect("read crates/")
+        .map(|entry| entry.expect("crates dir entry").path())
+        .filter(|path| path.join("Cargo.toml").is_file())
+        .collect();
+    member_dirs.sort();
+    assert!(!member_dirs.is_empty(), "expected workspace member crates");
+
+    for member_dir in member_dirs {
+        let cargo_raw = fs::read_to_string(member_dir.join("Cargo.toml"))
+            .unwrap_or_else(|e| panic!("read {}/Cargo.toml: {e}", member_dir.display()));
+        let cargo_doc: toml::Value = toml::from_str(&cargo_raw)
+            .unwrap_or_else(|e| panic!("parse {}/Cargo.toml: {e}", member_dir.display()));
+        let pkg = cargo_doc
+            .get("package")
+            .unwrap_or_else(|| panic!("[package] in {}", member_dir.display()));
+        let name = pkg
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| panic!("package.name in {}", member_dir.display()));
+
+        if name == "grafr-test-support" {
+            continue;
+        }
+
+        for field in ["description", "repository", "homepage", "license"] {
+            let val = pkg
+                .get(field)
+                .and_then(|v| v.as_str())
+                .or_else(|| {
+                    pkg.get(field)
+                        .and_then(|t| t.get("workspace"))
+                        .and_then(|b| b.as_bool())
+                        .filter(|&b| b)
+                        .and_then(|_| ws_pkg.get(field).and_then(|v| v.as_str()))
+                })
+                .unwrap_or("");
+            assert!(
+                !val.trim().is_empty(),
+                "crate `{name}` must declare non-empty `{field}`"
+            );
+        }
+
+        let readme = pkg
+            .get("readme")
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| panic!("crate `{name}` must declare `readme`"));
+        assert!(
+            member_dir.join(readme).is_file(),
+            "crate `{name}` readme path `{readme}` must resolve to an existing file"
+        );
+
+        if name != "grafr-cli" {
+            let dep_table = ws_deps
+                .get(name)
+                .and_then(|v| v.as_table())
+                .unwrap_or_else(|| panic!("crate `{name}` missing from [workspace.dependencies]"));
+            assert_eq!(
+                dep_table.get("version").and_then(|v| v.as_str()),
+                Some(pinned_version.as_str()),
+                "workspace dependency `{name}` must pin `version = \"{pinned_version}\"`"
+            );
+        }
+    }
+
+    // `grafr-server` must package staged `/web-dist/**` and must not depend on `rust-embed`.
+    let server_cargo: toml::Value = toml::from_str(
+        &fs::read_to_string(workspace_root.join("crates/grafr-server/Cargo.toml"))
+            .expect("read grafr-server Cargo.toml"),
+    )
+    .expect("parse grafr-server Cargo.toml");
+    let server_include: BTreeSet<&str> = server_cargo
+        .get("package")
+        .and_then(|p| p.get("include"))
+        .and_then(|v| v.as_array())
+        .expect("package.include in grafr-server Cargo.toml")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        server_include.contains("/web-dist/**"),
+        "grafr-server package.include must include `/web-dist/**`; actual={server_include:?}"
+    );
+    let server_has_rust_embed = server_cargo
+        .get("dependencies")
+        .and_then(|d| d.as_table())
+        .is_some_and(|deps| deps.contains_key("rust-embed"));
+    assert!(
+        !server_has_rust_embed,
+        "grafr-server must not depend on `rust-embed` (assets are embedded via build.rs)"
+    );
+
+    // `grafr-cli` must declare `cargo-binstall` metadata matching GitHub Release layouts.
+    let cli_cargo: toml::Value = toml::from_str(
+        &fs::read_to_string(workspace_root.join("crates/grafr-cli/Cargo.toml"))
+            .expect("read grafr-cli Cargo.toml"),
+    )
+    .expect("parse grafr-cli Cargo.toml");
+    let binstall = cli_cargo
+        .get("package")
+        .and_then(|p| p.get("metadata"))
+        .and_then(|m| m.get("binstall"))
+        .expect("[package.metadata.binstall] in grafr-cli Cargo.toml");
+    assert_eq!(
+        binstall.get("pkg-fmt").and_then(|v| v.as_str()),
+        Some("txz")
+    );
+    let unix_pkg_url = binstall
+        .get("pkg-url")
+        .and_then(|v| v.as_str())
+        .expect("binstall pkg-url");
+    assert!(
+        unix_pkg_url.ends_with("/{ name }-{ target }.tar.xz"),
+        "unexpected unix binstall pkg-url: {unix_pkg_url}"
+    );
+    assert_eq!(
+        binstall.get("bin-dir").and_then(|v| v.as_str()),
+        Some("{ name }-{ target }/{ bin }{ binary-ext }")
+    );
+
+    let win_binstall = binstall
+        .get("overrides")
+        .and_then(|o| o.get("x86_64-pc-windows-msvc"))
+        .expect("[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]");
+    assert_eq!(
+        win_binstall.get("pkg-fmt").and_then(|v| v.as_str()),
+        Some("zip")
+    );
+    let win_pkg_url = win_binstall
+        .get("pkg-url")
+        .and_then(|v| v.as_str())
+        .expect("windows binstall pkg-url");
+    assert!(
+        win_pkg_url.ends_with("/{ name }-{ target }.zip"),
+        "unexpected windows binstall pkg-url: {win_pkg_url}"
+    );
+    assert_eq!(
+        win_binstall.get("bin-dir").and_then(|v| v.as_str()),
+        Some("{ bin }{ binary-ext }")
+    );
+
+    // `release.yml` must publish to crates.io after uploading GitHub Release archives.
+    let workflow_raw = fs::read_to_string(workspace_root.join(".github/workflows/release.yml"))
+        .expect("read release.yml");
+    let crates_job_start = workflow_raw
+        .find("publish-crates-io:")
+        .expect("publish-crates-io job in release.yml");
+    let crates_job = &workflow_raw[crates_job_start..];
+    assert!(
+        crates_job.contains("build-global-installers-and-publish"),
+        "publish-crates-io must wait for build-global-installers-and-publish"
+    );
+    assert!(
+        crates_job.contains("crates/grafr-server/web-dist"),
+        "publish-crates-io must stage Studio assets into crates/grafr-server/web-dist"
+    );
+    assert!(
+        crates_job.contains("cargo publish --workspace --exclude grafr-test-support --locked"),
+        "publish-crates-io must run locked workspace publish excluding grafr-test-support"
+    );
+}

@@ -7,6 +7,7 @@ license.workspace = true
 description = "Zero-FFI formally verified policy, security, governance, and RDF-algebra kernel for Grafr"
 repository.workspace = true
 homepage.workspace = true
+readme = "../../README.md"
 
 [dependencies]
 subtle.workspace = true

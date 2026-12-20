@@ -64,6 +64,13 @@ jobs:
       - name: Run Rust workspace tests
         run: cargo test --workspace
 
+      - name: Verify crates.io packaging with staged Studio bundle
+        run: |
+          trap 'rm -rf crates/grafr-server/web-dist' EXIT
+          rm -rf crates/grafr-server/web-dist
+          cp -R web/dist crates/grafr-server/web-dist
+          cargo package --workspace --exclude grafr-test-support --no-verify --locked
+
       - name: Ensure `grafr` debug binary is built for live Studio tests
         run: cargo build --bin grafr
 

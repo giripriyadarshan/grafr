@@ -4,9 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description.workspace = true
+description = "Core RDF 1.1 store, canonical Turtle/TriG serialization, merge driver, and per-worktree daemon for Grafr"
 repository.workspace = true
 homepage.workspace = true
+readme = "../../README.md"
 
 [dependencies]
 axum.workspace = true

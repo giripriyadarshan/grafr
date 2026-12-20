@@ -15,6 +15,15 @@ and Windows (`x86_64`), with GitHub Artifact Attestations.
 brew install giripriyadarshan/tap/grafr
 ```
 
+### Cargo — `cargo-binstall`
+
+Installs the `grafr` binary from the matching prebuilt GitHub Release archive and falls back to
+building from source on targets without a prebuilt archive:
+
+```sh
+cargo binstall grafr-cli
+```
+
 ### macOS / Linux — shell installer
 
 ```sh
@@ -90,6 +99,19 @@ gh attestation verify grafr-cli-x86_64-unknown-linux-gnu.tar.xz --repo giripriya
 ```
 
 ## Building from source
+
+### From crates.io
+
+Installs the `grafr` binary from the `grafr-cli` package. The Visual Graph Studio bundle is
+pre-embedded in the published crate, so Node.js is not required — only a Rust toolchain at
+**1.91 or newer** and native C/C++ build dependencies (`clang`, `libclang`, `cmake`, and a C/C++
+compiler for RocksDB/`oxigraph` and `tree-sitter`):
+
+```sh
+cargo install grafr-cli
+```
+
+### From a Git checkout
 
 You need a Rust toolchain at **1.91 or newer** (the workspace `rust-version`) and **Node.js 22+ / `npm`** (used automatically by `grafr-server`'s `build.rs` to build and embed the Visual Graph Studio bundle in `web/dist`).
 
