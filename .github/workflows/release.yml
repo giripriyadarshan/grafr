@@ -1,4 +1,4 @@
-# Cross-platform v0.1.0+ release workflow for `grafr` (cargo-dist 0.34.0 + SLSA build provenance + Homebrew/APT/RPM/Arch/Scoop)
+# Cross-platform v0.1.0+ release workflow for `grafr` (cargo-dist 0.34.0 + SLSA build provenance + Homebrew/APT/RPM/Arch/Scoop/crates.io)
 name: Release
 
 on:
@@ -696,3 +696,91 @@ jobs:
             git commit -m "chore(scoop): update grafr to ${TAG_NAME}"
             git push origin main
           fi
+
+  publish-crates-io:
+    name: Publish Workspace Crates to crates.io
+    needs:
+      - plan
+      - build-global-installers-and-publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check crates.io publish configuration
+        id: config
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          TRUSTED_PUBLISHING: ${{ vars.CRATES_IO_TRUSTED_PUBLISHING }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${CARGO_REGISTRY_TOKEN}" ]; then
+            echo "auth_mode=token" >> "$GITHUB_OUTPUT"
+          elif [ "${TRUSTED_PUBLISHING}" = "true" ]; then
+            echo "auth_mode=oidc" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Skipping crates.io publish because neither CARGO_REGISTRY_TOKEN nor CRATES_IO_TRUSTED_PUBLISHING=true is configured."
+            echo "auth_mode=skip" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.config.outputs.auth_mode != 'skip'
+
+      - name: Verify workspace version matches release tag
+        if: steps.config.outputs.auth_mode != 'skip'
+        env:
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORKSPACE_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          if [ "${WORKSPACE_VERSION}" != "${EXPECTED_VERSION}" ]; then
+            echo "::error::Workspace version (${WORKSPACE_VERSION}) does not match release tag version (${EXPECTED_VERSION})"
+            exit 1
+          fi
+
+      - name: Install Linux native build dependencies
+        if: steps.config.outputs.auth_mode != 'skip'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang libclang-dev cmake pkg-config
+
+      - name: Setup Node.js 26 for embedded Visual Graph Studio (`web/`)
+        if: steps.config.outputs.auth_mode != 'skip'
+        uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build and stage Visual Graph Studio bundle into `crates/grafr-server/web-dist`
+        if: steps.config.outputs.auth_mode != 'skip'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix web ci
+          npm --prefix web run build
+          rm -rf crates/grafr-server/web-dist
+          cp -R web/dist crates/grafr-server/web-dist
+
+      - name: Install Rust stable toolchain
+        if: steps.config.outputs.auth_mode != 'skip'
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.config.outputs.auth_mode != 'skip'
+
+      - name: Authenticate with crates.io (Trusted Publishing OIDC)
+        id: crates_auth
+        if: steps.config.outputs.auth_mode == 'oidc'
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish workspace crates to crates.io
+        if: steps.config.outputs.auth_mode != 'skip'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN || steps.crates_auth.outputs.token }}
+        shell: bash
+        run: cargo publish --workspace --exclude grafr-test-support --locked

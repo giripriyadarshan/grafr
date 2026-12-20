@@ -81,6 +81,6 @@ Use `grafr daemon` to inspect or stop the daemon for the current worktree.
 | SHACL | `shacl-rust` (built on Oxigraph) |
 | Code extraction | `tree-sitter` with a custom two-pass resolver ([ADR-0004](../design/adr/0004.md)) |
 | MCP | `rmcp` |
-| HTTP & embedded UI | `axum`, `rust-embed` |
+| HTTP & embedded UI | `axum`, build-time embedded SPA assets |
 | Web studio | React, TypeScript, Vite, React Flow (`@xyflow/react`), `elkjs` |
 | Packaging | `dist` (cargo-dist) |

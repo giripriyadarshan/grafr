@@ -2,6 +2,7 @@
 /target/
 node_modules/
 /web/dist/
+/crates/grafr-server/web-dist/
 .grafr/db/
 .grafr/daemon.json
 .grafr/daemon.sock

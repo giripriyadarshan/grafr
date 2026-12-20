@@ -1,7 +1,7 @@
 //! Embedded Visual Graph Studio SPA asset serving (`/`, `/index.html`, `/assets/*`).
 //!
-//! Embeds the production Vite/React Flow/ELK.js bundle (`web/dist`) directly into the native
-//! binary via `rust-embed`.
+//! Embeds the production Vite/React Flow/ELK.js bundle (`web/dist` or staged `web-dist`)
+//! directly into the native binary at compile time via `build.rs`.
 
 use std::borrow::Cow;
 #[cfg(debug_assertions)]
@@ -13,17 +13,14 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use grafr_kernel::http_guard::is_control_plane_path;
-use rust_embed::RustEmbed;
+
+include!(concat!(env!("OUT_DIR"), "/embedded_studio.rs"));
 
 pub struct SpaAsset {
     pub bytes: Cow<'static, [u8]>,
     pub content_type: &'static str,
     pub immutable: bool,
 }
-
-#[derive(RustEmbed)]
-#[folder = "../../web/dist"]
-struct RawEmbeddedStudioAssets;
 
 pub fn get_embedded_spa_asset(normalized_path: &str) -> Option<SpaAsset> {
     let trimmed = normalized_path.trim_start_matches('/');
@@ -32,9 +29,9 @@ pub fn get_embedded_spa_asset(normalized_path: &str) -> Option<SpaAsset> {
     } else {
         trimmed
     };
-    let embedded = RawEmbeddedStudioAssets::get(lookup)?;
+    let bytes = lookup_embedded_studio_asset(lookup)?;
     Some(SpaAsset {
-        bytes: embedded.data,
+        bytes: Cow::Borrowed(bytes),
         content_type: content_type_for_path(lookup),
         immutable: lookup.starts_with("assets/"),
     })
@@ -219,6 +216,18 @@ mod tests {
     use super::*;
     use axum::{Router, routing::get};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn embedded_index_html_is_compiled_into_binary() {
+        let index = get_embedded_spa_asset("index.html").expect("embedded index.html");
+        assert_eq!(index.content_type, "text/html; charset=utf-8");
+        assert!(!index.immutable);
+        let html = std::str::from_utf8(&index.bytes).expect("index.html must be UTF-8");
+        assert!(
+            html.to_ascii_lowercase().contains("<html"),
+            "expected embedded index.html to contain `<html`"
+        );
+    }
 
     #[test]
     fn control_plane_paths_are_excluded_from_spa_and_dev_proxy() {

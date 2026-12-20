@@ -14,6 +14,12 @@ Grafr ships as a single native Rust binary combining:
 # macOS / Linux (Homebrew)
 brew install giripriyadarshan/tap/grafr
 
+# Cargo (prebuilt binary via cargo-binstall)
+cargo binstall grafr-cli
+
+# Cargo (build from source via crates.io)
+cargo install grafr-cli
+
 # macOS / Linux (Shell installer)
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/giripriyadarshan/grafr/releases/latest/download/grafr-cli-installer.sh | sh
 
