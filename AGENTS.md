@@ -21,4 +21,5 @@ Single-context (`GLOSSARY.md` + `docs/adr/` at the repo root). See `docs/agents/
 - Run `cargo fmt --all` and ensure `cargo fmt --all -- --check` passes cleanly before committing.
 - Run `cargo clippy --workspace --all-targets -- -D warnings` and resolve warnings idiomatically (prefer fixing root causes over `#[allow(...)]`) before committing.
 - Run `cargo audit` (configured via `.cargo/audit.toml`, enforced on pushes/PRs and daily in `.github/workflows/security-audit.yml`) to catch vulnerabilities, unsoundness, yanked crates, and unmaintained dependencies.
+- Run `cargo kani -p grafr-kernel` (enforced on pushes/PRs in `.github/workflows/formal-verify.yml`) to verify the `#![forbid(unsafe_code)]`, zero-FFI policy kernel (`crates/grafr-kernel`); Stateright explicit-state protocol models and Proptest property suites run via `cargo test --workspace`.
 - Both formatting and clippy checks are enforced in `.github/workflows/ci.yml` alongside `cargo test --workspace`, `npm --prefix web run build`, and `npm --prefix web test`.
