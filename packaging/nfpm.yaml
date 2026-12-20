@@ -10,7 +10,7 @@ description: |
   Local-first W3C semantic codebase graph, architectural control plane,
   and verification oracle for polyglot repositories and external coding agents.
 homepage: "https://giripriyadarshan.github.io/grafr/"
-license: "MIT OR Apache-2.0"
+license: "LicenseRef-MITNC-1.0"
 recommends:
   - git
 contents:
@@ -21,10 +21,8 @@ contents:
       mode: 0755
   - src: README.md
     dst: /usr/share/doc/grafr/README.md
-  - src: LICENSE-MIT
-    dst: /usr/share/licenses/grafr/LICENSE-MIT
-  - src: LICENSE-APACHE
-    dst: /usr/share/licenses/grafr/LICENSE-APACHE
+  - src: LICENSE
+    dst: /usr/share/licenses/grafr/LICENSE
 archlinux:
   pkgbase: grafr
   packager: "Giri Priyadarshan <github@services.giripriyadarshan.com>"
