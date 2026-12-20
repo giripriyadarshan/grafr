@@ -8,6 +8,7 @@
 //! exact code shipped in production.
 
 pub mod curation;
+pub mod enrichment_guard;
 pub mod governance;
 pub mod http_guard;
 pub mod iri;

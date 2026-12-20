@@ -13,6 +13,8 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use grafr_core::adapters::LlmProviderError;
+use grafr_kernel::enrichment_guard::EnrichmentSurface;
 use grafr_mcp::context::{ReconciliationPlanReport, get_reconciliation_plan_in_store};
 use grafr_semantic::SemanticError;
 use grafr_semantic::backend::SemanticBackend;
@@ -282,6 +284,8 @@ pub async fn enrich_semantics(
         provider_override: req.provider,
         model_override: req.model,
         endpoint_override: req.endpoint,
+        cli_command: None,
+        surface: EnrichmentSurface::HttpApi,
         module_prefix: req.module_prefix,
         drifted_only: req.drifted_only,
         dry_run: req.dry_run,
@@ -411,6 +415,7 @@ pub async fn curate_semantics(
 fn semantic_error_to_response(err: SemanticError) -> Response {
     let status = match &err {
         SemanticError::CurationProtected(_) => StatusCode::CONFLICT,
+        SemanticError::Llm(LlmProviderError::Forbidden { .. }) => StatusCode::FORBIDDEN,
         SemanticError::InvalidInput(_)
         | SemanticError::Rdf(_)
         | SemanticError::Config(_)

@@ -104,8 +104,14 @@ The response is `{ "outcome": …, "plan": <re-evaluated plan> }`.
   "provider": "anthropic", "model": "…", "endpoint": null }
 ```
 
-With `dry_run: true`, returns a token and cost estimate without calling the provider. All fields
-are optional; unset values fall back to `[enrichment]` in `config.toml`.
+With `dry_run: true`, returns a token and cost estimate without calling the provider (permitted
+for built-in CLI-agent providers `claude-cli`, `codex-cli`, `agy`, and `opencode-cli` with
+`cli_only: true` and `estimated_cost_usd: 0.0`, spawning zero subprocesses). All fields are
+optional; unset values fall back to `[enrichment]` in `config.toml`.
+
+Live execution (`dry_run: false`) of any CLI-agent provider is forbidden over HTTP and returns
+`403 Forbidden`. Requests specifying `custom-cli` are rejected with `403 Forbidden` for both
+`dry_run: true` and `dry_run: false`, and this endpoint accepts no custom command field.
 
 ### `POST /api/v1/semantic/curate`
 

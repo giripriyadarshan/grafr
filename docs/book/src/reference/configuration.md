@@ -44,12 +44,15 @@ test      = []
 
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `provider` | string | `ollama` | `ollama`, `openai`, `anthropic`, or `gemini` |
-| `model` | string | `qwen2.5-coder:7b` | Provider-specific model name |
-| `endpoint` | string? | `http://127.0.0.1:11434` | Custom API base URL (required for Ollama, optional otherwise) |
+| `provider` | string | `ollama` | `ollama`, `openai`, `anthropic`, `gemini`, `claude-cli`, `codex-cli`, `agy` (alias `agy-cli`), or `opencode-cli` (`custom-cli` is forbidden in `config.toml`) |
+| `model` | string? | `qwen2.5-coder:7b` (default scaffold) | Provider-specific model name (optional; omitted lets CLI agents use their configured default) |
+| `endpoint` | string? | `http://127.0.0.1:11434` | Custom API base URL (HTTP providers only) |
 
-> **No secrets in config.** Grafr refuses to load a `config.toml` that contains credential-like
-> keys (for example `api_key`). Provide keys via environment variables or the OS keyring.
+> **No secrets or custom commands in config.** Grafr refuses to load a `config.toml` that contains
+> credential-like keys (for example `api_key`), `provider = "custom-cli"`, or executable/command
+> fields (`command`, `cli_command`, `bin`, `binary`, `executable`, `exe`, `args`, `shell`,
+> `script`). Provide API keys via environment variables or the OS keyring, and pass custom CLI
+> commands only via `grafr enrich --command` on the CLI.
 
 ### `[verification]`
 
@@ -69,7 +72,12 @@ run in order (`typecheck`, then `lint`, then `test`) from the worktree root.
 | `OPENAI_API_KEY` | API key for the `openai` provider |
 | `ANTHROPIC_API_KEY` | API key for the `anthropic` provider |
 | `GEMINI_API_KEY` | API key for the `gemini` provider |
-| `GRAFR_LLM_ENDPOINT` | Override the enrichment endpoint |
+| `GRAFR_LLM_ENDPOINT` | Override the enrichment endpoint (HTTP providers) |
+| `GRAFR_CLAUDE_CLI_BIN` | Override executable path for `claude-cli` (default `claude`) |
+| `GRAFR_CODEX_CLI_BIN` | Override executable path for `codex-cli` (default `codex`) |
+| `GRAFR_AGY_BIN` | Override executable path for `agy` (default `agy`) |
+| `GRAFR_OPENCODE_CLI_BIN` | Override executable path for `opencode-cli` (default `opencode`) |
+| `GRAFR_CLI_ENRICH_TIMEOUT_SECS` | Timeout for CLI-agent subprocess enrichment in seconds (default `180`) |
 | `GRAFR_PREFERRED_PORT` | Override `[daemon].preferred_port` |
 | `GRAFR_DAEMON_IDLE_TIMEOUT_SECS` | Override the idle shutdown delay (seconds) |
 | `GRAFR_DAEMON_IDLE_TIMEOUT_MS` | Override the idle shutdown delay (milliseconds; takes precedence) |

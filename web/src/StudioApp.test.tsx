@@ -2311,4 +2311,99 @@ describe('Grafr Visual Graph Studio (Secondary Seam)', () => {
     await screen.findByTestId('studio-unauthenticated');
     expect(deleteSessionCalled).toBe(true);
   });
+
+  it('disables live enrichment for CLI-agent providers, allows dry-run, and displays HTTP 403 errors', async () => {
+    const user = userEvent.setup();
+    let returnConfigCliOnly = false;
+    let returnForbiddenOnLive = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/cli-repo', port: 7878, pid: 4 }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        return new Response(JSON.stringify(sampleLevel1Hierarchy()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      if (url === '/api/v1/semantic/enrich' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as SemanticEnrichRequest;
+        if (!body.dry_run && returnForbiddenOnLive) {
+          return new Response(
+            JSON.stringify({ error: "CLI-agent enrichment provider 'agy' is CLI-only" }),
+            { status: 403 },
+          );
+        }
+        const report: EnrichReport = {
+          dry_run: body.dry_run,
+          provider: body.provider ?? (returnConfigCliOnly ? 'agy' : 'ollama'),
+          model: 'default',
+          endpoint: 'cli:agy',
+          cli_only: body.provider === 'agy' || returnConfigCliOnly,
+          credential_configured: true,
+          entities_count: 5,
+          existing_concepts_count: 1,
+          proposed_concepts_written: 0,
+          proposed_bindings_written: 0,
+          skipped_curated_concepts: 0,
+          skipped_curated_bindings: 0,
+          usage: { input_tokens: 400, output_tokens: 150, total_tokens: 550 },
+          estimated_cost_usd: 0,
+        };
+        return new Response(JSON.stringify(report), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    render(<StudioApp />);
+    await screen.findByTestId('c4-node-urn:grafr:concept:checkout');
+    await user.click(screen.getByRole('button', { name: /semantic & curation/i }));
+    const drawer = await screen.findByTestId('semantic-curation-drawer');
+
+    // 1. HTTP 403 error on live enrichment renders clearly in alert banner
+    returnForbiddenOnLive = true;
+    await user.click(within(drawer).getByRole('button', { name: /run live enrichment/i }));
+    expect(await within(drawer).findByRole('alert')).toHaveTextContent(/cli-only/i);
+
+    // 2. Typing `agy` allows dry-run estimate, disables live button, and shows CLI hint
+    const providerInput = within(drawer).getByLabelText(/provider override/i);
+    await user.type(providerInput, 'agy');
+    expect(within(drawer).getByRole('button', { name: /estimate tokens & cost/i })).toBeEnabled();
+    expect(within(drawer).getByRole('button', { name: /run live enrichment/i })).toBeDisabled();
+    expect(within(drawer).getByTestId('cli-only-enrichment-notice')).toHaveTextContent(
+      /grafr enrich --provider agy/i,
+    );
+    await user.click(within(drawer).getByRole('button', { name: /estimate tokens & cost/i }));
+    expect(await within(drawer).findByText(/550/)).toBeInTheDocument();
+
+    // 3. Typing `custom-cli` disables both buttons
+    await user.clear(providerInput);
+    await user.type(providerInput, 'custom-cli');
+    expect(within(drawer).getByRole('button', { name: /estimate tokens & cost/i })).toBeDisabled();
+    expect(within(drawer).getByRole('button', { name: /run live enrichment/i })).toBeDisabled();
+    expect(within(drawer).getByTestId('cli-only-enrichment-notice')).toHaveTextContent(
+      /grafr enrich --command/i,
+    );
+
+    // 4. Clearing override when dry-run reported config `cli_only: true` keeps live button disabled
+    await user.clear(providerInput);
+    returnConfigCliOnly = true;
+    await user.click(within(drawer).getByRole('button', { name: /estimate tokens & cost/i }));
+    await waitFor(() => {
+      expect(within(drawer).getByRole('button', { name: /run live enrichment/i })).toBeDisabled();
+    });
+    expect(within(drawer).getByTestId('cli-only-enrichment-notice')).toHaveTextContent(
+      /grafr enrich --provider agy/i,
+    );
+  });
 });

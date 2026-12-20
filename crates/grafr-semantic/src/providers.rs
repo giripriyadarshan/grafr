@@ -1,6 +1,7 @@
 //! Concrete BYOK (`OpenAI`, `Anthropic`, `Gemini`) and zero-credential local `Ollama`
 //! `LlmProvider` adapters, structured-output JSON schema, and upfront token/cost estimators.
 
+use std::path::Path;
 use std::time::Duration;
 
 use grafr_core::adapters::{
@@ -8,6 +9,7 @@ use grafr_core::adapters::{
     LlmProvider, LlmProviderError, SecretStore, SemanticBindingProposal, TokenUsage,
     provider_env_var_name,
 };
+use grafr_kernel::enrichment_guard::{EnrichmentProviderKind, EnrichmentSurface};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com";
@@ -56,7 +58,8 @@ pub fn estimate_cost_usd(provider: &str, model: &str, usage: TokenUsage) -> f64 
 
     // Rates in USD per 1,000,000 tokens: (input_per_1m, output_per_1m)
     let (in_rate, out_rate) = match prov.as_str() {
-        "ollama" | "fake-offline" => return 0.0,
+        "ollama" | "fake-offline" | "claude-cli" | "codex-cli" | "agy" | "agy-cli"
+        | "opencode-cli" | "custom-cli" => return 0.0,
         "openai" => {
             if mdl.contains("mini") || mdl.contains("nano") {
                 (0.15, 0.60)
@@ -94,6 +97,7 @@ pub fn default_model_for_provider(provider: &str) -> &'static str {
         "openai" => "gpt-4o-mini",
         "anthropic" => "claude-sonnet-4-5",
         "gemini" | "google" => "gemini-2.5-flash",
+        "claude-cli" | "codex-cli" | "agy" | "agy-cli" | "opencode-cli" | "custom-cli" => "default",
         _ => "qwen2.5-coder:7b",
     }
 }
@@ -134,14 +138,59 @@ pub fn resolve_provider_base_url(
 
 /// Builds a concrete `LlmProvider` for live execution, validating that credentials exist for
 /// external BYOK providers (`OpenAI`, `Anthropic`, `Gemini`) via `secret_store` while requiring
-/// zero credentials for local `Ollama`.
+/// zero credentials for local `Ollama`. Defaults to [`EnrichmentSurface::HttpApi`] (fail-closed)
+/// so CLI-agent subprocess adapters are rejected here.
 pub fn build_live_llm_provider(
     provider: &str,
     model: &str,
     base_url: String,
     secret_store: &dyn SecretStore,
 ) -> Result<Box<dyn LlmProvider>, LlmProviderError> {
+    build_live_llm_provider_for_surface(
+        EnrichmentSurface::HttpApi,
+        provider,
+        model,
+        base_url,
+        None,
+        Path::new("."),
+        secret_store,
+    )
+}
+
+/// Builds a concrete `LlmProvider` for live execution on an explicit [`EnrichmentSurface`].
+///
+/// Defense in depth: even direct calls cannot construct any CLI-agent subprocess provider unless
+/// `surface == EnrichmentSurface::Cli`.
+pub fn build_live_llm_provider_for_surface(
+    surface: EnrichmentSurface,
+    provider: &str,
+    model: &str,
+    base_url: String,
+    cli_command: Option<&str>,
+    worktree_root: &Path,
+    secret_store: &dyn SecretStore,
+) -> Result<Box<dyn LlmProvider>, LlmProviderError> {
     let prov = provider.trim().to_ascii_lowercase();
+    if let Some(kind) = EnrichmentProviderKind::parse(&prov)
+        && kind.is_cli_agent()
+    {
+        if surface != EnrichmentSurface::Cli {
+            return Err(LlmProviderError::Forbidden {
+                provider: kind.as_str().to_string(),
+                message: format!(
+                    "CLI-agent enrichment provider '{}' is CLI-only for security reasons",
+                    kind.as_str()
+                ),
+            });
+        }
+        return crate::cli_providers::build_cli_llm_provider(
+            kind,
+            model,
+            cli_command,
+            worktree_root,
+        );
+    }
+
     let client = build_http_client(&prov)?;
 
     if prov == "ollama" {
@@ -188,7 +237,7 @@ pub fn build_live_llm_provider(
         other => Err(LlmProviderError::Transport {
             provider: other.to_string(),
             message: format!(
-                "unsupported LLM provider '{other}'; expected one of: ollama, openai, anthropic, gemini"
+                "unsupported LLM provider '{other}'; expected one of: ollama, openai, anthropic, gemini, claude-cli, codex-cli, agy, opencode-cli, custom-cli"
             ),
         }),
     }
@@ -255,7 +304,7 @@ pub fn enrichment_json_schema() -> serde_json::Value {
     })
 }
 
-fn parse_structured_json(
+pub(crate) fn parse_structured_json(
     provider: &str,
     raw_json: &str,
     usage: TokenUsage,
@@ -273,7 +322,7 @@ fn parse_structured_json(
     })
 }
 
-fn strip_markdown_code_fence(raw: &str) -> &str {
+pub(crate) fn strip_markdown_code_fence(raw: &str) -> &str {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("```json")
         && let Some(inner) = rest.strip_suffix("```")

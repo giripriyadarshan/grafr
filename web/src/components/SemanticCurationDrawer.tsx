@@ -16,6 +16,14 @@ interface SemanticCurationDrawerProps {
   onClose: () => void;
 }
 
+const BUILTIN_CLI_PROVIDERS = new Set([
+  'claude-cli',
+  'codex-cli',
+  'agy',
+  'agy-cli',
+  'opencode-cli',
+]);
+
 export function SemanticCurationDrawer({
   visibleNodes,
   neighborhood,
@@ -36,6 +44,19 @@ export function SemanticCurationDrawer({
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const normalizedProvider = provider.trim().toLowerCase();
+  const isTypedCustomCli = normalizedProvider === 'custom-cli';
+  const isTypedBuiltinCli = BUILTIN_CLI_PROVIDERS.has(normalizedProvider);
+  const isConfigCliOnly = normalizedProvider === '' && lastEnrich?.cli_only === true;
+  const isCliOnlySelection = isTypedCustomCli || isTypedBuiltinCli || isConfigCliOnly;
+  const cliProviderName = isTypedCustomCli
+    ? 'custom-cli'
+    : isTypedBuiltinCli
+      ? normalizedProvider === 'agy-cli'
+        ? 'agy'
+        : normalizedProvider
+      : (lastEnrich?.provider ?? '');
 
   async function runEnrichAction(dryRun: boolean) {
     setBusy(true);
@@ -136,7 +157,7 @@ export function SemanticCurationDrawer({
       {lastCurateMessage && <div className="status-ok">{lastCurateMessage}</div>}
 
       <div className="drawer-section">
-        <h3>Tier-3 BYOK / Ollama SKOS Enrichment</h3>
+        <h3>Tier-3 Semantic Enrichment</h3>
         <label className="field-label">
           <span>Module Scope Prefix (optional)</span>
           <input
@@ -175,11 +196,28 @@ export function SemanticCurationDrawer({
           <span>Enrich drifted entities only</span>
         </label>
 
+        {isCliOnlySelection && (
+          <div className="drawer-muted" data-testid="cli-only-enrichment-notice">
+            {isTypedCustomCli ? (
+              <>
+                Custom CLI commands are CLI-only for security reasons. Run in your terminal:{' '}
+                <code>grafr enrich --command &quot;&lt;cmd&gt;&quot;</code>
+              </>
+            ) : (
+              <>
+                CLI-agent provider (<code>{cliProviderName}</code>) is CLI-only for security
+                reasons. Dry-run estimates are available here; run live enrichment in your
+                terminal: <code>grafr enrich --provider {cliProviderName}</code>
+              </>
+            )}
+          </div>
+        )}
+
         <div className="button-bar">
           <button
             type="button"
             className="c4-btn-secondary"
-            disabled={busy}
+            disabled={busy || isTypedCustomCli}
             onClick={() => void runEnrichAction(true)}
           >
             Estimate Tokens &amp; Cost
@@ -187,7 +225,7 @@ export function SemanticCurationDrawer({
           <button
             type="button"
             className="c4-btn-primary"
-            disabled={busy}
+            disabled={busy || isCliOnlySelection}
             onClick={() => void runEnrichAction(false)}
           >
             Run Live Enrichment

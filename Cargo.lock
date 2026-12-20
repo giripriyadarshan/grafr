@@ -1016,6 +1016,7 @@ dependencies = [
  "clap",
  "futures-util",
  "grafr-core",
+ "grafr-kernel",
  "grafr-mcp",
  "grafr-semantic",
  "grafr-server",
@@ -1027,6 +1028,7 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "toml",
@@ -1117,7 +1119,9 @@ dependencies = [
  "secret-service",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
+ "tokio",
  "windows-native-keyring-store",
 ]
 

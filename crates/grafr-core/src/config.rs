@@ -26,6 +26,8 @@ pub enum ConfigError {
         "embedded credentials are forbidden in .grafr/config.toml (found key '{key}'); use environment variables or OS keyring"
     )]
     EmbeddedSecretForbidden { key: String },
+    #[error("unsafe [enrichment] configuration in .grafr/config.toml (key '{key}'): {reason}")]
+    UnsafeEnrichmentConfig { key: String, reason: String },
     #[error("failed writing config file: {0}")]
     Write(String),
 }
@@ -151,8 +153,8 @@ impl DaemonConfig {
 pub struct EnrichmentConfig {
     #[serde(default = "default_enrichment_provider")]
     pub provider: String,
-    #[serde(default = "default_enrichment_model")]
-    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(default)]
     pub endpoint: Option<String>,
     #[serde(flatten, default, skip_serializing)]
@@ -163,7 +165,7 @@ impl Default for EnrichmentConfig {
     fn default() -> Self {
         Self {
             provider: default_enrichment_provider(),
-            model: default_enrichment_model(),
+            model: Some(default_enrichment_model()),
             endpoint: default_ollama_endpoint(),
             extra_fields: BTreeMap::new(),
         }
@@ -216,9 +218,26 @@ impl GrafrConfig {
     }
 
     pub fn validate_no_embedded_secrets(&self) -> Result<(), ConfigError> {
+        if let Some(kind) =
+            grafr_kernel::enrichment_guard::EnrichmentProviderKind::parse(&self.enrichment.provider)
+            && !kind.is_allowed_in_repo_config()
+        {
+            return Err(ConfigError::UnsafeEnrichmentConfig {
+                key: "enrichment.provider".to_string(),
+                reason: "custom-cli is strictly CLI-only and forbidden in .grafr/config.toml"
+                    .to_string(),
+            });
+        }
         for key in self.enrichment.extra_fields.keys() {
             if is_secret_like_key(key) {
                 return Err(ConfigError::EmbeddedSecretForbidden { key: key.clone() });
+            }
+            if grafr_kernel::enrichment_guard::is_forbidden_enrichment_config_key(key) {
+                return Err(ConfigError::UnsafeEnrichmentConfig {
+                    key: format!("enrichment.{key}"),
+                    reason: "custom executable/command fields are forbidden in .grafr/config.toml"
+                        .to_string(),
+                });
             }
         }
         if let Some(ref endpoint) = self.enrichment.endpoint {
@@ -307,4 +326,58 @@ fn validate_toml_value_no_secrets(val: &toml::Value, path_prefix: &str) -> Resul
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_preserves_ollama_model_and_allows_cli_agents_without_model() {
+        let rendered = GrafrConfig::default()
+            .to_canonical_toml()
+            .expect("canonical default config");
+        assert!(rendered.contains("provider = \"ollama\""));
+        assert!(rendered.contains("model = \"qwen2.5-coder:7b\""));
+
+        for provider in ["claude-cli", "codex-cli", "agy", "opencode-cli"] {
+            let cfg = GrafrConfig::parse_toml(
+                &format!("[enrichment]\nprovider = \"{provider}\"\n"),
+                "test.toml",
+            )
+            .expect("built-in CLI agent provider should parse cleanly");
+            assert_eq!(cfg.enrichment.provider, provider);
+            assert_eq!(cfg.enrichment.model, None);
+        }
+    }
+
+    #[test]
+    fn config_rejects_custom_cli_provider_and_command_injection_keys() {
+        let custom_err =
+            GrafrConfig::parse_toml("[enrichment]\nprovider = \"custom-cli\"\n", "test.toml")
+                .expect_err("custom-cli must be rejected in config.toml");
+        assert!(matches!(
+            custom_err,
+            ConfigError::UnsafeEnrichmentConfig { .. }
+        ));
+
+        for key in [
+            "command",
+            "cli_command",
+            "bin",
+            "binary",
+            "executable",
+            "args",
+            "shell",
+            "script",
+        ] {
+            let raw = format!("[enrichment]\nprovider = \"claude-cli\"\n{key} = \"/bin/sh\"\n");
+            let err = GrafrConfig::parse_toml(&raw, "test.toml")
+                .expect_err("forbidden enrichment command key must fail");
+            assert!(
+                matches!(err, ConfigError::UnsafeEnrichmentConfig { .. }),
+                "key={key} err={err:?}"
+            );
+        }
+    }
 }

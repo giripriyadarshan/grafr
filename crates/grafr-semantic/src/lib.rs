@@ -2,6 +2,7 @@
 //! BYOK / local Ollama Domain Concept induction, and governed Curation operations.
 
 pub mod backend;
+pub mod cli_providers;
 pub mod curate;
 pub mod drift;
 pub mod enrich;
