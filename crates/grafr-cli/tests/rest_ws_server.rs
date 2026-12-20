@@ -2397,3 +2397,148 @@ async fn sparql_endpoint_rejects_multi_statement_and_graph_transfer_mutations_on
         .expect("POST /api/v1/sparql with blank node");
     assert_eq!(bnode_res.status(), reqwest::StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_api_allows_cli_agent_dry_run_and_forbids_live_and_custom_cli_requests() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use grafr_core::daemon::protocol::DaemonMetadata;
+    use grafr_core::daemon::server::{DaemonServerOptions, run_worktree_daemon_with_options};
+    use grafr_core::scaffold::scaffold_worktree;
+    use grafr_mcp::make_mcp_stdio_handler;
+    use grafr_semantic::SemanticIndexer;
+    use grafr_server::{ServerAdapters, make_http_router_factory_with_adapters};
+    use grafr_test_support::{FakeLlmProvider, InMemorySecretStore};
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+    repo.write_file(
+        "src/billing.rs",
+        "pub fn invoice(id: &str) -> bool {\n    !id.is_empty()\n}\n",
+    );
+    scaffold_worktree(repo.path()).expect("scaffold worktree");
+    let config_default = repo.read_file(".grafr/config.toml");
+
+    let fake_llm = FakeLlmProvider::default().with_tokens_per_entity(80, 30);
+    let adapters = ServerAdapters {
+        llm_provider: Some(Arc::new(fake_llm.clone())),
+        secret_store: Arc::new(InMemorySecretStore::new()),
+    };
+
+    let wt_path = repo.path().to_path_buf();
+    let daemon_task = tokio::spawn(async move {
+        let _ = run_worktree_daemon_with_options(
+            &wt_path,
+            DaemonServerOptions {
+                indexer: Arc::new(SemanticIndexer::new()),
+                http_router_factory: Some(make_http_router_factory_with_adapters(adapters)),
+                mcp_stdio_handler: Some(make_mcp_stdio_handler()),
+            },
+        )
+        .await;
+    });
+
+    let meta_path = repo.grafr_dir().join("daemon.json");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let meta: DaemonMetadata = loop {
+        if let Ok(raw) = std::fs::read_to_string(&meta_path)
+            && let Ok(parsed) = serde_json::from_str::<DaemonMetadata>(&raw)
+        {
+            break parsed;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for daemon.json"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    };
+
+    let base = format!("http://127.0.0.1:{}", meta.port);
+    let client = reqwest::Client::new();
+    let cookie = format!("grafr_session={}", meta.token);
+
+    // 1. Built-in CLI agents: dry_run=true allowed (200, cli_only=true, $0.0), live=false forbidden (403).
+    for provider in ["claude-cli", "codex-cli", "agy", "opencode-cli"] {
+        let dry_res = client
+            .post(format!("{base}/api/v1/semantic/enrich"))
+            .header(reqwest::header::COOKIE, &cookie)
+            .json(&serde_json::json!({ "provider": provider, "dry_run": true }))
+            .send()
+            .await
+            .expect("POST dry_run for CLI agent");
+        assert_eq!(
+            dry_res.status(),
+            reqwest::StatusCode::OK,
+            "provider={provider}"
+        );
+        let dry_json: serde_json::Value = dry_res.json().await.unwrap();
+        assert_eq!(dry_json["provider"], provider);
+        assert_eq!(dry_json["cli_only"], true);
+        assert_eq!(dry_json["estimated_cost_usd"], 0.0);
+
+        let live_res = client
+            .post(format!("{base}/api/v1/semantic/enrich"))
+            .header(reqwest::header::COOKIE, &cookie)
+            .json(&serde_json::json!({ "provider": provider, "dry_run": false }))
+            .send()
+            .await
+            .expect("POST live for CLI agent");
+        assert_eq!(
+            live_res.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "live HTTP execution must be 403 for provider={provider}"
+        );
+    }
+
+    // 2. custom-cli is always 403 Forbidden for both dry_run=true and dry_run=false.
+    for dry_run in [true, false] {
+        let custom_res = client
+            .post(format!("{base}/api/v1/semantic/enrich"))
+            .header(reqwest::header::COOKIE, &cookie)
+            .json(&serde_json::json!({ "provider": "custom-cli", "dry_run": dry_run }))
+            .send()
+            .await
+            .expect("POST custom-cli");
+        assert_eq!(custom_res.status(), reqwest::StatusCode::FORBIDDEN);
+    }
+
+    // 3. `.grafr/config.toml` configured with `provider = "agy"` (omitted `model`).
+    repo.write_file(".grafr/config.toml", "[enrichment]\nprovider = \"agy\"\n");
+    let cfg_dry = client
+        .post(format!("{base}/api/v1/semantic/enrich"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({ "dry_run": true }))
+        .send()
+        .await
+        .expect("POST config agy dry_run");
+    assert_eq!(cfg_dry.status(), reqwest::StatusCode::OK);
+    let cfg_dry_json: serde_json::Value = cfg_dry.json().await.unwrap();
+    assert_eq!(cfg_dry_json["provider"], "agy");
+    assert_eq!(cfg_dry_json["model"], "default");
+    assert_eq!(cfg_dry_json["cli_only"], true);
+
+    let cfg_live = client
+        .post(format!("{base}/api/v1/semantic/enrich"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({ "dry_run": false }))
+        .send()
+        .await
+        .expect("POST config agy live");
+    assert_eq!(cfg_live.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // Explicit HTTP provider override still works when config defaults to `agy`.
+    let ollama_override = client
+        .post(format!("{base}/api/v1/semantic/enrich"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({ "provider": "ollama", "dry_run": false }))
+        .send()
+        .await
+        .expect("POST explicit ollama override");
+    assert_eq!(ollama_override.status(), reqwest::StatusCode::OK);
+    assert_eq!(fake_llm.recorded_requests().len(), 1);
+
+    // Restore default config for cleanliness.
+    repo.write_file(".grafr/config.toml", config_default);
+    daemon_task.abort();
+}

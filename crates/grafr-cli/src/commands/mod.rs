@@ -59,7 +59,7 @@ pub enum Commands {
     /// List SHACL Architectural Invariants or install built-in zero-blank-identifier shape templates
     Shapes(shapes::ShapesArgs),
 
-    /// Estimate cost or run governed BYOK / local Ollama Domain Concept & Semantic Binding enrichment
+    /// Estimate cost or run governed BYOK, local Ollama, or CLI-only agent Domain Concept & Semantic Binding enrichment
     Enrich(enrich::EnrichArgs),
 
     /// Promote Inferred proposals to Curated, reject noisy records, or merge duplicate Domain Concepts

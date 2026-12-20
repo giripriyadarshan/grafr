@@ -2,6 +2,7 @@ use std::io::{self, IsTerminal, Write};
 
 use clap::{Args, Subcommand};
 use grafr_core::adapters::{GRAFR_KEYRING_SERVICE, SecretStore, provider_env_var_name};
+use grafr_kernel::enrichment_guard::EnrichmentProviderKind;
 use grafr_semantic::secrets::EnvAndKeyringSecretStore;
 use serde::Serialize;
 
@@ -37,7 +38,7 @@ pub enum SecretAction {
 
     /// Inspect credential availability across providers (`env`, `keyring`, or `none`)
     Status {
-        /// Optional provider filter (`openai`, `anthropic`, `gemini`, `ollama`)
+        /// Optional provider filter (`openai`, `anthropic`, `gemini`, `ollama`, `claude-cli`, `codex-cli`, `agy`, `opencode-cli`)
         #[arg(long)]
         provider: Option<String>,
 
@@ -137,9 +138,11 @@ fn run_status<S: SecretStore>(
     let mut entries = Vec::with_capacity(providers.len());
     for provider in providers {
         let (cred, source) = store.resolve_provider_with_source(provider)?;
+        let required = EnrichmentProviderKind::parse(provider)
+            .is_some_and(EnrichmentProviderKind::requires_api_key);
         entries.push(ProviderSecretStatus {
             provider: provider.to_string(),
-            required: provider != "ollama",
+            required,
             configured: cred.is_some(),
             source,
             env_var: provider_env_var_name(provider),
@@ -154,7 +157,13 @@ fn run_status<S: SecretStore>(
     } else {
         for entry in &entries {
             if !entry.required {
-                println!("{}: not required (local)", entry.provider);
+                if EnrichmentProviderKind::parse(&entry.provider)
+                    .is_some_and(EnrichmentProviderKind::is_cli_agent)
+                {
+                    println!("{}: not required (local CLI agent)", entry.provider);
+                } else {
+                    println!("{}: not required (local)", entry.provider);
+                }
             } else if entry.configured {
                 println!(
                     "{}: configured (source={}, env_var={})",
@@ -181,8 +190,12 @@ fn normalize_any_provider(raw: &str) -> anyhow::Result<&'static str> {
         "anthropic" => Ok("anthropic"),
         "gemini" | "google" => Ok("gemini"),
         "ollama" => Ok("ollama"),
+        "claude-cli" => Ok("claude-cli"),
+        "codex-cli" => Ok("codex-cli"),
+        "agy" | "agy-cli" => Ok("agy"),
+        "opencode-cli" => Ok("opencode-cli"),
         other => anyhow::bail!(
-            "unsupported provider '{other}'; expected one of: openai, anthropic, gemini, ollama"
+            "unsupported provider '{other}'; expected one of: openai, anthropic, gemini, ollama, claude-cli, codex-cli, agy, opencode-cli"
         ),
     }
 }
@@ -190,6 +203,11 @@ fn normalize_any_provider(raw: &str) -> anyhow::Result<&'static str> {
 fn normalize_mutable_provider(raw: &str) -> anyhow::Result<&'static str> {
     match normalize_any_provider(raw)? {
         "ollama" => anyhow::bail!("local 'ollama' provider does not use API credentials"),
+        p if EnrichmentProviderKind::parse(p).is_some_and(EnrichmentProviderKind::is_cli_agent) => {
+            anyhow::bail!(
+                "local CLI agent provider '{p}' uses its own CLI authentication, not Grafr API credentials"
+            )
+        }
         provider => Ok(provider),
     }
 }

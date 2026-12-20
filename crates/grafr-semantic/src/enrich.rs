@@ -18,13 +18,17 @@ use grafr_core::rdf::cmp_triples;
 use grafr_kernel::curation::{
     CurationState, can_automation_modify_binding, can_automation_modify_concept,
 };
+use grafr_kernel::enrichment_guard::{
+    EnrichmentPolicyDecision, EnrichmentProviderKind, EnrichmentSurface, evaluate_enrichment_policy,
+};
 use oxrdf::{Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 use serde::{Deserialize, Serialize};
 
 use crate::SemanticError;
 use crate::backend::{SemanticBackend, current_utc_xsd_datetime, provenance_agent_iri};
+use crate::cli_providers::cli_endpoint_label;
 use crate::providers::{
-    build_live_llm_provider, default_model_for_provider, estimate_cost_usd,
+    build_live_llm_provider_for_surface, default_model_for_provider, estimate_cost_usd,
     estimate_request_tokens, resolve_provider_base_url,
 };
 
@@ -33,6 +37,10 @@ pub struct EnrichOptions {
     pub provider_override: Option<String>,
     pub model_override: Option<String>,
     pub endpoint_override: Option<String>,
+    #[serde(skip)]
+    pub cli_command: Option<String>,
+    #[serde(skip)]
+    pub surface: EnrichmentSurface,
     pub module_prefix: Option<String>,
     pub drifted_only: bool,
     pub dry_run: bool,
@@ -61,6 +69,8 @@ pub struct EnrichReport {
     pub provider: String,
     pub model: String,
     pub endpoint: String,
+    #[serde(default)]
+    pub cli_only: bool,
     pub credential_configured: bool,
     pub entities_count: usize,
     pub existing_concepts_count: usize,
@@ -97,23 +107,108 @@ pub async fn run_enrichment(
         GrafrConfig::default()
     };
 
-    let provider_changed = options
+    let cli_command_trimmed = options
+        .cli_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let provider_override_trimmed = options
         .provider_override
-        .as_ref()
-        .is_some_and(|p| !p.trim().eq_ignore_ascii_case(&config.enrichment.provider));
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
-    let provider_name = match injected_provider {
+    if cli_command_trimmed.is_some()
+        && options.surface == EnrichmentSurface::Cli
+        && let Some(prov_override) = provider_override_trimmed
+        && EnrichmentProviderKind::parse(prov_override) != Some(EnrichmentProviderKind::CustomCli)
+    {
+        return Err(SemanticError::InvalidInput(
+            "--command can only be used with --provider custom-cli (or omit --provider)"
+                .to_string(),
+        ));
+    }
+
+    let (requested_provider_raw, provider_from_config) =
+        if cli_command_trimmed.is_some() && provider_override_trimmed.is_none() {
+            ("custom-cli", false)
+        } else if let Some(prov_override) = provider_override_trimmed {
+            (prov_override, false)
+        } else {
+            (config.enrichment.provider.as_str(), true)
+        };
+    let requested_kind = EnrichmentProviderKind::parse(requested_provider_raw);
+
+    let policy_decision = evaluate_enrichment_policy(
+        options.surface,
+        requested_kind,
+        options.dry_run,
+        options.cli_command.is_some(),
+        provider_from_config,
+    );
+    match policy_decision {
+        EnrichmentPolicyDecision::DenyCustomCommandOverHttp => {
+            return Err(LlmProviderError::Forbidden {
+                provider: "custom-cli".to_string(),
+                message: "custom CLI enrichment commands are strictly CLI-only and forbidden over the web/HTTP API; run `grafr enrich --command \"...\"` from your terminal instead".to_string(),
+            }
+            .into());
+        }
+        EnrichmentPolicyDecision::DenyCliAgentOverHttp => {
+            let name = requested_kind
+                .map(EnrichmentProviderKind::as_str)
+                .unwrap_or(requested_provider_raw);
+            return Err(LlmProviderError::Forbidden {
+                provider: name.to_string(),
+                message: format!(
+                    "CLI-agent enrichment provider '{name}' is CLI-only for security reasons; run `grafr enrich --provider {name}` from your terminal instead"
+                ),
+            }
+            .into());
+        }
+        EnrichmentPolicyDecision::DenyCustomCommandFromConfig => {
+            return Err(SemanticError::InvalidInput(
+                "provider 'custom-cli' cannot be configured in .grafr/config.toml; pass --command on the CLI".to_string(),
+            ));
+        }
+        EnrichmentPolicyDecision::DenyUnknownProvider if injected_provider.is_none() => {
+            return Err(LlmProviderError::Transport {
+                provider: requested_provider_raw.to_string(),
+                message: format!(
+                    "unsupported LLM provider '{requested_provider_raw}'; expected one of: ollama, openai, anthropic, gemini, claude-cli, codex-cli, agy, opencode-cli, custom-cli"
+                ),
+            }
+            .into());
+        }
+        EnrichmentPolicyDecision::Allow | EnrichmentPolicyDecision::DenyUnknownProvider => {}
+    }
+
+    if options.cli_command.is_some() && cli_command_trimmed.is_none() {
+        return Err(SemanticError::InvalidInput(
+            "--command must not be empty".to_string(),
+        ));
+    }
+
+    let use_injected = injected_provider
+        .filter(|_| !requested_kind.is_some_and(EnrichmentProviderKind::is_cli_agent));
+
+    let config_kind = EnrichmentProviderKind::parse(&config.enrichment.provider);
+    let provider_changed = !provider_from_config
+        && match (requested_kind, config_kind) {
+            (Some(req_k), Some(cfg_k)) => req_k != cfg_k,
+            _ => !requested_provider_raw.eq_ignore_ascii_case(&config.enrichment.provider),
+        };
+
+    let provider_name = match use_injected {
         Some(p) => p.provider_name().to_string(),
-        None => options
-            .provider_override
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&config.enrichment.provider)
-            .to_ascii_lowercase(),
+        None => requested_kind
+            .map(|k| k.as_str().to_string())
+            .unwrap_or_else(|| requested_provider_raw.to_ascii_lowercase()),
     };
+    let cli_only =
+        use_injected.is_none() && requested_kind.is_some_and(EnrichmentProviderKind::is_cli_agent);
 
-    let model_name = match injected_provider {
+    let model_name = match use_injected {
         Some(p) => p.model_name().to_string(),
         None => match options
             .model_override
@@ -123,17 +218,41 @@ pub async fn run_enrichment(
         {
             Some(m) => m.to_string(),
             None if provider_changed => default_model_for_provider(&provider_name).to_string(),
-            None => config.enrichment.model.clone(),
+            None => config
+                .enrichment
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| default_model_for_provider(&provider_name).to_string()),
         },
     };
 
-    let endpoint = resolve_provider_base_url(
-        &provider_name,
-        options.endpoint_override.as_deref(),
-        config.enrichment.endpoint.as_deref(),
-    );
+    let endpoint = if cli_only {
+        if options
+            .endpoint_override
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            return Err(SemanticError::InvalidInput(
+                "--endpoint is only supported for HTTP LLM providers, not CLI-agent providers"
+                    .to_string(),
+            ));
+        }
+        cli_endpoint_label(
+            requested_kind.expect("cli_only requires known kind"),
+            cli_command_trimmed,
+        )?
+    } else {
+        resolve_provider_base_url(
+            &provider_name,
+            options.endpoint_override.as_deref(),
+            config.enrichment.endpoint.as_deref(),
+        )
+    };
 
-    let credential_configured = if provider_name == "ollama" || injected_provider.is_some() {
+    let credential_configured = if cli_only || provider_name == "ollama" || use_injected.is_some() {
         true
     } else {
         secret_store
@@ -146,7 +265,7 @@ pub async fn run_enrichment(
     let entities_count = slice.request.entities.len();
     let existing_concepts_count = slice.request.existing_concepts.len();
 
-    let estimated_usage = match injected_provider {
+    let estimated_usage = match use_injected {
         Some(p) => p.estimate_tokens(&slice.request),
         None => estimate_request_tokens(&slice.request),
     };
@@ -158,6 +277,7 @@ pub async fn run_enrichment(
             provider: provider_name,
             model: model_name,
             endpoint,
+            cli_only,
             credential_configured,
             entities_count,
             existing_concepts_count,
@@ -170,11 +290,18 @@ pub async fn run_enrichment(
         });
     }
 
-    let response = if let Some(injected) = injected_provider {
+    let response = if let Some(injected) = use_injected {
         injected.induce_domain_semantics(&slice.request).await?
     } else {
-        let live_provider =
-            build_live_llm_provider(&provider_name, &model_name, endpoint.clone(), secret_store)?;
+        let live_provider = build_live_llm_provider_for_surface(
+            options.surface,
+            &provider_name,
+            &model_name,
+            endpoint.clone(),
+            cli_command_trimmed,
+            worktree_root,
+            secret_store,
+        )?;
         if slice.request.entities.is_empty() {
             EnrichmentResponse {
                 proposed_concepts: Vec::new(),
@@ -213,6 +340,7 @@ pub async fn run_enrichment(
         provider: provider_name,
         model: model_name,
         endpoint,
+        cli_only,
         credential_configured: true,
         entities_count,
         existing_concepts_count,

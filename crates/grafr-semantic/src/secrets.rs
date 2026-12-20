@@ -10,6 +10,7 @@ use std::sync::Arc;
 use grafr_core::adapters::{
     GRAFR_KEYRING_SERVICE, SecretStore, SecretStoreError, provider_env_var_name,
 };
+use grafr_kernel::enrichment_guard::EnrichmentProviderKind;
 
 /// Production OS keyring adapter backed by platform-native credential stores
 /// (`secret-service` on Linux/Unix, Keychain on macOS, Credential Manager on Windows).
@@ -335,7 +336,10 @@ impl<S: SecretStore> EnvAndKeyringSecretStore<S> {
         provider: &str,
     ) -> Result<(Option<String>, &'static str), SecretStoreError> {
         let normalized = provider.trim().to_ascii_lowercase();
-        if normalized == "ollama" {
+        if normalized == "ollama"
+            || EnrichmentProviderKind::parse(&normalized)
+                .is_some_and(|kind| !kind.requires_api_key())
+        {
             return Ok((None, "none"));
         }
         if let Some(env_var) = provider_env_var_name(&normalized)
@@ -354,7 +358,10 @@ impl<S: SecretStore> EnvAndKeyringSecretStore<S> {
 impl<S: SecretStore> SecretStore for EnvAndKeyringSecretStore<S> {
     fn get_secret(&self, service: &str, account: &str) -> Result<Option<String>, SecretStoreError> {
         let normalized = account.trim().to_ascii_lowercase();
-        if normalized == "ollama" {
+        if normalized == "ollama"
+            || EnrichmentProviderKind::parse(&normalized)
+                .is_some_and(|kind| !kind.requires_api_key())
+        {
             return Ok(None);
         }
         if service == GRAFR_KEYRING_SERVICE

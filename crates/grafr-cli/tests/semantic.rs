@@ -2224,3 +2224,443 @@ fn paid_byok_cli_enrichment_refuses_non_interactive_without_yes_and_proceeds_wit
 
     let _ = srv.join();
 }
+
+#[cfg(unix)]
+fn write_exec_stub(path: &std::path::Path, script_body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::write(path, script_body).expect("write stub script");
+    let mut perms = std::fs::metadata(path)
+        .expect("stat stub script")
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(path, perms).expect("chmod stub script");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_agent_enrichment_supports_all_builtin_agents_and_enforces_isolation_and_curation_guards() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "src/billing.rs",
+        r#"pub fn charge(amount_cents: i64) -> bool {
+    amount_cents > 0
+}
+
+pub fn refund(amount_cents: i64) -> bool {
+    amount_cents > 0
+}
+"#,
+    );
+    repo.run_grafr(&["init"]).assert_success();
+    let ontology_before = repo.read_file(".grafr/ontology.ttl");
+    let worktree_canon = std::fs::canonicalize(repo.path()).expect("canonical worktree");
+
+    let charge_iri = "urn:grafr:entity:src/billing.rs#charge";
+    let refund_iri = "urn:grafr:entity:src/billing.rs#refund";
+    let charge_fp = sparql_rows(
+        repo,
+        &format!(
+            "PREFIX gr: <https://grafr.dev/ontology/core#> SELECT ?fp WHERE {{ GRAPH <urn:grafr:graph:actual> {{ <{charge_iri}> gr:interfaceFingerprint ?fp }} }}"
+        ),
+    )[0]["fp"]
+        .clone();
+
+    // Protect `charge` with a Curated concept & binding.
+    let curated_binding =
+        grafr_core::iri::semantic_binding_iri(charge_iri, "urn:grafr:concept:billing");
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        &format!(
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+            INSERT DATA {{
+                GRAPH <urn:grafr:graph:vocabulary> {{
+                    <urn:grafr:concept:billing> a skos:Concept ;
+                        skos:prefLabel "Billing" ;
+                        gr:curationState "curated" .
+                }}
+                GRAPH <urn:grafr:graph:semantic> {{
+                    <{}> a gr:SemanticBinding ;
+                        gr:subjectEntity <{charge_iri}> ;
+                        gr:boundConcept <urn:grafr:concept:billing> ;
+                        gr:interfaceFingerprint "{charge_fp}" ;
+                        gr:curationState "curated" ;
+                        gr:driftState "verified" .
+                    <{charge_iri}> gr:implementsConcept <urn:grafr:concept:billing> .
+                }}
+            }}
+            "#,
+            curated_binding.as_str()
+        ),
+    ])
+    .assert_success();
+
+    let stub_dir = tempfile::tempdir().expect("stub tempdir");
+    let payload_json = serde_json::json!({
+        "proposed_concepts": [
+            {
+                "slug": "billing",
+                "pref_label": "Overwritten Billing",
+                "alt_labels": [],
+                "broader_slugs": [],
+                "definition": "should be skipped"
+            },
+            {
+                "slug": "refunds",
+                "pref_label": "Refunds",
+                "alt_labels": [],
+                "broader_slugs": ["billing"],
+                "definition": "Customer refund workflows"
+            }
+        ],
+        "proposed_bindings": [
+            {
+                "subject_entity_iri": charge_iri,
+                "concept_slug": "refunds",
+                "rationale": "must be skipped because charge is curated"
+            },
+            {
+                "subject_entity_iri": refund_iri,
+                "concept_slug": "refunds",
+                "rationale": "Handles customer refunds"
+            }
+        ]
+    })
+    .to_string();
+
+    // 1. claude-cli: exact flags (NO --bare), isolated cwd, structured_output + usage, curated protection
+    let claude_log = stub_dir.path().join("claude.log");
+    let claude_stdin = stub_dir.path().join("claude.stdin");
+    let claude_stub = stub_dir.path().join("claude-stub");
+    write_exec_stub(
+        &claude_stub,
+        &format!(
+            r#"#!/bin/sh
+printf 'CWD=%s\nARGS=%s\n' "$(pwd)" "$*" > "{}"
+cat > "{}"
+printf '%s\n' '{}'
+"#,
+            claude_log.display(),
+            claude_stdin.display(),
+            serde_json::json!({
+                "structured_output": serde_json::from_str::<serde_json::Value>(&payload_json).unwrap(),
+                "usage": { "input_tokens": 310, "output_tokens": 95 }
+            })
+        ),
+    );
+    let claude_report = repo
+        .run_grafr_with_env(
+            &["enrich", "--provider", "claude-cli", "--yes", "--json"],
+            &[("GRAFR_CLAUDE_CLI_BIN", claude_stub.to_str().unwrap())],
+        )
+        .assert_success()
+        .stdout_json();
+    assert_eq!(claude_report["provider"], "claude-cli");
+    assert_eq!(claude_report["model"], "default");
+    assert_eq!(claude_report["cli_only"], true);
+    assert_eq!(claude_report["estimated_cost_usd"], 0.0);
+    assert_eq!(claude_report["skipped_curated_concepts"], 1);
+    assert_eq!(claude_report["skipped_curated_bindings"], 1);
+    assert_eq!(claude_report["proposed_concepts_written"], 1);
+    assert_eq!(claude_report["proposed_bindings_written"], 1);
+    assert_eq!(claude_report["usage"]["input_tokens"], 310);
+    assert_eq!(claude_report["usage"]["output_tokens"], 95);
+
+    let claude_log_raw = std::fs::read_to_string(&claude_log).unwrap();
+    assert!(claude_log_raw.contains("-p"));
+    assert!(claude_log_raw.contains("--output-format json"));
+    assert!(claude_log_raw.contains("--json-schema"));
+    assert!(claude_log_raw.contains("--tools"));
+    assert!(claude_log_raw.contains("--strict-mcp-config"));
+    assert!(claude_log_raw.contains("--setting-sources user"));
+    assert!(claude_log_raw.contains("--no-session-persistence"));
+    assert!(!claude_log_raw.contains("--bare"));
+    assert!(!claude_log_raw.contains(&format!("CWD={}", worktree_canon.display())));
+    assert!(
+        std::fs::read_to_string(&claude_stdin)
+            .unwrap()
+            .contains(refund_iri)
+    );
+    assert_eq!(repo.read_file(".grafr/ontology.ttl"), ontology_before);
+    let vocab_raw = repo.read_file(".grafr/vocabulary.ttl");
+    assert_no_blank_nodes_in_turtle("vocabulary.ttl after claude-cli", &vocab_raw);
+    assert!(vocab_raw.contains("urn:grafr:agent:claude-cli:default"));
+    assert!(vocab_raw.contains("\"Billing\""));
+    assert!(!vocab_raw.contains("Overwritten Billing"));
+
+    // 2. codex-cli: read-only sandbox, ephemeral, output-schema, output-last-message
+    let codex_log = stub_dir.path().join("codex.log");
+    let codex_stub = stub_dir.path().join("codex-stub");
+    write_exec_stub(
+        &codex_stub,
+        &format!(
+            r#"#!/bin/sh
+OUT_FILE=""
+PREV=""
+for ARG in "$@"; do
+  if [ "$PREV" = "--output-last-message" ]; then
+    OUT_FILE="$ARG"
+  fi
+  PREV="$ARG"
+done
+printf 'CWD=%s\nARGS=%s\n' "$(pwd)" "$*" > "{}"
+cat >/dev/null
+printf '%s\n' '{}' > "$OUT_FILE"
+"#,
+            codex_log.display(),
+            payload_json
+        ),
+    );
+    let codex_report = repo
+        .run_grafr_with_env(
+            &["enrich", "--provider", "codex-cli", "--yes", "--json"],
+            &[("GRAFR_CODEX_CLI_BIN", codex_stub.to_str().unwrap())],
+        )
+        .assert_success()
+        .stdout_json();
+    assert_eq!(codex_report["provider"], "codex-cli");
+    assert_eq!(codex_report["cli_only"], true);
+    let codex_log_raw = std::fs::read_to_string(&codex_log).unwrap();
+    assert!(codex_log_raw.contains("exec"));
+    assert!(codex_log_raw.contains("--sandbox read-only"));
+    assert!(codex_log_raw.contains("--skip-git-repo-check"));
+    assert!(codex_log_raw.contains("--ephemeral"));
+    assert!(codex_log_raw.contains("--output-schema"));
+    assert!(codex_log_raw.contains("--output-last-message"));
+    assert!(!codex_log_raw.contains(&format!("CWD={}", worktree_canon.display())));
+
+    // 3. agy: stream-json stdin/stdout, --mode plan --sandbox --disable-slash-commands (NO -p), ERROR handling
+    let agy_log = stub_dir.path().join("agy.log");
+    let agy_stdin = stub_dir.path().join("agy.stdin");
+    let agy_stub = stub_dir.path().join("agy-stub");
+    let agy_result_line = serde_json::json!({
+        "event": "result",
+        "result": {
+            "status": "SUCCESS",
+            "structured_output": serde_json::from_str::<serde_json::Value>(&payload_json).unwrap(),
+            "usage": { "input_tokens": 420, "output_tokens": 77 }
+        }
+    })
+    .to_string();
+    write_exec_stub(
+        &agy_stub,
+        &format!(
+            r#"#!/bin/sh
+printf 'CWD=%s\nARGS=%s\n' "$(pwd)" "$*" > "{}"
+cat > "{}"
+printf '%s\n' '{{"event":"init","init":{{}}}}'
+printf '%s\n' '{}'
+"#,
+            agy_log.display(),
+            agy_stdin.display(),
+            agy_result_line
+        ),
+    );
+    let agy_report = repo
+        .run_grafr_with_env(
+            &["enrich", "--provider", "agy", "--yes", "--json"],
+            &[("GRAFR_AGY_BIN", agy_stub.to_str().unwrap())],
+        )
+        .assert_success()
+        .stdout_json();
+    assert_eq!(agy_report["provider"], "agy");
+    assert_eq!(agy_report["model"], "default");
+    assert_eq!(agy_report["cli_only"], true);
+    assert_eq!(agy_report["usage"]["input_tokens"], 420);
+    assert_eq!(agy_report["usage"]["output_tokens"], 77);
+    let agy_log_raw = std::fs::read_to_string(&agy_log).unwrap();
+    assert!(agy_log_raw.contains("--input-format stream-json"));
+    assert!(agy_log_raw.contains("--output-format stream-json"));
+    assert!(agy_log_raw.contains("--json-schema"));
+    assert!(agy_log_raw.contains("--mode plan"));
+    assert!(agy_log_raw.contains("--sandbox"));
+    assert!(agy_log_raw.contains("--disable-slash-commands"));
+    assert!(!agy_log_raw.contains(" -p "));
+    assert!(!agy_log_raw.contains(&format!("CWD={}", worktree_canon.display())));
+    let agy_stdin_raw = std::fs::read_to_string(&agy_stdin).unwrap();
+    let agy_ndjson: serde_json::Value =
+        serde_json::from_str(agy_stdin_raw.trim()).expect("agy stdin NDJSON");
+    assert_eq!(agy_ndjson["event"], "user");
+    assert!(
+        agy_ndjson["message"]["content"]
+            .as_str()
+            .unwrap()
+            .contains(refund_iri)
+    );
+    assert!(
+        repo.read_file(".grafr/vocabulary.ttl")
+            .contains("urn:grafr:agent:agy:default")
+    );
+
+    let agy_err_stub = stub_dir.path().join("agy-err-stub");
+    write_exec_stub(
+        &agy_err_stub,
+        r#"#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"event":"result","result":{"status":"ERROR","error":"authentication required"}}'
+"#,
+    );
+    let agy_err_out = repo.run_grafr_with_env(
+        &["enrich", "--provider", "agy", "--yes"],
+        &[("GRAFR_AGY_BIN", agy_err_stub.to_str().unwrap())],
+    );
+    agy_err_out.assert_failure();
+    assert!(agy_err_out.stderr.contains("authentication required"));
+
+    // 4. opencode-cli: run --format json --archived (NO --auto), JSONL text + step_finish tokens
+    let opencode_log = stub_dir.path().join("opencode.log");
+    let opencode_stub = stub_dir.path().join("opencode-stub");
+    let opencode_text_event = serde_json::json!({
+        "type": "text",
+        "part": { "text": payload_json }
+    })
+    .to_string();
+    write_exec_stub(
+        &opencode_stub,
+        &format!(
+            r#"#!/bin/sh
+printf 'CWD=%s\nARGS=%s\n' "$(pwd)" "$*" > "{}"
+cat >/dev/null
+printf '%s\n' '{}'
+printf '%s\n' '{{"type":"step_finish","part":{{"tokens":{{"input":222,"output":44}}}}}}'
+"#,
+            opencode_log.display(),
+            opencode_text_event
+        ),
+    );
+    let opencode_report = repo
+        .run_grafr_with_env(
+            &["enrich", "--provider", "opencode-cli", "--yes", "--json"],
+            &[("GRAFR_OPENCODE_CLI_BIN", opencode_stub.to_str().unwrap())],
+        )
+        .assert_success()
+        .stdout_json();
+    assert_eq!(opencode_report["provider"], "opencode-cli");
+    assert_eq!(opencode_report["usage"]["input_tokens"], 222);
+    assert_eq!(opencode_report["usage"]["output_tokens"], 44);
+    let opencode_log_raw = std::fs::read_to_string(&opencode_log).unwrap();
+    assert!(opencode_log_raw.contains("run --format json --archived"));
+    assert!(!opencode_log_raw.contains("--auto"));
+    assert!(!opencode_log_raw.contains(&format!("CWD={}", worktree_canon.display())));
+
+    // 5. Confirmation gate via flag and via `.grafr/config.toml` (omitted `model`).
+    let guard_marker = stub_dir.path().join("should-not-exist");
+    let guard_stub = stub_dir.path().join("guard-stub");
+    write_exec_stub(
+        &guard_stub,
+        &format!("#!/bin/sh\ntouch \"{}\"\nexit 1\n", guard_marker.display()),
+    );
+    let refused_flag = repo.run_grafr_with_env(
+        &["enrich", "--provider", "agy"],
+        &[("GRAFR_AGY_BIN", guard_stub.to_str().unwrap())],
+    );
+    refused_flag.assert_failure();
+    assert!(refused_flag.stderr.contains("--dry-run") && refused_flag.stderr.contains("--yes"));
+    assert!(
+        !guard_marker.exists(),
+        "refused CLI-agent enrich must not spawn subprocess"
+    );
+
+    repo.write_file(".grafr/config.toml", "[enrichment]\nprovider = \"agy\"\n");
+    let refused_cfg = repo.run_grafr_with_env(
+        &["enrich"],
+        &[("GRAFR_AGY_BIN", guard_stub.to_str().unwrap())],
+    );
+    refused_cfg.assert_failure();
+    assert!(refused_cfg.stderr.contains("config.toml"));
+    assert!(!guard_marker.exists());
+
+    // 6. custom-cli (`--command`): direct argv (no shell expansion), env file contract, mismatched flags rejected
+    let custom_script = stub_dir.path().join("custom-enrich.sh");
+    let custom_meta = stub_dir.path().join("custom.meta");
+    write_exec_stub(
+        &custom_script,
+        &format!(
+            r#"#!/bin/sh
+printf 'ARG1=%s\nREQ_EXISTS=%s\nSCHEMA_EXISTS=%s\n' "$1" "$(test -f "$GRAFR_ENRICHMENT_REQUEST_FILE" && echo yes || echo no)" "$(test -f "$GRAFR_ENRICHMENT_SCHEMA_FILE" && echo yes || echo no)" > "{}"
+cat >/dev/null
+printf '%s\n' '{}'
+"#,
+            custom_meta.display(),
+            payload_json
+        ),
+    );
+    let custom_cmd = format!(
+        "{} '$(touch {}/pwned);literal'",
+        custom_script.display(),
+        stub_dir.path().display()
+    );
+    let custom_report = repo
+        .run_grafr(&["enrich", "--command", &custom_cmd, "--yes", "--json"])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(custom_report["provider"], "custom-cli");
+    assert_eq!(custom_report["model"], "default");
+    assert_eq!(custom_report["cli_only"], true);
+    assert!(
+        !stub_dir.path().join("pwned").exists(),
+        "custom --command must execute argv directly without shell expansion"
+    );
+    let custom_meta_raw = std::fs::read_to_string(&custom_meta).unwrap();
+    assert!(custom_meta_raw.contains("REQ_EXISTS=yes"));
+    assert!(custom_meta_raw.contains("SCHEMA_EXISTS=yes"));
+    assert!(custom_meta_raw.contains(";literal"));
+
+    // Reject whitespace-only `--command`, mismatched `--provider` with `--command`, and `--endpoint` with CLI agents.
+    repo.run_grafr(&["enrich", "--command", "   ", "--dry-run"])
+        .assert_failure();
+    repo.run_grafr(&[
+        "enrich",
+        "--provider",
+        "openai",
+        "--command",
+        "echo {}",
+        "--dry-run",
+    ])
+    .assert_failure();
+    repo.run_grafr(&[
+        "enrich",
+        "--provider",
+        "agy",
+        "--endpoint",
+        "http://127.0.0.1:9",
+        "--dry-run",
+    ])
+    .assert_failure();
+
+    // 7. Timeout & missing binary handling.
+    let sleep_stub = stub_dir.path().join("sleep-stub");
+    write_exec_stub(&sleep_stub, "#!/bin/sh\nsleep 5\n");
+    let timeout_out = repo.run_grafr_with_env(
+        &["enrich", "--provider", "agy", "--yes"],
+        &[
+            ("GRAFR_AGY_BIN", sleep_stub.to_str().unwrap()),
+            ("GRAFR_CLI_ENRICH_TIMEOUT_SECS", "1"),
+        ],
+    );
+    timeout_out.assert_failure();
+    assert!(timeout_out.stderr.contains("timed out"));
+
+    let missing_out = repo.run_grafr_with_env(
+        &["enrich", "--provider", "agy", "--yes"],
+        &[("GRAFR_AGY_BIN", "/nonexistent/grafr-missing-agy-binary")],
+    );
+    missing_out.assert_failure();
+    assert!(missing_out.stderr.contains("not found"));
+
+    // 8. `grafr secret status` accepts CLI agents (required=false) and rejects `set`.
+    let secret_status = repo
+        .run_grafr(&["secret", "status", "--provider", "agy", "--json"])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(secret_status["providers"][0]["provider"], "agy");
+    assert_eq!(secret_status["providers"][0]["required"], false);
+    assert_eq!(secret_status["providers"][0]["source"], "none");
+    repo.run_grafr(&["secret", "set", "agy"]).assert_failure();
+}

@@ -6,6 +6,9 @@ use clap::Args;
 use grafr_core::adapters::{LlmProviderError, provider_env_var_name};
 use grafr_core::daemon::client::DaemonClient;
 use grafr_core::scaffold::find_worktree_root;
+use grafr_kernel::enrichment_guard::{
+    EnrichmentProviderKind, EnrichmentSurface, requires_cli_confirmation,
+};
 use grafr_semantic::backend::SemanticBackend;
 use grafr_semantic::enrich::{EnrichOptions, run_enrichment};
 use grafr_semantic::secrets::EnvAndKeyringSecretStore;
@@ -16,11 +19,11 @@ pub struct EnrichArgs {
     #[arg(long)]
     pub dry_run: bool,
 
-    /// Skip interactive confirmation prompt for paid external BYOK providers
+    /// Skip interactive confirmation prompt for paid BYOK providers and local CLI agents
     #[arg(short = 'y', long)]
     pub yes: bool,
 
-    /// Override LLM provider (`ollama`, `openai`, `anthropic`, `gemini`)
+    /// Override LLM provider (`ollama`, `openai`, `anthropic`, `gemini`, `claude-cli`, `codex-cli`, `agy`, `opencode-cli`, `custom-cli`)
     #[arg(long)]
     pub provider: Option<String>,
 
@@ -31,6 +34,10 @@ pub struct EnrichArgs {
     /// Override provider HTTP base URL (e.g. local Ollama host or proxy)
     #[arg(long)]
     pub endpoint: Option<String>,
+
+    /// Invoke a custom local CLI command directly without a shell (implies `--provider custom-cli`; CLI-only)
+    #[arg(long)]
+    pub command: Option<String>,
 
     /// Scope enrichment to Code Entities within a repository-relative module/directory prefix
     #[arg(long, visible_alias = "scope")]
@@ -63,10 +70,13 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
     };
     let secrets = EnvAndKeyringSecretStore::default_os();
 
+    let provider_from_config = args.provider.is_none() && args.command.is_none();
     let options = EnrichOptions {
         provider_override: args.provider,
         model_override: args.model,
         endpoint_override: args.endpoint,
+        cli_command: args.command,
+        surface: EnrichmentSurface::Cli,
         module_prefix: args.module,
         drifted_only: args.drifted_only,
         dry_run: args.dry_run,
@@ -90,7 +100,10 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
             None,
         ))?;
 
-        if estimate.provider != "ollama" && !estimate.credential_configured {
+        let kind = EnrichmentProviderKind::parse(&estimate.provider);
+        if kind.is_some_and(EnrichmentProviderKind::requires_api_key)
+            && !estimate.credential_configured
+        {
             let env_hint = provider_env_var_name(&estimate.provider).unwrap_or("API key");
             return Err(LlmProviderError::MissingCredentials {
                 provider: format!(
@@ -101,13 +114,65 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
             .into());
         }
 
-        let is_paid_external = estimate.provider != "ollama"
-            && (estimate.estimated_cost_usd > 0.0 || !is_local_endpoint(&estimate.endpoint));
+        let needs_confirmation = kind.is_some_and(|k| {
+            requires_cli_confirmation(
+                k,
+                is_local_endpoint(&estimate.endpoint),
+                estimate.estimated_cost_usd,
+            )
+        });
 
-        if is_paid_external {
-            if !std::io::stdin().is_terminal() {
-                anyhow::bail!(
-                    "refusing paid {} / {} enrichment in non-interactive mode ({} entities, {} input + {} output = {} tokens, estimated ${:.6} USD); re-run with `--dry-run` to inspect or `--yes` to proceed",
+        if needs_confirmation {
+            if kind.is_some_and(EnrichmentProviderKind::is_cli_agent) {
+                let source_note = if provider_from_config {
+                    " (configured in .grafr/config.toml)"
+                } else {
+                    ""
+                };
+                if !std::io::stdin().is_terminal() {
+                    anyhow::bail!(
+                        "refusing local CLI-agent {} ({}) enrichment{} in non-interactive mode ({} entities, {} input + {} output = {} tokens); re-run with `--dry-run` to inspect or `--yes` to proceed",
+                        estimate.provider,
+                        estimate.endpoint,
+                        source_note,
+                        estimate.entities_count,
+                        estimate.usage.input_tokens,
+                        estimate.usage.output_tokens,
+                        estimate.usage.total_tokens,
+                    );
+                }
+
+                eprintln!(
+                    "Local CLI-agent enrichment ({} / {}, target {}){}: {} entities, {} input + {} output = {} tokens",
+                    estimate.provider,
+                    estimate.model,
+                    estimate.endpoint,
+                    source_note,
+                    estimate.entities_count,
+                    estimate.usage.input_tokens,
+                    estimate.usage.output_tokens,
+                    estimate.usage.total_tokens,
+                );
+                eprint!(
+                    "Proceed with local CLI-agent {} enrichment? [y/N]: ",
+                    estimate.provider
+                );
+            } else {
+                if !std::io::stdin().is_terminal() {
+                    anyhow::bail!(
+                        "refusing paid {} / {} enrichment in non-interactive mode ({} entities, {} input + {} output = {} tokens, estimated ${:.6} USD); re-run with `--dry-run` to inspect or `--yes` to proceed",
+                        estimate.provider,
+                        estimate.model,
+                        estimate.entities_count,
+                        estimate.usage.input_tokens,
+                        estimate.usage.output_tokens,
+                        estimate.usage.total_tokens,
+                        estimate.estimated_cost_usd,
+                    );
+                }
+
+                eprintln!(
+                    "Estimated enrichment spend ({} / {}): {} entities, {} input + {} output = {} tokens, estimated cost ${:.6} USD",
                     estimate.provider,
                     estimate.model,
                     estimate.entities_count,
@@ -116,22 +181,11 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
                     estimate.usage.total_tokens,
                     estimate.estimated_cost_usd,
                 );
+                eprint!(
+                    "Proceed with paid {} enrichment? [y/N]: ",
+                    estimate.provider
+                );
             }
-
-            eprintln!(
-                "Estimated enrichment spend ({} / {}): {} entities, {} input + {} output = {} tokens, estimated cost ${:.6} USD",
-                estimate.provider,
-                estimate.model,
-                estimate.entities_count,
-                estimate.usage.input_tokens,
-                estimate.usage.output_tokens,
-                estimate.usage.total_tokens,
-                estimate.estimated_cost_usd,
-            );
-            eprint!(
-                "Proceed with paid {} enrichment? [y/N]: ",
-                estimate.provider
-            );
             std::io::stderr().flush()?;
 
             let mut reply = String::new();
