@@ -5,7 +5,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.91"
 license-file = "LICENSE"
@@ -15,14 +15,14 @@ homepage = "https://giripriyadarshan.github.io/grafr/"
 
 [workspace.dependencies]
 # Internal workspace crates
-grafr-core = { version = "=0.1.1", path = "crates/grafr-core" }
-grafr-extract = { version = "=0.1.1", path = "crates/grafr-extract" }
-grafr-kernel = { version = "=0.1.1", path = "crates/grafr-kernel" }
-grafr-mcp = { version = "=0.1.1", path = "crates/grafr-mcp" }
-grafr-semantic = { version = "=0.1.1", path = "crates/grafr-semantic" }
-grafr-server = { version = "=0.1.1", path = "crates/grafr-server" }
+grafr-core = { version = "=0.1.2", path = "crates/grafr-core" }
+grafr-extract = { version = "=0.1.2", path = "crates/grafr-extract" }
+grafr-kernel = { version = "=0.1.2", path = "crates/grafr-kernel" }
+grafr-mcp = { version = "=0.1.2", path = "crates/grafr-mcp" }
+grafr-semantic = { version = "=0.1.2", path = "crates/grafr-semantic" }
+grafr-server = { version = "=0.1.2", path = "crates/grafr-server" }
 grafr-test-support = { path = "crates/grafr-test-support" }
-grafr-verify = { version = "=0.1.1", path = "crates/grafr-verify" }
+grafr-verify = { version = "=0.1.2", path = "crates/grafr-verify" }
 
 # MCP Control Plane, Authenticated Loopback HTTP, WebSockets & Cookies
 axum = { version = "0.8.9", features = ["ws", "macros"] }
