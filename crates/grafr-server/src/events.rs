@@ -27,9 +27,20 @@ async fn stream_daemon_events(
     // so the background worktree daemon never idle-exits while a Studio tab is connected.
     let _ws_session_guard = handle.enter_activity_session();
     let mut events_rx = handle.subscribe_events();
+    let mut shutdown_rx = handle.subscribe_shutdown();
+    if *shutdown_rx.borrow() {
+        let _ = socket.send(Message::Close(None)).await;
+        return;
+    }
 
     loop {
         tokio::select! {
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    let _ = socket.send(Message::Close(None)).await;
+                    break;
+                }
+            }
             recv_res = events_rx.recv() => {
                 match recv_res {
                     Ok(ev) => {

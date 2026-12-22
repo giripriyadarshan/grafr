@@ -179,6 +179,7 @@ impl PolyglotIndexer {
         quads.extend(compute_tier2_contract_link_quads(&extracted_files));
 
         let has_custom_rq = has_custom_sparql_queries(worktree_root);
+        let actual_digest = (!has_custom_rq).then(|| compute_quads_slice_digest(&quads));
         let actual_graph_ref =
             GraphNameRef::NamedNode(NamedNodeRef::new_unchecked(GraphKind::Actual.iri()));
         let store_populated = store
@@ -195,31 +196,37 @@ impl PolyglotIndexer {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
 
-            let applied_incremental = if !has_custom_rq
-                && store_populated
-                && let Some((prev_root, prev_quads)) = prev_guard.as_ref()
-                && prev_root == worktree_root
-                && !prev_quads.is_empty()
-            {
-                if *prev_quads == quads {
-                    store.apply_incremental_actual_diff(&[], &[], quads.len())?;
-                    true
-                } else {
-                    let prev_set: HashSet<&Quad> = prev_quads.iter().collect();
-                    let next_set: HashSet<&Quad> = quads.iter().collect();
-                    let to_remove: Vec<&Quad> = prev_set.difference(&next_set).copied().collect();
-                    let to_insert: Vec<&Quad> = next_set.difference(&prev_set).copied().collect();
-                    let delta = to_remove.len() + to_insert.len();
-                    if delta * 4 < prev_set.len() {
-                        store.apply_incremental_actual_diff(
-                            &to_remove,
-                            &to_insert,
-                            next_set.len(),
-                        )?;
+            let applied_incremental = if !has_custom_rq && store_populated {
+                if let Some((prev_root, prev_quads)) = prev_guard.as_ref()
+                    && prev_root == worktree_root
+                    && !prev_quads.is_empty()
+                {
+                    if *prev_quads == quads {
+                        store.apply_incremental_actual_diff(&[], &[], quads.len())?;
                         true
                     } else {
-                        false
+                        let prev_set: HashSet<&Quad> = prev_quads.iter().collect();
+                        let next_set: HashSet<&Quad> = quads.iter().collect();
+                        let to_remove: Vec<&Quad> =
+                            prev_set.difference(&next_set).copied().collect();
+                        let to_insert: Vec<&Quad> =
+                            next_set.difference(&prev_set).copied().collect();
+                        let delta = to_remove.len() + to_insert.len();
+                        if delta * 4 < prev_set.len() {
+                            store.apply_incremental_actual_diff(
+                                &to_remove,
+                                &to_insert,
+                                next_set.len(),
+                            )?;
+                            true
+                        } else {
+                            false
+                        }
                     }
+                } else if let Some(digest) = actual_digest.as_ref() {
+                    store.actual_quads_digest_matches(digest, quads.len())?
+                } else {
+                    false
                 }
             } else {
                 false
@@ -228,6 +235,9 @@ impl PolyglotIndexer {
             if !applied_incremental {
                 store.bulk_replace_unique_actual_graph(&quads)?;
                 run_tier2_sparql_materialization(worktree_root, store)?;
+            }
+            if let Some(digest) = actual_digest.as_ref() {
+                store.record_actual_quads_digest(digest, quads.len());
             }
             if !has_custom_rq {
                 *prev_guard = Some((worktree_root.to_path_buf(), quads));
@@ -263,6 +273,36 @@ impl WorktreeIndexer for PolyglotIndexer {
         self.index_into_store(worktree_root, store)
             .map_err(|err| err.to_string())
     }
+}
+
+fn compute_quads_slice_digest(quads: &[Quad]) -> [u8; 32] {
+    use std::fmt::Write as _;
+
+    let mut xor = [0u8; 32];
+    let mut sum = [0u64; 4];
+    let mut buf = String::with_capacity(256);
+
+    for quad in quads {
+        buf.clear();
+        let _ = write!(buf, "{}\0{}\0{}", quad.subject, quad.predicate, quad.object);
+        let hash = *blake3::hash(buf.as_bytes()).as_bytes();
+        for (acc, byte) in xor.iter_mut().zip(hash.iter()) {
+            *acc ^= *byte;
+        }
+        let (chunks, _) = hash.as_chunks::<8>();
+        for (lane, chunk) in sum.iter_mut().zip(chunks) {
+            *lane = lane.wrapping_add(u64::from_le_bytes(*chunk));
+        }
+    }
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"grafr:actual-quads-digest:v1\0");
+    hasher.update(&xor);
+    for lane in sum {
+        hasher.update(&lane.to_le_bytes());
+    }
+    hasher.update(&(quads.len() as u64).to_le_bytes());
+    *hasher.finalize().as_bytes()
 }
 
 fn extract_source_file(

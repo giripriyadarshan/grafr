@@ -1,7 +1,7 @@
 //! Thin auto-spawning IPC client connecting CLI and MCP commands over `.grafr/daemon.sock`.
 
-use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 #[cfg(unix)]
@@ -20,8 +20,25 @@ use crate::daemon::protocol::{
     default_ipc_endpoint,
 };
 
-const SPAWN_READY_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_SPAWN_READY_TIMEOUT: Duration = Duration::from_secs(90);
+const DEFAULT_STOP_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 const IPC_IO_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn spawn_ready_timeout() -> Duration {
+    std::env::var("GRAFR_DAEMON_STARTUP_TIMEOUT_MS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_SPAWN_READY_TIMEOUT)
+}
+
+fn stop_wait_timeout() -> Duration {
+    std::env::var("GRAFR_DAEMON_STOP_TIMEOUT_MS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_STOP_WAIT_TIMEOUT)
+}
 
 #[derive(Debug, Error)]
 pub enum DaemonClientError {
@@ -30,6 +47,12 @@ pub enum DaemonClientError {
 
     #[error("timed out waiting for per-worktree background daemon to become ready at '{0}'")]
     StartupTimeout(String),
+
+    #[error("per-worktree background daemon failed to start ({status}): {detail}")]
+    StartupFailed { status: String, detail: String },
+
+    #[error("timed out waiting for per-worktree background daemon (pid={pid}) to stop")]
+    StopTimeout { pid: u32 },
 
     #[error("daemon IPC error ({code}): {message}")]
     Remote { code: String, message: String },
@@ -89,31 +112,79 @@ impl DaemonClient {
             return Ok(payload);
         }
 
-        let mut spawned_child = self.spawn_detached_daemon(daemon_exe)?;
-        let deadline = Instant::now() + SPAWN_READY_TIMEOUT;
+        let lock_path = self.grafr_dir.join("daemon.lock");
+        let mut spawned_child: Option<(Child, Option<File>)> = None;
+        let mut spawn_attempts: u8 = 0;
+        if !inspect_daemon_lock(&lock_path).held {
+            spawned_child = Some(self.spawn_detached_daemon(daemon_exe)?);
+            spawn_attempts = 1;
+        }
+        let deadline = Instant::now() + spawn_ready_timeout();
         let mut backoff = Duration::from_millis(10);
 
         while Instant::now() < deadline {
-            if let Some(ref mut child) = spawned_child {
-                let _ = child.try_wait();
+            if let Some((ref mut child, ref mut stderr_file)) = spawned_child
+                && let Ok(Some(status)) = child.try_wait()
+            {
+                let mut taken_stderr = stderr_file.take();
+                spawned_child = None;
+                if !status.success() {
+                    match self.try_send_once(&request) {
+                        Ok(Some(payload)) => return Ok(payload),
+                        Err(DaemonClientError::Remote { ref code, .. })
+                            if code == "unauthorized" || code == "shutting_down" => {}
+                        Err(err) => return Err(err),
+                        Ok(None) => {
+                            if !inspect_daemon_lock(&lock_path).held {
+                                let detail = read_stderr_snippet(taken_stderr.as_mut());
+                                return Err(DaemonClientError::StartupFailed {
+                                    status: status.to_string(),
+                                    detail,
+                                });
+                            }
+                        }
+                    }
+                }
             }
 
             match self.try_send_once(&request) {
                 Ok(Some(payload)) => return Ok(payload),
                 Ok(None) => {}
-                Err(DaemonClientError::Remote { ref code, .. }) if code == "unauthorized" => {
-                    // Racing with fresh `daemon.json` publication; retry on next tick.
+                Err(DaemonClientError::Remote { ref code, .. })
+                    if code == "unauthorized" || code == "shutting_down" =>
+                {
+                    // Racing with fresh `daemon.json` publication or graceful teardown; retry.
                 }
                 Err(err) => return Err(err),
+            }
+
+            if spawned_child.is_none()
+                && !inspect_daemon_lock(&lock_path).held
+                && spawn_attempts < 3
+            {
+                spawned_child = Some(self.spawn_detached_daemon(daemon_exe)?);
+                spawn_attempts += 1;
             }
 
             thread::sleep(backoff);
             backoff = (backoff * 2).min(Duration::from_millis(20));
         }
 
-        Err(DaemonClientError::StartupTimeout(
-            self.socket_path().display().to_string(),
-        ))
+        let probe = inspect_daemon_lock(&lock_path);
+        let endpoint_desc = if probe.held {
+            let pid_str = probe
+                .pid
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "unknown".to_string());
+            let state_str = probe.state.as_deref().unwrap_or("unknown");
+            format!(
+                "{} (daemon.lock held by pid={pid_str}, state={state_str})",
+                self.socket_path().display()
+            )
+        } else {
+            self.socket_path().display().to_string()
+        };
+        Err(DaemonClientError::StartupTimeout(endpoint_desc))
     }
 
     /// Queries daemon status over `.grafr/daemon.sock` WITHOUT spawning a new daemon if stopped.
@@ -136,48 +207,131 @@ impl DaemonClient {
     /// Gracefully stops the running worktree daemon over `.grafr/daemon.sock` WITHOUT spawning one
     /// if already stopped, waiting until RocksDB closes, metadata is removed, and the daemon exits.
     pub fn stop_no_spawn(&self) -> Result<bool, DaemonClientError> {
-        let prior_pid = fs::read_to_string(self.metadata_path())
+        let lock_path = self.grafr_dir.join("daemon.lock");
+        let meta_pid = fs::read_to_string(self.metadata_path())
             .ok()
             .and_then(|s| serde_json::from_str::<DaemonMetadata>(&s).ok())
             .map(|m| m.pid);
+        let initial_probe = inspect_daemon_lock(&lock_path);
+        let mut tracked_pid = meta_pid.or(initial_probe.pid);
+        let deadline = Instant::now() + stop_wait_timeout();
 
-        let existed = match self.try_send_once(&IpcRequest::Shutdown)? {
-            Some(IpcPayload::ShuttingDown) => true,
+        match self.try_send_once(&IpcRequest::Shutdown)? {
+            Some(IpcPayload::ShuttingDown) => {
+                self.wait_for_daemon_exit(&lock_path, tracked_pid, deadline)?;
+                return Ok(true);
+            }
             Some(_) => return Err(DaemonClientError::UnexpectedPayload),
-            None => {
-                // Clean up stale socket/metadata files if left behind by an external SIGKILL.
+            None => {}
+        }
+
+        let probe = inspect_daemon_lock(&lock_path);
+        if !probe.held {
+            // Clean up stale socket/metadata files if left behind by an external SIGKILL.
+            #[cfg(unix)]
+            let _ = fs::remove_file(self.socket_path());
+            let _ = fs::remove_file(self.metadata_path());
+            return Ok(false);
+        }
+
+        if tracked_pid.is_none() {
+            tracked_pid = probe.pid;
+        }
+        let started = Instant::now();
+        let mut signaled = false;
+
+        while Instant::now() < deadline {
+            match self.try_send_once(&IpcRequest::Shutdown) {
+                Ok(Some(IpcPayload::ShuttingDown)) => {
+                    self.wait_for_daemon_exit(&lock_path, tracked_pid, deadline)?;
+                    return Ok(true);
+                }
+                Ok(Some(_)) => return Err(DaemonClientError::UnexpectedPayload),
+                Ok(None) | Err(DaemonClientError::Remote { .. }) => {}
+                Err(err) => return Err(err),
+            }
+
+            let current_probe = inspect_daemon_lock(&lock_path);
+            if tracked_pid.is_none() {
+                tracked_pid = current_probe.pid;
+            }
+            let proc_gone =
+                tracked_pid.is_none_or(|pid| pid == std::process::id() || !is_pid_running(pid));
+            if !current_probe.held && proc_gone {
                 #[cfg(unix)]
                 let _ = fs::remove_file(self.socket_path());
                 let _ = fs::remove_file(self.metadata_path());
-                return Ok(false);
+                return Ok(true);
             }
-        };
 
-        let lock_path = self.grafr_dir.join("daemon.lock");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
+            if !signaled
+                && current_probe.state.as_deref() != Some("stopping")
+                && !self.metadata_path().exists()
+                && started.elapsed() >= Duration::from_millis(500)
+                && let Some(pid) = current_probe.pid
+                && pid != std::process::id()
+            {
+                send_sigterm_if_other_process(pid);
+                signaled = true;
+            }
+
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        Err(DaemonClientError::StopTimeout {
+            pid: tracked_pid.unwrap_or(0),
+        })
+    }
+
+    fn wait_for_daemon_exit(
+        &self,
+        lock_path: &Path,
+        mut tracked_pid: Option<u32>,
+        deadline: Instant,
+    ) -> Result<(), DaemonClientError> {
+        loop {
             #[cfg(unix)]
             let files_gone = !self.socket_path().exists() && !self.metadata_path().exists();
             #[cfg(not(unix))]
             let files_gone = !self.metadata_path().exists();
-            let lock_free = match fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&lock_path)
-            {
-                Ok(f) => f.try_lock().is_ok(),
-                Err(_) => true,
-            };
+            let probe = inspect_daemon_lock(lock_path);
+            if tracked_pid.is_none() {
+                tracked_pid = probe.pid;
+            }
             let proc_gone =
-                prior_pid.is_none_or(|pid| pid == std::process::id() || !is_pid_running(pid));
+                tracked_pid.is_none_or(|pid| pid == std::process::id() || !is_pid_running(pid));
 
-            if files_gone && lock_free && proc_gone {
-                return Ok(existed);
+            if files_gone && !probe.held && proc_gone {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                break;
             }
             thread::sleep(Duration::from_millis(10));
         }
 
-        Ok(existed)
+        if let Some(pid) = tracked_pid
+            && pid != std::process::id()
+        {
+            send_sigterm_if_other_process(pid);
+            let grace_deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < grace_deadline {
+                #[cfg(unix)]
+                let files_gone = !self.socket_path().exists() && !self.metadata_path().exists();
+                #[cfg(not(unix))]
+                let files_gone = !self.metadata_path().exists();
+                let probe = inspect_daemon_lock(lock_path);
+                let proc_gone = !is_pid_running(pid);
+                if files_gone && !probe.held && proc_gone {
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        Err(DaemonClientError::StopTimeout {
+            pid: tracked_pid.unwrap_or(0),
+        })
     }
 
     /// Attempts a single IPC call if `.grafr/daemon.json` and `.grafr/daemon.sock` are reachable.
@@ -241,7 +395,17 @@ impl DaemonClient {
         }
     }
 
-    fn spawn_detached_daemon(&self, daemon_exe: &Path) -> Result<Option<Child>, DaemonClientError> {
+    fn spawn_detached_daemon(
+        &self,
+        daemon_exe: &Path,
+    ) -> Result<(Child, Option<File>), DaemonClientError> {
+        let stderr_capture = tempfile::tempfile().ok();
+        let child_stderr = stderr_capture
+            .as_ref()
+            .and_then(|f| f.try_clone().ok())
+            .map(Stdio::from)
+            .unwrap_or_else(Stdio::null);
+
         let mut cmd = Command::new(daemon_exe);
         cmd.current_dir(&self.worktree_root)
             .args([
@@ -252,7 +416,7 @@ impl DaemonClient {
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(child_stderr);
 
         #[cfg(unix)]
         cmd.process_group(0);
@@ -260,7 +424,7 @@ impl DaemonClient {
         cmd.creation_flags(0x0000_0200 | 0x0000_0008);
 
         let child = cmd.spawn()?;
-        Ok(Some(child))
+        Ok((child, stderr_capture))
     }
 
     /// Connects to (or auto-spawns) the per-worktree background daemon over `.grafr/daemon.sock`,
@@ -471,6 +635,93 @@ fn connect_unix_socket(
     }
     res
 }
+
+struct LockProbe {
+    held: bool,
+    pid: Option<u32>,
+    state: Option<String>,
+}
+
+fn inspect_daemon_lock(lock_path: &Path) -> LockProbe {
+    if !lock_path.exists() {
+        return LockProbe {
+            held: false,
+            pid: None,
+            state: None,
+        };
+    }
+
+    let held = match fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock_path)
+    {
+        Ok(file) => match file.try_lock() {
+            Ok(()) => {
+                drop(file);
+                false
+            }
+            Err(fs::TryLockError::WouldBlock) => true,
+            Err(fs::TryLockError::Error(_)) => false,
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => false,
+    };
+
+    let (pid, state) = if held {
+        parse_lock_metadata(lock_path)
+    } else {
+        (None, None)
+    };
+    LockProbe { held, pid, state }
+}
+
+fn parse_lock_metadata(lock_path: &Path) -> (Option<u32>, Option<String>) {
+    let Ok(raw) = fs::read_to_string(lock_path) else {
+        return (None, None);
+    };
+    let mut pid = None;
+    let mut state = None;
+    for line in raw.lines() {
+        if let Some(val) = line.strip_prefix("pid=") {
+            pid = val.trim().parse::<u32>().ok();
+        } else if let Some(val) = line.strip_prefix("state=") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                state = Some(trimmed.to_string());
+            }
+        }
+    }
+    (pid, state)
+}
+
+fn read_stderr_snippet(stderr_file: Option<&mut File>) -> String {
+    let Some(file) = stderr_file else {
+        return "daemon exited without diagnostic output".to_string();
+    };
+    let _ = file.seek(SeekFrom::Start(0));
+    let mut buf = Vec::new();
+    let _ = file.take(4096).read_to_end(&mut buf);
+    let text = String::from_utf8_lossy(&buf).trim().to_string();
+    if text.is_empty() {
+        "daemon exited without diagnostic output".to_string()
+    } else {
+        text
+    }
+}
+
+#[cfg(unix)]
+fn send_sigterm_if_other_process(pid: u32) {
+    if pid != std::process::id() {
+        // SAFETY: sends SIGTERM only to the recorded daemon child process.
+        unsafe {
+            let _ = libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn send_sigterm_if_other_process(_pid: u32) {}
 
 fn is_pid_running(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
