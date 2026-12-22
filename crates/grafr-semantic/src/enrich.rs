@@ -569,6 +569,7 @@ fn parse_actual_enrichment_entities(
     let repo_path_pred = format!("{GR_NAMESPACE}repoPath");
     let qualified_name_pred = format!("{GR_NAMESPACE}qualifiedName");
     let signature_pred = format!("{GR_NAMESPACE}signature");
+    let doc_summary_pred = format!("{GR_NAMESPACE}docSummary");
     let fp_pred = format!("{GR_NAMESPACE}interfaceFingerprint");
     let rel_source_pred = format!("{GR_NAMESPACE}relationSource");
     let rel_target_pred = format!("{GR_NAMESPACE}relationTarget");
@@ -582,6 +583,7 @@ fn parse_actual_enrichment_entities(
         repo_path: String,
         qualified_name: String,
         signature: String,
+        doc_summary: Option<String>,
         fp: String,
     }
 
@@ -627,6 +629,13 @@ fn parse_actual_enrichment_entities(
         } else if p == signature_pred {
             if let Term::Literal(lit) = &t.object {
                 ents.entry(s).or_default().signature = lit.value().to_string();
+            }
+        } else if p == doc_summary_pred {
+            if let Term::Literal(lit) = &t.object {
+                let text = lit.value().trim();
+                if !text.is_empty() {
+                    ents.entry(s).or_default().doc_summary = Some(text.to_string());
+                }
             }
         } else if p == fp_pred {
             if let Term::Literal(lit) = &t.object {
@@ -703,6 +712,7 @@ fn parse_actual_enrichment_entities(
             qualified_name: raw.qualified_name,
             signature: raw.signature,
             interface_fingerprint: raw.fp,
+            doc_summary: raw.doc_summary,
             outbound_resolved_relations: outbound_rels,
         };
 

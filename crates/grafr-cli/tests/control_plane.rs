@@ -705,6 +705,7 @@ fn test_harness_drop_cleans_up_all_worktree_daemons_and_exposes_external_adapter
                 qualified_name: "issue".to_string(),
                 signature: "pub fn issue(amount_cents: u64) -> Invoice".to_string(),
                 interface_fingerprint: "blake3:aaaa".to_string(),
+                doc_summary: None,
                 outbound_resolved_relations: vec![],
             },
             EnrichmentEntityInput {
@@ -714,6 +715,7 @@ fn test_harness_drop_cleans_up_all_worktree_daemons_and_exposes_external_adapter
                 qualified_name: "ship".to_string(),
                 signature: "pub fn ship(order_id: &str)".to_string(),
                 interface_fingerprint: "blake3:bbbb".to_string(),
+                doc_summary: None,
                 outbound_resolved_relations: vec![],
             },
         ],

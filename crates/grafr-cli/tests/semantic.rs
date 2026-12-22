@@ -2664,3 +2664,89 @@ printf '%s\n' '{}'
     assert_eq!(secret_status["providers"][0]["source"], "none");
     repo.run_grafr(&["secret", "set", "agy"]).assert_failure();
 }
+
+#[test]
+fn doc_summary_flows_into_enrichment_request_and_binding_rationale_surfaces_in_semantic_context() {
+    use grafr_core::daemon::client::DaemonClient;
+    use grafr_core::store::GrafrStore;
+    use grafr_mcp::context::get_semantic_context_in_store;
+    use grafr_semantic::backend::SemanticBackend;
+    use grafr_semantic::enrich::{EnrichOptions, run_enrichment};
+    use grafr_test_support::{FakeLlmProvider, InMemorySecretStore};
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"payments-doc-flow\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file(
+        "src/payments/hold.rs",
+        "//! Card authorization hold helpers.\n\
+         \n\
+         /// Authorizes a temporary card hold before settlement.\n\
+         pub fn authorize_hold(amount_cents: i64) -> bool {\n\
+             amount_cents > 0\n\
+         }\n",
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    let client = DaemonClient::for_worktree(repo.path());
+    let backend = SemanticBackend::Daemon {
+        client: &client,
+        daemon_exe: ws.grafr_bin(),
+    };
+    let fake_llm = FakeLlmProvider::default();
+    let secrets = InMemorySecretStore::new();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+
+    rt.block_on(run_enrichment(
+        repo.path(),
+        &backend,
+        &EnrichOptions::default(),
+        &secrets,
+        Some(&fake_llm),
+    ))
+    .expect("enrichment via FakeLlmProvider");
+
+    let recorded = fake_llm.recorded_requests();
+    assert_eq!(recorded.len(), 1);
+    let hold_iri = "urn:grafr:entity:src/payments/hold.rs#authorize_hold";
+    let hold_input = recorded[0]
+        .entities
+        .iter()
+        .find(|e| e.entity_iri == hold_iri)
+        .expect("authorize_hold included in EnrichmentRequest");
+    assert_eq!(
+        hold_input.doc_summary.as_deref(),
+        Some("Authorizes a temporary card hold before settlement.")
+    );
+
+    // Stop daemon so we can inspect the Oxigraph store directly through `grafr_mcp::context`.
+    repo.run_grafr(&["daemon", "stop"]).assert_success();
+    let store = GrafrStore::open_worktree(repo.path()).expect("open worktree store");
+    let ctx =
+        get_semantic_context_in_store(&store, hold_iri, 1, false).expect("get semantic context");
+
+    let hold_summary = ctx
+        .entities
+        .iter()
+        .find(|e| e.entity_iri == hold_iri)
+        .expect("authorize_hold present in semantic context");
+    assert_eq!(
+        hold_summary.doc_summary.as_deref(),
+        Some("Authorizes a temporary card hold before settlement.")
+    );
+    assert_eq!(hold_summary.start_line, Some(4));
+    assert_eq!(hold_summary.end_line, Some(6));
+    assert_eq!(hold_summary.semantic_bindings.len(), 1);
+    assert_eq!(
+        hold_summary.semantic_bindings[0].rationale.as_deref(),
+        Some("Deterministic binding for authorize_hold")
+    );
+}

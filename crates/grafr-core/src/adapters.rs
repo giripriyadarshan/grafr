@@ -31,6 +31,8 @@ pub struct EnrichmentEntityInput {
     pub qualified_name: String,
     pub signature: String,
     pub interface_fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_summary: Option<String>,
     pub outbound_resolved_relations: Vec<String>,
 }
 

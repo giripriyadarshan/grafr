@@ -2117,3 +2117,372 @@ UPDATE users SET email = 'updated@example.com' WHERE id = 1;
         .stdout_json();
     assert_eq!(dml_links_ask["boolean"], true);
 }
+
+#[test]
+fn extracts_line_spans_and_doc_summaries_without_affecting_interface_fingerprint() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    let long_suffix = "é".repeat(310);
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"doc-summary-test\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file(
+        "src/billing.rs",
+        format!(
+            "//! Billing module handling invoices and card charges.\n\
+             \n\
+             /// Issues a charge against the customer payment method.\n\
+             ///\n\
+             /// Second paragraph ignored.\n\
+             /// # Arguments\n\
+             /// * `amount_cents` - Amount in minor units.\n\
+             #[allow(dead_code)]\n\
+             pub fn charge_card(amount_cents: i64) -> bool {{\n\
+                 amount_cents > 0\n\
+             }}\n\
+             \n\
+             /**\n\
+              * Represents a finalized invoice record.\n\
+              * @see charge_card\n\
+              */\n\
+             pub struct Invoice {{\n\
+                 pub id: u64,\n\
+             }}\n\
+             \n\
+             /// Detached comment that must not attach.\n\
+             \n\
+             pub fn unannotated() {{}}\n\
+             \n\
+             /// Prefix {long_suffix}\n\
+             pub fn long_doc() {{}}\n"
+        ),
+    );
+    repo.write_file(
+        "web/src/orders.ts",
+        "/** Orders API helpers for customer checkout. */\n\
+         \n\
+         /**\n\
+          * Computes the total with tax applied.\n\
+          *\n\
+          * Extra detail omitted.\n\
+          * @param cents Subtotal in cents.\n\
+          */\n\
+         export function computeTotal(cents: number): number {\n\
+           return cents;\n\
+         }\n\
+         \n\
+         /** Formats a receipt label. */\n\
+         export const formatReceipt = (id: string): string => {\n\
+           return id;\n\
+         };\n",
+    );
+    repo.write_file(
+        "worker/processor.py",
+        r#""""Background payment settlement worker.
+
+Internal details omitted.
+"""
+
+# Comment fallback should lose to docstring.
+def settle_batch(batch_id: str) -> bool:
+    """Settles pending invoices for a batch.
+
+    Args:
+        batch_id: Batch identifier.
+    """
+    return len(batch_id) > 0
+
+# Normalizes an ISO currency code.
+@staticmethod
+def normalize_code(code: str) -> str:
+    return code.upper()
+"#,
+    );
+    repo.write_file(
+        "db/schema.sql",
+        "-- Core billing schema definitions.\n\
+         -- Stores customer orders.\n\
+         CREATE TABLE orders (\n\
+             id BIGINT PRIMARY KEY,\n\
+             total_cents BIGINT NOT NULL\n\
+         );\n\
+         \n\
+         -- Fetches all pending orders.\n\
+         SELECT id FROM orders;\n",
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    // Ontology must declare `gr:startLine`, `gr:endLine` (`xsd:integer`), and `gr:docSummary` (`xsd:string`).
+    let ont_props_ok = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            PREFIX owl: <http://www.w3.org/2002/07/owl#>
+            PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+            PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+            ASK {
+                GRAPH <urn:grafr:graph:ontology> {
+                    gr:startLine a owl:DatatypeProperty ; rdfs:range xsd:integer .
+                    gr:endLine a owl:DatatypeProperty ; rdfs:range xsd:integer .
+                    gr:docSummary a owl:DatatypeProperty ; rdfs:range xsd:string .
+                }
+            }
+            "#,
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(ont_props_ok["boolean"], true);
+
+    let meta_rows = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?entity ?start ?end ?doc ?fp WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?entity gr:startLine ?start ;
+                        gr:endLine ?end ;
+                        gr:interfaceFingerprint ?fp .
+                OPTIONAL { ?entity gr:docSummary ?doc . }
+            }
+        }
+        "#,
+    );
+    let by_iri: BTreeMap<String, BTreeMap<String, String>> = meta_rows
+        .into_iter()
+        .map(|row| (row["entity"].clone(), row))
+        .collect();
+
+    // Rust module & entities
+    let rust_mod = &by_iri["urn:grafr:entity:src/billing.rs"];
+    assert_eq!(rust_mod["start"], "1");
+    assert_eq!(rust_mod["end"], "26");
+    assert_eq!(
+        rust_mod.get("doc").map(String::as_str),
+        Some("Billing module handling invoices and card charges.")
+    );
+
+    let charge = &by_iri["urn:grafr:entity:src/billing.rs#charge_card"];
+    assert_eq!(charge["start"], "9");
+    assert_eq!(charge["end"], "11");
+    assert_eq!(
+        charge.get("doc").map(String::as_str),
+        Some("Issues a charge against the customer payment method.")
+    );
+    let initial_charge_fp = charge["fp"].clone();
+
+    let invoice = &by_iri["urn:grafr:entity:src/billing.rs#Invoice"];
+    assert_eq!(invoice["start"], "17");
+    assert_eq!(invoice["end"], "19");
+    assert_eq!(
+        invoice.get("doc").map(String::as_str),
+        Some("Represents a finalized invoice record.")
+    );
+
+    let unannotated = &by_iri["urn:grafr:entity:src/billing.rs#unannotated"];
+    assert_eq!(unannotated["start"], "23");
+    assert_eq!(unannotated["end"], "23");
+    assert!(
+        !unannotated.contains_key("doc"),
+        "detached doc comment separated by blank line must not attach"
+    );
+
+    let long_doc = &by_iri["urn:grafr:entity:src/billing.rs#long_doc"];
+    let long_summary = long_doc
+        .get("doc")
+        .expect("long_doc should have truncated docSummary");
+    assert!(long_summary.chars().count() <= 280);
+    assert!(long_summary.ends_with('…'));
+
+    // TypeScript module & entities
+    let ts_mod = &by_iri["urn:grafr:entity:web/src/orders.ts"];
+    assert_eq!(ts_mod["start"], "1");
+    assert_eq!(
+        ts_mod.get("doc").map(String::as_str),
+        Some("Orders API helpers for customer checkout.")
+    );
+
+    let compute_total = &by_iri["urn:grafr:entity:web/src/orders.ts#computeTotal"];
+    assert_eq!(compute_total["start"], "9");
+    assert_eq!(compute_total["end"], "11");
+    assert_eq!(
+        compute_total.get("doc").map(String::as_str),
+        Some("Computes the total with tax applied.")
+    );
+
+    let format_receipt = &by_iri["urn:grafr:entity:web/src/orders.ts#formatReceipt"];
+    assert_eq!(format_receipt["start"], "14");
+    assert_eq!(format_receipt["end"], "16");
+    assert_eq!(
+        format_receipt.get("doc").map(String::as_str),
+        Some("Formats a receipt label.")
+    );
+
+    // Python module & entities
+    let py_mod = &by_iri["urn:grafr:entity:worker/processor.py"];
+    assert_eq!(py_mod["start"], "1");
+    assert_eq!(
+        py_mod.get("doc").map(String::as_str),
+        Some("Background payment settlement worker.")
+    );
+
+    let settle_batch = &by_iri["urn:grafr:entity:worker/processor.py#settle_batch"];
+    assert_eq!(settle_batch["start"], "7");
+    assert_eq!(
+        settle_batch.get("doc").map(String::as_str),
+        Some("Settles pending invoices for a batch.")
+    );
+
+    let normalize_code = &by_iri["urn:grafr:entity:worker/processor.py#normalize_code"];
+    assert_eq!(normalize_code["start"], "16");
+    assert_eq!(normalize_code["end"], "18");
+    assert_eq!(
+        normalize_code.get("doc").map(String::as_str),
+        Some("Normalizes an ISO currency code.")
+    );
+
+    // SQL module & entities
+    let sql_mod = &by_iri["urn:grafr:entity:db/schema.sql"];
+    assert_eq!(sql_mod["start"], "1");
+    assert_eq!(
+        sql_mod.get("doc").map(String::as_str),
+        Some("Core billing schema definitions. Stores customer orders.")
+    );
+
+    let orders_tbl = &by_iri["urn:grafr:entity:db/schema.sql#orders"];
+    assert_eq!(orders_tbl["start"], "3");
+    assert_eq!(orders_tbl["end"], "6");
+    assert_eq!(
+        orders_tbl.get("doc").map(String::as_str),
+        Some("Core billing schema definitions. Stores customer orders.")
+    );
+
+    let select_orders = &by_iri["urn:grafr:entity:db/schema.sql#select_orders"];
+    assert_eq!(select_orders["start"], "9");
+    assert_eq!(select_orders["end"], "9");
+    assert_eq!(
+        select_orders.get("doc").map(String::as_str),
+        Some("Fetches all pending orders.")
+    );
+
+    // Confirm `gr:startLine` / `gr:endLine` literals use `xsd:integer`.
+    let typed_lines = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            SELECT ?start ?end WHERE {
+                GRAPH <urn:grafr:graph:actual> {
+                    <urn:grafr:entity:src/billing.rs#charge_card> gr:startLine ?start ;
+                                                                  gr:endLine ?end .
+                }
+            }
+            "#,
+        ])
+        .assert_success()
+        .stdout_json();
+    let line_row = &typed_lines["results"]["bindings"][0];
+    assert_eq!(
+        line_row["start"]["datatype"],
+        "http://www.w3.org/2001/XMLSchema#integer"
+    );
+    assert_eq!(
+        line_row["end"]["datatype"],
+        "http://www.w3.org/2001/XMLSchema#integer"
+    );
+
+    // Bind `charge_card` to a curated SemanticBinding and verify editing doc comments + inserting
+    // blank lines updates line spans & docSummary WITHOUT changing interfaceFingerprint or causing drift.
+    let charge_iri = "urn:grafr:entity:src/billing.rs#charge_card";
+    let binding_iri =
+        grafr_core::iri::semantic_binding_iri(charge_iri, "urn:grafr:concept:billing");
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        &format!(
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+            INSERT DATA {{
+                GRAPH <urn:grafr:graph:vocabulary> {{
+                    <urn:grafr:concept:billing> a skos:Concept ;
+                        skos:prefLabel "Billing" ;
+                        gr:curationState "curated" .
+                }}
+                GRAPH <urn:grafr:graph:semantic> {{
+                    <{}> a gr:SemanticBinding ;
+                        gr:subjectEntity <{charge_iri}> ;
+                        gr:boundConcept <urn:grafr:concept:billing> ;
+                        gr:interfaceFingerprint "{initial_charge_fp}" ;
+                        gr:curationState "curated" ;
+                        gr:driftState "verified" .
+                    <{charge_iri}> gr:implementsConcept <urn:grafr:concept:billing> .
+                }}
+            }}
+            "#,
+            binding_iri.as_str()
+        ),
+    ])
+    .assert_success();
+    repo.git_commit_all("chore: anchor charge_card curated binding");
+    let baseline_trig = repo.read_file(".grafr/semantic/src.trig");
+
+    repo.write_file(
+        "src/billing.rs",
+        r#"//! Updated billing module narrative.
+
+
+/// Updated description for charging customer cards.
+#[allow(dead_code)]
+pub fn charge_card(amount_cents: i64) -> bool {
+    amount_cents > 0
+}
+"#,
+    );
+    repo.run_grafr(&["index"]).assert_success();
+
+    let after_rows = sparql_rows(
+        repo,
+        &format!(
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            SELECT ?start ?end ?doc ?fp ?drift WHERE {{
+                GRAPH <urn:grafr:graph:actual> {{
+                    <{charge_iri}> gr:startLine ?start ;
+                                   gr:endLine ?end ;
+                                   gr:docSummary ?doc ;
+                                   gr:interfaceFingerprint ?fp .
+                }}
+                GRAPH <urn:grafr:graph:semantic> {{
+                    <{}> gr:driftState ?drift .
+                }}
+            }}
+            "#,
+            binding_iri.as_str()
+        ),
+    );
+    assert_eq!(after_rows.len(), 1);
+    assert_eq!(after_rows[0]["start"], "6");
+    assert_eq!(after_rows[0]["end"], "8");
+    assert_eq!(
+        after_rows[0]["doc"],
+        "Updated description for charging customer cards."
+    );
+    assert_eq!(
+        after_rows[0]["fp"], initial_charge_fp,
+        "editing doc comments and inserting blank lines must never alter gr:interfaceFingerprint"
+    );
+    assert_eq!(
+        after_rows[0]["drift"], "verified",
+        "editing doc comments and inserting blank lines must never trigger SemanticDrift"
+    );
+    repo.git(&["diff", "--exit-code", ".grafr/semantic"])
+        .assert_success();
+    assert_eq!(repo.read_file(".grafr/semantic/src.trig"), baseline_trig);
+}

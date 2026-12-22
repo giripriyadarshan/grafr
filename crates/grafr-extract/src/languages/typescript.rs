@@ -12,7 +12,8 @@ use crate::languages::queries::{
     collect_bundled_query_index,
 };
 use crate::languages::{
-    blake3_digest, find_next_top_level_decl_offset, node_text, normalize_code_fragment,
+    blake3_digest, byte_span_to_lines, extract_leading_doc_comment, extract_module_doc_comment,
+    find_next_top_level_decl_offset, node_text, normalize_code_fragment, source_line_count,
 };
 use crate::model::{
     ContractPolarity, ContractRecord, EntityKind, ExtractedEntity, ExtractedFile, FileKind,
@@ -52,6 +53,8 @@ pub fn extract_ts_or_js_with_queries(
             has_parse_error: true,
             module_signature: format!("module {repo_rel_path}"),
             module_body_digest: blake3_digest(""),
+            module_doc_summary: extract_module_doc_comment(source, kind),
+            line_count: source_line_count(source),
             imports: Vec::new(),
             entities: Vec::new(),
             manifest: None,
@@ -103,6 +106,12 @@ pub fn extract_ts_or_js_with_queries(
             }
         }
     }
+    for (ent, span) in entities.iter_mut().zip(spans.iter().copied()) {
+        let (start_line, end_line) = byte_span_to_lines(source, span);
+        ent.start_line = start_line;
+        ent.end_line = end_line;
+        ent.doc_summary = extract_leading_doc_comment(source, span.0, kind);
+    }
     apply_custom_scm_queries(custom_queries, root, source, &spans, &mut entities);
 
     ExtractedFile {
@@ -111,6 +120,8 @@ pub fn extract_ts_or_js_with_queries(
         has_parse_error,
         module_signature: format!("module {repo_rel_path}"),
         module_body_digest: blake3_digest(&normalize_code_fragment(source, kind)),
+        module_doc_summary: extract_module_doc_comment(source, kind),
+        line_count: source_line_count(source),
         imports,
         entities,
         manifest: None,
@@ -185,6 +196,9 @@ fn collect_ts_items<'tree>(
                                     },
                                     signature: sig,
                                     body_digest: blake3_digest(&body_norm),
+                                    start_line: 1,
+                                    end_line: 1,
+                                    doc_summary: None,
                                     references: refs,
                                     local_var_types: Vec::new(),
                                     role_signals: Vec::new(),
@@ -233,6 +247,9 @@ fn collect_ts_items<'tree>(
                                     visibility: class_vis,
                                     signature: sig,
                                     body_digest: blake3_digest(&body_norm),
+                                    start_line: 1,
+                                    end_line: 1,
+                                    doc_summary: None,
                                     references: class_refs,
                                     local_var_types: Vec::new(),
                                     role_signals: Vec::new(),
@@ -302,6 +319,9 @@ fn collect_ts_items<'tree>(
                                     },
                                     signature: sig,
                                     body_digest: blake3_digest(&body_norm),
+                                    start_line: 1,
+                                    end_line: 1,
+                                    doc_summary: None,
                                     references,
                                     local_var_types,
                                     role_signals,
@@ -803,6 +823,9 @@ fn collect_ts_class_methods<'tree>(
                     visibility: vis,
                     signature: sig,
                     body_digest: blake3_digest(&body_norm),
+                    start_line: 1,
+                    end_line: 1,
+                    doc_summary: None,
                     references,
                     local_var_types,
                     role_signals,
@@ -906,6 +929,9 @@ fn collect_ts_variable_callables_and_requires(
                 },
                 signature: sig,
                 body_digest: blake3_digest(&body_norm),
+                start_line: 1,
+                end_line: 1,
+                doc_summary: None,
                 references,
                 local_var_types,
                 role_signals,
