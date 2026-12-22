@@ -3389,4 +3389,78 @@ describe('Explorer (PM) Mode & Dual-Audience Studio', () => {
     await user.click(within(banner).getByRole('button', { name: 'Dismiss' }));
     expect(screen.queryByTestId('explorer-onboarding-banner')).not.toBeInTheDocument();
   });
+
+  it('clears SPARQL highlights when switching from Architect Mode to Explorer Mode and keeps them cleared on return', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, '', '/?mode=architect');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/sparql-clear-repo' }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        return new Response(JSON.stringify(sampleLevel1Hierarchy()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      if (url === '/api/v1/sparql' && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            kind: 'select',
+            head: { vars: ['ent'] },
+            results: { bindings: [] },
+            matched_iris: ['urn:grafr:concept:orders'],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+    });
+
+    render(<StudioApp />);
+
+    await screen.findByTestId('c4-node-urn:grafr:concept:orders');
+    await user.click(screen.getByRole('button', { name: /sparql workbench/i }));
+    const sparqlDrawer = await screen.findByTestId('sparql-workbench-drawer');
+    await user.click(within(sparqlDrawer).getByRole('button', { name: /execute sparql/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('c4-node-urn:grafr:concept:orders')).toHaveAttribute(
+        'data-sparql-highlighted',
+        'true',
+      );
+    });
+
+    await user.click(screen.getByTestId('mode-toggle-explorer'));
+    expect(screen.getByTestId('c4-node-urn:grafr:concept:orders')).toHaveAttribute(
+      'data-sparql-highlighted',
+      'false',
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('c4-node-urn:grafr:concept:orders')).toHaveAttribute(
+        'data-sparql-highlighted',
+        'false',
+      );
+    });
+
+    await user.click(screen.getByTestId('mode-toggle-architect'));
+    expect(screen.getByTestId('c4-node-urn:grafr:concept:orders')).toHaveAttribute(
+      'data-sparql-highlighted',
+      'false',
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('c4-node-urn:grafr:concept:orders')).toHaveAttribute(
+        'data-sparql-highlighted',
+        'false',
+      );
+    });
+  });
 });

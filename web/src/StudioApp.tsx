@@ -152,10 +152,17 @@ export function StudioApp() {
   const handleSetMode = useCallback((nextMode: StudioMode) => {
     setMode(nextMode);
     persistStudioMode(nextMode);
+    if (nextMode === 'explorer') {
+      setHighlightedIris(new Set());
+    }
     setRfNodes((prev) =>
       prev.map((n) => ({
         ...n,
-        data: { ...n.data, mode: nextMode },
+        data: {
+          ...n.data,
+          mode: nextMode,
+          ...(nextMode === 'explorer' ? { sparqlHighlighted: false } : {}),
+        },
       })),
     );
     setActiveDrawer((curr) => {
