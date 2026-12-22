@@ -11,7 +11,7 @@ rust-version = "1.91"
 license-file = "LICENSE"
 description = "Local-first W3C semantic codebase graph, architectural control plane, and verification oracle"
 repository = "https://github.com/giripriyadarshan/grafr"
-homepage = "https://giripriyadarshan.github.io/grafr/"
+homepage = "https://grafr.giripriyadarshan.com/"
 
 [workspace.dependencies]
 # Internal workspace crates

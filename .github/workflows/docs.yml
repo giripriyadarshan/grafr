@@ -1,18 +1,24 @@
-# Builds the mdBook documentation (docs/book) and publishes it to GitHub Pages.
+# Builds versioned mdBook documentation (docs/book + docs/versions.json) and publishes to GitHub Pages.
 name: Docs
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release/*"]
     paths:
       - "docs/**"
       - "GLOSSARY.md"
+      - "scripts/docs/**"
       - ".github/workflows/docs.yml"
   pull_request:
+    branches: [main, "release/*"]
     paths:
       - "docs/**"
       - "GLOSSARY.md"
+      - "scripts/docs/**"
       - ".github/workflows/docs.yml"
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -27,10 +33,24 @@ env:
 
 jobs:
   build:
-    name: Build book
+    name: Build versioned book
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout PR head for preview build
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+
+      - name: Checkout main with full history for multi-version docs build
+        if: github.event_name != 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch release/* branches and tags
+        if: github.event_name != 'pull_request'
+        run: git fetch --tags origin "+refs/heads/release/*:refs/remotes/origin/release/*"
 
       - name: Install mdBook ${{ env.MDBOOK_VERSION }}
         run: |
@@ -40,16 +60,26 @@ jobs:
           sudo install -m 0755 /tmp/mdbook /usr/local/bin/mdbook
           rm -f /tmp/mdbook
 
-      - name: Build
-        run: mdbook build docs/book
+      - name: Build PR preview docs and validate docs/versions.json
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/docs/build_versioned_docs.py --pr-preview --output site-preview
 
-      - uses: actions/upload-pages-artifact@v5
+      - name: Assemble versioned docs site (/latest/, /vX.Y/, /dev/)
+        if: github.event_name != 'pull_request'
+        run: python3 scripts/docs/build_versioned_docs.py --output site
+
+      - name: Upload GitHub Pages artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5
         with:
-          path: docs/book/book
+          path: site
 
   deploy:
     name: Deploy to GitHub Pages
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
     needs: build
     runs-on: ubuntu-24.04
     permissions:

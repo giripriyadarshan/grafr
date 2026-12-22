@@ -35,5 +35,8 @@ github-attestations = true
 # `license-file` (`../../LICENSE`) without joining `package_root`
 auto-includes = false
 include = ["README.md", "LICENSE"]
-# Allow customized `.github/workflows/release.yml` (Node/web build, checkout@v7, multi-repo publishing)
+# Allow customized `.github/workflows/release.yml` (Node/web build, checkout@v7, multi-repo publishing).
+# `release.yml` delegates SemVer classification/fail-fast checks to `scripts/release/classify_release.py`
+# and channel publishing to `.github/workflows/release-publish.yml` so `dist generate` never silently
+# wipes downgrade or pre-release safety gates (enforced by `golden_corpus.rs` contract tests).
 allow-dirty = ["ci"]

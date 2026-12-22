@@ -9,7 +9,7 @@ maintainer: "Giri Priyadarshan <github@services.giripriyadarshan.com>"
 description: |
   Local-first W3C semantic codebase graph, architectural control plane,
   and verification oracle for polyglot repositories and external coding agents.
-homepage: "https://giripriyadarshan.github.io/grafr/"
+homepage: "https://grafr.giripriyadarshan.com/"
 license: "LicenseRef-MITNC-1.0"
 recommends:
   - git

@@ -2,9 +2,16 @@
 
 ## Supported Versions
 
+During `0.x`, only the latest `0.<minor>` release line is actively maintained (with a brief
+overlap while stabilizing the next minor line). Starting at `1.0`, the latest two minor
+release lines receive security and critical bugfix backports. Older documentation versions
+remain hosted with an end-of-life (EOL) banner.
+
 | Version | Supported |
 | :--- | :--- |
-| `0.1.x` / `main` | Yes |
+| `0.1.x` / `release/0.1` | Yes (current `0.x` stable line) |
+| `main` | Yes (unreleased development) |
+| `< 0.1` | No |
 
 ## Reporting a Vulnerability
 

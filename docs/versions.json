@@ -1,0 +1,14 @@
+{
+  "base_url": "/",
+  "canonical_origin": "https://grafr.giripriyadarshan.com",
+  "dev": {
+    "enabled": true,
+    "id": "dev",
+    "label": "dev (main)",
+    "ref": "main",
+    "edit_branch": "main"
+  },
+  "eol_lines": [],
+  "exclude_lines": [],
+  "pinned_refs": {}
+}
