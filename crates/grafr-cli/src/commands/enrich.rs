@@ -51,6 +51,14 @@ pub struct EnrichArgs {
     #[arg(long)]
     pub unmapped_only: bool,
 
+    /// Include test suites, fixtures, mocks, benchmarks, and example files during enrichment
+    #[arg(long)]
+    pub include_tests: bool,
+
+    /// Force two-pass enrichment (Pass 1 induces a locked global capability tree before classifying batches)
+    #[arg(long)]
+    pub two_pass: bool,
+
     /// Maximum number of Code Entities per enrichment batch (defaults to 60)
     #[arg(long)]
     pub batch_size: Option<usize>,
@@ -88,6 +96,8 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
         module_prefix: args.module,
         drifted_only: args.drifted_only,
         unmapped_only: args.unmapped_only,
+        include_tests: args.include_tests,
+        two_pass: if args.two_pass { Some(true) } else { None },
         batch_size: args.batch_size,
         dry_run: args.dry_run,
     };
@@ -227,8 +237,16 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
         } else {
             String::new()
         };
+        let test_note = if report.skipped_test_entities > 0 {
+            format!(
+                ", skipped {} test/fixture entities",
+                report.skipped_test_entities
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "Dry-run enrichment estimate ({} / {}): {} entities{batch_note}, {} existing concepts, {} input + {} output = {} tokens, estimated cost ${:.6} USD",
+            "Dry-run enrichment estimate ({} / {}): {} entities{batch_note}{test_note}, {} existing concepts, {} input + {} output = {} tokens, estimated cost ${:.6} USD",
             report.provider,
             report.model,
             report.entities_count,
@@ -244,6 +262,22 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
         } else {
             String::new()
         };
+        let test_note = if report.skipped_test_entities > 0 {
+            format!(
+                "; skipped {} test/fixture entities",
+                report.skipped_test_entities
+            )
+        } else {
+            String::new()
+        };
+        let dropped_note = if report.dropped_invalid_bindings > 0 {
+            format!(
+                "; dropped {} invalid bindings",
+                report.dropped_invalid_bindings
+            )
+        } else {
+            String::new()
+        };
         let remaining_note = if report.unbound_entities_remaining > 0 {
             format!(
                 "; {} unbound entities remaining (re-run with `--unmapped-only` to finish)",
@@ -253,7 +287,7 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
             String::new()
         };
         println!(
-            "Enriched {} entities{batch_note} via {} / {} (wrote {} inferred concepts, {} inferred bindings; protected {} curated concepts, {} curated bindings{remaining_note}; {} tokens, ${:.6} USD)",
+            "Enriched {} entities{batch_note} via {} / {} (wrote {} inferred concepts, {} inferred bindings; protected {} curated concepts, {} curated bindings{test_note}{dropped_note}{remaining_note}; {} tokens, ${:.6} USD)",
             report.entities_count,
             report.provider,
             report.model,

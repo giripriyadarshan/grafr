@@ -1,5 +1,6 @@
 import type {
   C4Level,
+  EnrichJobStatus,
   EnrichReport,
   EntitySourceResponse,
   FlowDirection,
@@ -117,6 +118,8 @@ export const studioApi = {
     focus?: string;
     include_heuristic: boolean;
     include_utilities: boolean;
+    include_neighbors?: boolean;
+    auto_unwrap_single_root?: boolean;
   }): Promise<HierarchyResponse> {
     const qs = new URLSearchParams();
     qs.set('level', String(params.level));
@@ -132,6 +135,12 @@ export const studioApi = {
     }
     if (params.include_utilities) {
       qs.set('include_utilities', 'true');
+    }
+    if (params.include_neighbors === false) {
+      qs.set('include_neighbors', 'false');
+    }
+    if (params.auto_unwrap_single_root) {
+      qs.set('auto_unwrap_single_root', 'true');
     }
     return requestJson<HierarchyResponse>(`/api/v1/graph/hierarchy?${qs.toString()}`);
   },
@@ -167,6 +176,39 @@ export const studioApi = {
       method: 'POST',
       body: JSON.stringify(req),
     });
+  },
+
+  async startOrRunEnrichment(
+    req: SemanticEnrichRequest,
+  ): Promise<{ kind: 'sync'; report: EnrichReport } | { kind: 'async'; job: EnrichJobStatus }> {
+    const res = await fetch('/api/v1/semantic/enrich', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+    if (!res.ok) {
+      let errMessage = `HTTP ${res.status}`;
+      try {
+        const data = (await res.json()) as { error?: string };
+        if (data?.error) {
+          errMessage = data.error;
+        }
+      } catch {
+        if (res.statusText) {
+          errMessage = `${errMessage}: ${res.statusText}`;
+        }
+      }
+      throw new ApiError(res.status, errMessage);
+    }
+    if (res.status === 202) {
+      return { kind: 'async', job: (await res.json()) as EnrichJobStatus };
+    }
+    return { kind: 'sync', report: (await res.json()) as EnrichReport };
+  },
+
+  getEnrichStatus(): Promise<EnrichJobStatus> {
+    return requestJson<EnrichJobStatus>('/api/v1/semantic/enrich/status');
   },
 
   curateSemantics(req: SemanticCurateRequest): Promise<SemanticCurateResponse> {

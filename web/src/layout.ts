@@ -13,8 +13,13 @@ import type {
 
 export const MAX_CANVAS_ITEMS = 149;
 const MAX_NODES_WHEN_TRUNCATED = 70;
-const NODE_WIDTH = 272;
-const NODE_HEIGHT = 128;
+export const NODE_WIDTH = 280;
+export const ARCHITECT_NODE_HEIGHT = 148;
+export const EXPLORER_NODE_HEIGHT = 204;
+
+export function nodeHeightForMode(mode: StudioMode): number {
+  return mode === 'explorer' ? EXPLORER_NODE_HEIGHT : ARCHITECT_NODE_HEIGHT;
+}
 
 const elk = new ELK();
 
@@ -195,6 +200,7 @@ export async function computeDeterministicC4Layout(params: {
   onInspect: (node: HierarchyNode) => void;
 }): Promise<LayoutResult> {
   const mode: StudioMode = params.mode ?? 'architect';
+  const nodeHeight = nodeHeightForMode(mode);
   const {
     nodes: cappedNodes,
     edges: cappedEdges,
@@ -216,14 +222,14 @@ export async function computeDeterministicC4Layout(params: {
       'elk.direction': 'DOWN',
       'elk.layered.considerModelOrder.strategy': 'NODES_AND_PORTS',
       'elk.layered.crossingMinimization.forceNodeModelOrder': 'true',
-      'elk.spacing.nodeNode': '48',
-      'elk.layered.spacing.nodeNodeBetweenLayers': '76',
+      'elk.spacing.nodeNode': '56',
+      'elk.layered.spacing.nodeNodeBetweenLayers': '88',
       'elk.padding': '[top=32,left=32,bottom=32,right=32]',
     },
     children: cappedNodes.map((n, index) => ({
       id: n.id,
       width: NODE_WIDTH,
-      height: NODE_HEIGHT,
+      height: nodeHeight,
       layoutOptions: {
         'org.eclipse.elk.portConstraints': 'FIXED_ORDER',
       },
@@ -247,8 +253,8 @@ export async function computeDeterministicC4Layout(params: {
 
   const rfNodes: Array<Node<C4NodeData, 'c4Node'>> = cappedNodes.map((node, idx) => {
     const pos = posById.get(node.id) ?? {
-      x: (idx % 4) * (NODE_WIDTH + 48),
-      y: Math.floor(idx / 4) * (NODE_HEIGHT + 76),
+      x: (idx % 4) * (NODE_WIDTH + 56),
+      y: Math.floor(idx / 4) * (nodeHeight + 88),
     };
     const canDrillDown =
       (params.level === 1 &&
@@ -279,7 +285,7 @@ export async function computeDeterministicC4Layout(params: {
       type: 'c4Node',
       position: pos,
       width: NODE_WIDTH,
-      height: NODE_HEIGHT,
+      height: nodeHeight,
       handles: [
         {
           type: 'target',
@@ -293,7 +299,7 @@ export async function computeDeterministicC4Layout(params: {
           type: 'source',
           position: Position.Bottom,
           x: NODE_WIDTH / 2 - 4,
-          y: NODE_HEIGHT - 8,
+          y: nodeHeight - 8,
           width: 8,
           height: 8,
         },
@@ -473,6 +479,7 @@ export async function computeDeterministicFlowLayout(params: {
   const forbidOps = allPlanOps.filter((op) => op.kind === 'forbid_relation');
   const requireRelOps = allPlanOps.filter((op) => op.kind === 'require_relation');
 
+  const nodeHeight = nodeHeightForMode(params.mode);
   const elkGraph = {
     id: 'grafr-flow-root',
     layoutOptions: {
@@ -480,14 +487,14 @@ export async function computeDeterministicFlowLayout(params: {
       'elk.direction': 'RIGHT',
       'elk.layered.considerModelOrder.strategy': 'NODES_AND_PORTS',
       'elk.layered.crossingMinimization.forceNodeModelOrder': 'true',
-      'elk.spacing.nodeNode': '42',
-      'elk.layered.spacing.nodeNodeBetweenLayers': '88',
+      'elk.spacing.nodeNode': '56',
+      'elk.layered.spacing.nodeNodeBetweenLayers': '104',
       'elk.padding': '[top=32,left=32,bottom=32,right=32]',
     },
     children: cappedNodes.map((n, index) => ({
       id: n.id,
       width: NODE_WIDTH,
-      height: NODE_HEIGHT,
+      height: nodeHeight,
       layoutOptions: {
         'org.eclipse.elk.portConstraints': 'FIXED_ORDER',
       },
@@ -511,8 +518,8 @@ export async function computeDeterministicFlowLayout(params: {
 
   const rfNodes: Array<Node<C4NodeData, 'c4Node'>> = cappedNodes.map((node, idx) => {
     const pos = posById.get(node.id) ?? {
-      x: Math.floor(idx / 4) * (NODE_WIDTH + 88),
-      y: (idx % 4) * (NODE_HEIGHT + 42),
+      x: Math.floor(idx / 4) * (NODE_WIDTH + 104),
+      y: (idx % 4) * (nodeHeight + 56),
     };
     const flowRole = flowRoleMap.get(node.id) ?? 'downstream';
     return {
@@ -520,13 +527,13 @@ export async function computeDeterministicFlowLayout(params: {
       type: 'c4Node',
       position: pos,
       width: NODE_WIDTH,
-      height: NODE_HEIGHT,
+      height: nodeHeight,
       handles: [
         {
           type: 'target',
           position: Position.Left,
           x: 0,
-          y: NODE_HEIGHT / 2 - 4,
+          y: nodeHeight / 2 - 4,
           width: 8,
           height: 8,
         },
@@ -534,7 +541,7 @@ export async function computeDeterministicFlowLayout(params: {
           type: 'source',
           position: Position.Right,
           x: NODE_WIDTH - 8,
-          y: NODE_HEIGHT / 2 - 4,
+          y: nodeHeight / 2 - 4,
           width: 8,
           height: 8,
         },

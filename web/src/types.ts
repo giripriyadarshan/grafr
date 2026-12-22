@@ -71,6 +71,8 @@ export interface HierarchyResponse {
   hidden_edge_count: number;
   filtered_utility_count: number;
   behavioral_failed?: boolean;
+  unwrapped_root_id?: string;
+  unwrapped_root_label?: string;
   nodes: HierarchyNode[];
   edges: HierarchyEdge[];
 }
@@ -286,7 +288,9 @@ export interface SemanticEnrichRequest {
   module_prefix?: string;
   drifted_only?: boolean;
   unmapped_only?: boolean;
+  include_tests?: boolean;
   batch_size?: number;
+  async_job?: boolean;
 }
 
 export interface TokenUsageReport {
@@ -306,12 +310,29 @@ export interface EnrichReport {
   existing_concepts_count: number;
   batches_count?: number;
   unbound_entities_remaining?: number;
+  skipped_test_entities?: number;
+  dropped_invalid_bindings?: number;
+  two_pass_taxonomy_used?: boolean;
   proposed_concepts_written: number;
   proposed_bindings_written: number;
   skipped_curated_concepts: number;
   skipped_curated_bindings: number;
   usage: TokenUsageReport;
   estimated_cost_usd: number;
+}
+
+export interface EnrichJobStatus {
+  running: boolean;
+  job_id?: string;
+  provider?: string;
+  model?: string;
+  phase: string;
+  current_batch: number;
+  total_batches: number;
+  entities_count: number;
+  bindings_written_so_far: number;
+  error?: string;
+  report?: EnrichReport;
 }
 
 export type SemanticCurateRequest =

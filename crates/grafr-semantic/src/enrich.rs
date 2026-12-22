@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use grafr_core::adapters::{
     DomainConceptProposal, EnrichmentEntityInput, EnrichmentRequest, EnrichmentResponse,
@@ -50,9 +51,25 @@ pub struct EnrichOptions {
     #[serde(default)]
     pub unmapped_only: bool,
     #[serde(default)]
+    pub include_tests: bool,
+    #[serde(default)]
+    pub two_pass: Option<bool>,
+    #[serde(default)]
     pub batch_size: Option<usize>,
     pub dry_run: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrichProgressEvent {
+    pub phase: String,
+    pub current_batch: usize,
+    pub total_batches: usize,
+    pub entities_in_batch: usize,
+    pub bindings_written_so_far: usize,
+    pub concepts_count: usize,
+}
+
+pub type EnrichProgressCallback = Arc<dyn Fn(EnrichProgressEvent) + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TokenUsageReport {
@@ -86,6 +103,12 @@ pub struct EnrichReport {
     pub batches_count: usize,
     #[serde(default)]
     pub unbound_entities_remaining: usize,
+    #[serde(default)]
+    pub skipped_test_entities: usize,
+    #[serde(default)]
+    pub dropped_invalid_bindings: usize,
+    #[serde(default)]
+    pub two_pass_taxonomy_used: bool,
     pub proposed_concepts_written: usize,
     pub proposed_bindings_written: usize,
     pub skipped_curated_concepts: usize,
@@ -100,6 +123,7 @@ struct PreparedEnrichmentSlice {
     all_actual_fingerprints: BTreeMap<String, String>,
     vocab_triples: Vec<Triple>,
     semantic_triples: Vec<Triple>,
+    skipped_test_entities: usize,
 }
 
 /// Resolves `.grafr/config.toml` (enforcing secret hygiene), computes upfront `--dry-run`
@@ -111,6 +135,27 @@ pub async fn run_enrichment(
     options: &EnrichOptions,
     secret_store: &dyn SecretStore,
     injected_provider: Option<&dyn LlmProvider>,
+) -> Result<EnrichReport, SemanticError> {
+    run_enrichment_with_progress(
+        worktree_root,
+        backend,
+        options,
+        secret_store,
+        injected_provider,
+        None,
+    )
+    .await
+}
+
+/// Runs enrichment with an optional progress callback fired before Pass-1 taxonomy induction
+/// and around each Pass-2 classification batch.
+pub async fn run_enrichment_with_progress(
+    worktree_root: &Path,
+    backend: &SemanticBackend<'_>,
+    options: &EnrichOptions,
+    secret_store: &dyn SecretStore,
+    injected_provider: Option<&dyn LlmProvider>,
+    progress: Option<EnrichProgressCallback>,
 ) -> Result<EnrichReport, SemanticError> {
     if options.drifted_only && options.unmapped_only {
         return Err(SemanticError::InvalidInput(
@@ -280,6 +325,7 @@ pub async fn run_enrichment(
     };
 
     let slice = prepare_enrichment_slice(worktree_root, backend, options)?;
+    let skipped_test_entities = slice.skipped_test_entities;
     let entities_count = slice.request.entities.len();
     let existing_concepts_count = slice.request.existing_concepts.len();
     let effective_batch_size = options
@@ -288,8 +334,16 @@ pub async fn run_enrichment(
         .max(1);
     let batches = partition_enrichment_batches(&slice.request.entities, effective_batch_size);
     let batches_count = batches.len();
+    let use_two_pass = match options.two_pass {
+        Some(v) => v && !batches.is_empty(),
+        None => {
+            batches_count > 1
+                && entities_count > DEFAULT_ENRICH_BATCH_SIZE
+                && slice.request.existing_concepts.is_empty()
+        }
+    };
 
-    let estimated_usage = if batches.is_empty() {
+    let mut estimated_usage = if batches.is_empty() {
         match use_injected {
             Some(p) => p.estimate_tokens(&slice.request),
             None => estimate_request_tokens(&slice.request),
@@ -310,6 +364,22 @@ pub async fn run_enrichment(
             }
         })
     };
+    if use_two_pass {
+        let overview_req = build_taxonomy_overview_request(
+            &slice.request.entities,
+            &slice.request.existing_concepts,
+        );
+        let pass1_usage = match use_injected {
+            Some(p) => p.estimate_tokens(&overview_req),
+            None => estimate_request_tokens(&overview_req),
+        };
+        estimated_usage.input_tokens = estimated_usage
+            .input_tokens
+            .saturating_add(pass1_usage.input_tokens);
+        estimated_usage.output_tokens = estimated_usage
+            .output_tokens
+            .saturating_add(pass1_usage.output_tokens);
+    }
     let estimated_cost = estimate_cost_usd(&provider_name, &model_name, estimated_usage);
 
     if options.dry_run {
@@ -326,6 +396,9 @@ pub async fn run_enrichment(
             existing_concepts_count,
             batches_count,
             unbound_entities_remaining,
+            skipped_test_entities,
+            dropped_invalid_bindings: 0,
+            two_pass_taxonomy_used: use_two_pass,
             proposed_concepts_written: 0,
             proposed_bindings_written: 0,
             skipped_curated_concepts: 0,
@@ -358,6 +431,63 @@ pub async fn run_enrichment(
     let mut bindings_written = 0usize;
     let mut skipped_curated_concepts = 0usize;
     let mut skipped_curated_bindings = 0usize;
+    let mut dropped_invalid_bindings = 0usize;
+    let mut two_pass_taxonomy_used = false;
+
+    if use_two_pass {
+        let overview_req =
+            build_taxonomy_overview_request(&slice.request.entities, &existing_concepts);
+        if options.surface == EnrichmentSurface::Cli {
+            eprintln!(
+                "[grafr enrich] pass 1/2: inducing global capability taxonomy ({} modules)...",
+                overview_req.entities.len()
+            );
+        }
+        if let Some(ref cb) = progress {
+            cb(EnrichProgressEvent {
+                phase: "taxonomy".to_string(),
+                current_batch: 0,
+                total_batches: batches_count,
+                entities_in_batch: overview_req.entities.len(),
+                bindings_written_so_far: 0,
+                concepts_count: existing_concepts.len(),
+            });
+        }
+        let pass1_response = if let Some(injected) = use_injected {
+            injected.induce_domain_semantics(&overview_req).await?
+        } else {
+            live_provider
+                .as_deref()
+                .expect("live_provider built when use_injected is None")
+                .induce_domain_semantics(&overview_req)
+                .await?
+        };
+        validate_concept_proposals(&provider_name, &pass1_response.proposed_concepts)?;
+        let outcome = apply_inferred_proposals_to_triples_with_options(
+            &vocab_triples,
+            &semantic_triples,
+            &slice.all_actual_fingerprints,
+            &pass1_response.proposed_concepts,
+            &[],
+            &agent_iri,
+            true,
+        );
+        backend
+            .commit_vocabulary_and_semantic(&outcome.vocab_triples, &outcome.semantic_triples)?;
+        vocab_triples = outcome.vocab_triples;
+        semantic_triples = outcome.semantic_triples;
+        existing_concepts = parse_existing_domain_concepts(&vocab_triples);
+        total_usage.input_tokens = total_usage
+            .input_tokens
+            .saturating_add(pass1_response.usage.input_tokens);
+        total_usage.output_tokens = total_usage
+            .output_tokens
+            .saturating_add(pass1_response.usage.output_tokens);
+        concepts_written = concepts_written.saturating_add(outcome.concepts_written);
+        skipped_curated_concepts =
+            skipped_curated_concepts.saturating_add(outcome.skipped_curated_concepts);
+        two_pass_taxonomy_used = true;
+    }
 
     if batches.is_empty() {
         if let Some(injected) = use_injected {
@@ -368,13 +498,14 @@ pub async fn run_enrichment(
                 &existing_concepts,
                 &response,
             )?;
-            let outcome = apply_inferred_proposals_to_triples(
+            let outcome = apply_inferred_proposals_to_triples_with_options(
                 &vocab_triples,
                 &semantic_triples,
                 &slice.all_actual_fingerprints,
                 &response.proposed_concepts,
                 &response.proposed_bindings,
                 &agent_iri,
+                false,
             );
             backend.commit_vocabulary_and_semantic(
                 &outcome.vocab_triples,
@@ -390,19 +521,30 @@ pub async fn run_enrichment(
         }
     } else {
         for (batch_idx, batch_entities) in batches.into_iter().enumerate() {
+            let batch_len = batch_entities.len();
             if options.surface == EnrichmentSurface::Cli && batches_count > 1 {
                 eprintln!(
                     "[grafr enrich] batch {}/{} ({} entities)...",
                     batch_idx + 1,
                     batches_count,
-                    batch_entities.len()
+                    batch_len
                 );
+            }
+            if let Some(ref cb) = progress {
+                cb(EnrichProgressEvent {
+                    phase: "classifying".to_string(),
+                    current_batch: batch_idx + 1,
+                    total_batches: batches_count,
+                    entities_in_batch: batch_len,
+                    bindings_written_so_far: bindings_written,
+                    concepts_count: existing_concepts.len(),
+                });
             }
             let batch_req = EnrichmentRequest {
                 existing_concepts: existing_concepts.clone(),
                 entities: batch_entities,
             };
-            let response = if let Some(injected) = use_injected {
+            let mut response = if let Some(injected) = use_injected {
                 injected.induce_domain_semantics(&batch_req).await?
             } else {
                 live_provider
@@ -411,19 +553,40 @@ pub async fn run_enrichment(
                     .induce_domain_semantics(&batch_req)
                     .await?
             };
-            validate_enrichment_response(
-                &provider_name,
-                &slice.all_actual_fingerprints,
-                &existing_concepts,
-                &response,
-            )?;
-            let outcome = apply_inferred_proposals_to_triples(
+            let dropped = if batches_count > 1 || use_two_pass {
+                let d = sanitize_batch_response(
+                    &provider_name,
+                    &slice.all_actual_fingerprints,
+                    &existing_concepts,
+                    &mut response,
+                )?;
+                if d > 0 && options.surface == EnrichmentSurface::Cli {
+                    eprintln!(
+                        "[grafr enrich] warning: dropped {d} invalid binding(s) in batch {}/{}",
+                        batch_idx + 1,
+                        batches_count
+                    );
+                }
+                d
+            } else {
+                validate_enrichment_response(
+                    &provider_name,
+                    &slice.all_actual_fingerprints,
+                    &existing_concepts,
+                    &response,
+                )?;
+                0
+            };
+            dropped_invalid_bindings = dropped_invalid_bindings.saturating_add(dropped);
+            let preserve_existing_inferred = use_two_pass || (batches_count > 1 && batch_idx > 0);
+            let outcome = apply_inferred_proposals_to_triples_with_options(
                 &vocab_triples,
                 &semantic_triples,
                 &slice.all_actual_fingerprints,
                 &response.proposed_concepts,
                 &response.proposed_bindings,
                 &agent_iri,
+                preserve_existing_inferred,
             );
             backend.commit_vocabulary_and_semantic(
                 &outcome.vocab_triples,
@@ -462,6 +625,9 @@ pub async fn run_enrichment(
         existing_concepts_count,
         batches_count,
         unbound_entities_remaining,
+        skipped_test_entities,
+        dropped_invalid_bindings,
+        two_pass_taxonomy_used,
         proposed_concepts_written: concepts_written,
         proposed_bindings_written: bindings_written,
         skipped_curated_concepts,
@@ -628,6 +794,17 @@ fn prepare_enrichment_slice(
         }
     }
 
+    let mut skipped_test_entities = 0usize;
+    let explicit_test_scope = options
+        .module_prefix
+        .as_deref()
+        .is_some_and(is_test_or_fixture_path);
+    if !options.include_tests && !explicit_test_scope {
+        let before = entities.len();
+        entities.retain(|e| !is_test_or_fixture_path(&e.repo_path));
+        skipped_test_entities = before.saturating_sub(entities.len());
+    }
+
     if options.drifted_only {
         let drifted_entities = collect_drifted_subject_entities(&semantic_triples);
         entities.retain(|e| drifted_entities.contains(&e.entity_iri));
@@ -649,7 +826,121 @@ fn prepare_enrichment_slice(
         all_actual_fingerprints,
         vocab_triples,
         semantic_triples,
+        skipped_test_entities,
     })
+}
+
+/// Returns `true` when `repo_path` points to a test suite, fixture, mock, benchmark, or example
+/// file so default enrichment maps the actual product architecture rather than test noise.
+pub fn is_test_or_fixture_path(repo_path: &str) -> bool {
+    let norm = normalize_repo_path(repo_path).to_ascii_lowercase();
+    let segments: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.iter().any(|seg| {
+        matches!(
+            *seg,
+            "tests"
+                | "test"
+                | "__tests__"
+                | "fixtures"
+                | "fixture"
+                | "testdata"
+                | "benches"
+                | "examples"
+                | "mocks"
+                | "__mocks__"
+        )
+    }) {
+        return true;
+    }
+    let Some(file_name) = segments.last().copied() else {
+        return false;
+    };
+    file_name.ends_with("_test.rs")
+        || file_name.ends_with("_test.py")
+        || (file_name.starts_with("test_") && file_name.ends_with(".py"))
+        || file_name.ends_with(".test.ts")
+        || file_name.ends_with(".test.tsx")
+        || file_name.ends_with(".test.js")
+        || file_name.ends_with(".test.jsx")
+        || file_name.ends_with(".spec.ts")
+        || file_name.ends_with(".spec.tsx")
+        || file_name.ends_with(".spec.js")
+        || file_name.ends_with(".spec.jsx")
+        || file_name.starts_with("test-setup.")
+}
+
+fn build_taxonomy_overview_request(
+    entities: &[EnrichmentEntityInput],
+    existing_concepts: &[ExistingDomainConcept],
+) -> EnrichmentRequest {
+    let mut by_file: BTreeMap<String, Vec<&EnrichmentEntityInput>> = BTreeMap::new();
+    for entity in entities {
+        by_file
+            .entry(entity.repo_path.clone())
+            .or_default()
+            .push(entity);
+    }
+
+    let mut module_paths: Vec<String> = by_file.keys().cloned().collect();
+    let max_overview_modules = 100usize;
+    if module_paths.len() > max_overview_modules {
+        let total = module_paths.len();
+        module_paths = (0..max_overview_modules)
+            .map(|i| {
+                let idx = (i * (total - 1)) / (max_overview_modules - 1);
+                module_paths[idx].clone()
+            })
+            .collect();
+        module_paths.dedup();
+    }
+
+    let overview_entities = module_paths
+        .into_iter()
+        .filter_map(|repo_path| {
+            let file_ents = by_file.get(&repo_path)?;
+            let mut symbol_names: Vec<&str> = file_ents
+                .iter()
+                .map(|e| e.qualified_name.as_str())
+                .filter(|s| !s.is_empty())
+                .take(8)
+                .collect();
+            symbol_names.sort_unstable();
+            symbol_names.dedup();
+            let doc_summary = file_ents
+                .iter()
+                .find_map(|e| {
+                    e.doc_summary
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .map(ToOwned::to_owned);
+            let sig = if symbol_names.is_empty() {
+                format!("module {repo_path}")
+            } else {
+                format!(
+                    "module {repo_path} ({} symbols): {}",
+                    file_ents.len(),
+                    symbol_names.join(", ")
+                )
+            };
+            Some(EnrichmentEntityInput {
+                entity_iri: module_iri(&repo_path).as_str().to_string(),
+                entity_kind: "Module".to_string(),
+                repo_path: repo_path.clone(),
+                qualified_name: repo_path,
+                signature: sig,
+                interface_fingerprint: String::new(),
+                doc_summary,
+                outbound_resolved_relations: Vec::new(),
+            })
+        })
+        .collect();
+
+    EnrichmentRequest {
+        existing_concepts: existing_concepts.to_vec(),
+        entities: overview_entities,
+    }
 }
 
 fn collect_bound_subject_entities(semantic_triples: &[Triple]) -> BTreeSet<String> {
@@ -983,6 +1274,59 @@ fn validate_enrichment_response(
     Ok(())
 }
 
+fn validate_concept_proposals(
+    provider_name: &str,
+    proposed_concepts: &[DomainConceptProposal],
+) -> Result<(), LlmProviderError> {
+    for concept in proposed_concepts {
+        if concept.slug.trim().is_empty() || concept.pref_label.trim().is_empty() {
+            return Err(LlmProviderError::InvalidOutput {
+                provider: provider_name.to_string(),
+                message: "proposed DomainConcept must have non-empty `slug` and `pref_label`"
+                    .to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_batch_response(
+    provider_name: &str,
+    all_actual_fingerprints: &BTreeMap<String, String>,
+    existing_concepts: &[ExistingDomainConcept],
+    response: &mut EnrichmentResponse,
+) -> Result<usize, LlmProviderError> {
+    validate_concept_proposals(provider_name, &response.proposed_concepts)?;
+    let mut valid_concept_iris: BTreeSet<String> = existing_concepts
+        .iter()
+        .map(|c| c.concept_iri.clone())
+        .collect();
+    for concept in &response.proposed_concepts {
+        valid_concept_iris.insert(normalize_concept_ref(&concept.slug).as_str().to_string());
+    }
+
+    let before = response.proposed_bindings.len();
+    response.proposed_bindings.retain(|binding| {
+        let subj = binding.subject_entity_iri.trim();
+        let slug = binding.concept_slug.trim();
+        if subj.is_empty() || !all_actual_fingerprints.contains_key(subj) || slug.is_empty() {
+            return false;
+        }
+        let concept_iri = normalize_concept_ref(slug);
+        valid_concept_iris.contains(concept_iri.as_str())
+    });
+    let dropped = before.saturating_sub(response.proposed_bindings.len());
+    if before > 0 && response.proposed_bindings.is_empty() {
+        return Err(LlmProviderError::InvalidOutput {
+            provider: provider_name.to_string(),
+            message: format!(
+                "all {before} proposed SemanticBinding(s) in batch referenced unknown CodeEntity IRIs or unknown DomainConcepts"
+            ),
+        });
+    }
+    Ok(dropped)
+}
+
 #[doc(hidden)]
 pub struct AppliedTriplesOutcome {
     pub vocab_triples: Vec<Triple>,
@@ -1001,6 +1345,26 @@ pub fn apply_inferred_proposals_to_triples(
     proposed_concepts: &[DomainConceptProposal],
     proposed_bindings: &[SemanticBindingProposal],
     attributed_to: &NamedNode,
+) -> AppliedTriplesOutcome {
+    apply_inferred_proposals_to_triples_with_options(
+        vocab_triples,
+        semantic_triples,
+        all_actual_fingerprints,
+        proposed_concepts,
+        proposed_bindings,
+        attributed_to,
+        false,
+    )
+}
+
+fn apply_inferred_proposals_to_triples_with_options(
+    vocab_triples: &[Triple],
+    semantic_triples: &[Triple],
+    all_actual_fingerprints: &BTreeMap<String, String>,
+    proposed_concepts: &[DomainConceptProposal],
+    proposed_bindings: &[SemanticBindingProposal],
+    attributed_to: &NamedNode,
+    preserve_existing_inferred_concepts: bool,
 ) -> AppliedTriplesOutcome {
     let curation_state_pred = format!("{GR_NAMESPACE}curationState");
     let subject_entity_pred = format!("{GR_NAMESPACE}subjectEntity");
@@ -1052,8 +1416,12 @@ pub fn apply_inferred_proposals_to_triples(
 
     for proposal in proposed_concepts {
         let concept_node = normalize_concept_ref(&proposal.slug);
-        if !can_automation_modify_concept(concept_curation.get(concept_node.as_str()).copied()) {
+        let existing_state = concept_curation.get(concept_node.as_str()).copied();
+        if !can_automation_modify_concept(existing_state) {
             skipped_curated_concepts += 1;
+            continue;
+        }
+        if preserve_existing_inferred_concepts && existing_state.is_some() {
             continue;
         }
         replaced_inferred_concepts.insert(concept_node.as_str().to_string());

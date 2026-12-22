@@ -44,12 +44,18 @@ pub async fn get_plan_brief(
     let handle = state.handle.clone();
     let res = tokio::task::spawn_blocking(move || {
         let root = handle.worktree_root().to_path_buf();
-        let indexer = Arc::clone(handle.indexer());
-        let plan = handle.with_store(false, |store| {
-            store.reload_canonical_graphs().map_err(|e| e.to_string())?;
-            indexer.index_worktree(&root, store)?;
-            get_reconciliation_plan_in_store(&root, store, params.include_heuristic)
-        })?;
+        let plan = if params.sync {
+            let indexer = Arc::clone(handle.indexer());
+            handle.with_store(false, |store| {
+                store.reload_canonical_graphs().map_err(|e| e.to_string())?;
+                indexer.index_worktree(&root, store)?;
+                get_reconciliation_plan_in_store(&root, store, params.include_heuristic)
+            })?
+        } else {
+            handle.with_store(true, |store| {
+                get_reconciliation_plan_in_store(&root, store, params.include_heuristic)
+            })?
+        };
         let snap = WorkspaceGraphSnapshot::load(&handle, params.include_heuristic)?;
         Ok::<PlanBriefResponse, String>(build_plan_brief_with_snapshot(&plan, Some(&snap)))
     })

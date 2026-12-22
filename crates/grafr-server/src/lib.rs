@@ -81,6 +81,10 @@ pub fn build_server_router_with_adapters(handle: DaemonHandle, adapters: ServerA
         .route("/api/v1/plan/brief", get(brief::get_plan_brief))
         .route("/api/v1/plan/mutate", post(mutations::mutate_plan))
         .route("/api/v1/semantic/enrich", post(mutations::enrich_semantics))
+        .route(
+            "/api/v1/semantic/enrich/status",
+            get(mutations::get_enrich_status),
+        )
         .route("/api/v1/semantic/curate", post(mutations::curate_semantics))
         .route("/api/v1/shapes", get(mutations::get_shapes))
         .route("/api/v1/shapes/template", post(mutations::install_shape))

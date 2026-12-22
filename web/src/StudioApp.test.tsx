@@ -3463,4 +3463,138 @@ describe('Explorer (PM) Mode & Dual-Audience Studio', () => {
       );
     });
   });
+
+  it('auto-unwraps single root, scopes Level 2 neighbors behind toggle, uses 204px Explorer cards, and does not refetch plan on node selection', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, '', '/');
+
+    const hierarchyUrls: string[] = [];
+    let planFetchCount = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/explorer-ergonomics' }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        planFetchCount += 1;
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/neighborhood')) {
+        return new Response(
+          JSON.stringify({
+            iri: 'urn:grafr:concept:orders',
+            resolved_target_kind: 'domain_concept',
+            hops: 1,
+            include_heuristic: false,
+            seed_entities: [],
+            entities: [],
+            external_symbols: [],
+            relations: [],
+            contract_links: [],
+            inbound_callers: [],
+            domain_concepts: [],
+            active_change_operations: [],
+            shacl_violations: [],
+            badges_by_iri: {},
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        hierarchyUrls.push(url);
+        if (url.includes('level=2')) {
+          return new Response(
+            JSON.stringify({
+              level: 2,
+              lens: 'domain',
+              parent: 'urn:grafr:concept:orders',
+              include_heuristic: false,
+              include_utilities: false,
+              total_visible_items: 1,
+              truncated: false,
+              hidden_node_count: 0,
+              hidden_edge_count: 0,
+              filtered_utility_count: 0,
+              nodes: [
+                {
+                  id: 'urn:grafr:entity:src/orders.rs',
+                  kind: 'module',
+                  entity_kind: 'Module',
+                  label: 'src/orders.rs',
+                  display_name: 'Orders',
+                  drilldown_parent: 'urn:grafr:entity:src/orders.rs',
+                  in_parent_scope: true,
+                  member_module_count: 1,
+                  member_entity_count: 2,
+                  badges: [],
+                },
+              ],
+              edges: [],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ...sampleLevel1Hierarchy(),
+            unwrapped_root_id: 'urn:grafr:concept:platform',
+            unwrapped_root_label: 'Platform Root',
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+    });
+
+    const layoutRes = await computeDeterministicC4Layout({
+      level: 1,
+      mode: 'explorer',
+      nodes: sampleLevel1Hierarchy().nodes,
+      edges: sampleLevel1Hierarchy().edges,
+      serverTruncated: false,
+      serverHiddenNodes: 0,
+      serverHiddenEdges: 0,
+      plan: null,
+      highlightedIris: new Set(),
+      selectedNodeId: null,
+      onDrillDown: () => {},
+      onInspect: () => {},
+    });
+    expect(layoutRes.nodes[0]?.height).toBe(204);
+
+    render(<StudioApp />);
+
+    expect(await screen.findByTestId('unwrapped-root-pill')).toHaveTextContent(
+      'Inside: Platform Root',
+    );
+    expect(hierarchyUrls.some((u) => u.includes('auto_unwrap_single_root=true'))).toBe(true);
+
+    const planCountAfterLoad = planFetchCount;
+    const ordersNode = await screen.findByTestId('c4-node-urn:grafr:concept:orders');
+    await user.click(within(ordersNode).getByRole('button', { name: 'Details' }));
+    await screen.findByTestId('explorer-inspector');
+    expect(planFetchCount).toBe(planCountAfterLoad);
+
+    await user.click(within(ordersNode).getByRole('button', { name: 'Explore Inside' }));
+    await waitFor(() => {
+      expect(
+        hierarchyUrls.some((u) => u.includes('level=2') && u.includes('include_neighbors=false')),
+      ).toBe(true);
+    });
+
+    const neighborToggle = screen.getByRole('checkbox', { name: /show connected neighbors/i });
+    await user.click(neighborToggle);
+    await waitFor(() => {
+      expect(
+        hierarchyUrls.some((u) => u.includes('level=2') && !u.includes('include_neighbors=false')),
+      ).toBe(true);
+    });
+  });
 });

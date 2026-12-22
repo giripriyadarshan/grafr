@@ -3426,3 +3426,268 @@ async fn unmapped_cluster_level2_excludes_modules_whose_child_symbols_are_all_bo
         "fully-mapped module must NOT appear inside unmapped cluster scope, got {in_scope_ids:?}"
     );
 }
+
+#[tokio::test]
+async fn hierarchy_supports_single_root_auto_unwrap_and_scoped_level2_without_neighbors() {
+    let ws = TestWorkspace::new().expect("create workspace");
+    let repo = ws.repo();
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"scoped-l2-test\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nserde = \"1\"\n",
+    );
+    repo.write_file(
+        "src/billing.rs",
+        "use crate::shared::helper;\npub fn charge() -> i32 { helper() }\n",
+    );
+    repo.write_file("src/shared.rs", "pub fn helper() -> i32 { 7 }\n");
+    repo.run_grafr(&["init"]).assert_success();
+
+    let serve_json = repo
+        .run_grafr(&["serve", "--no-open", "--json"])
+        .assert_success()
+        .stdout_json();
+    let port = serve_json["port"].as_u64().expect("port") as u16;
+    let meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("daemon.json");
+    let token = meta["token"].as_str().expect("token");
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::new();
+    let cookie = format!("grafr_session={token}");
+
+    // Seed single umbrella root -> two child capabilities.
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:vocabulary> {
+                <urn:grafr:concept:platform> a skos:Concept ;
+                    skos:prefLabel "Platform Root" ;
+                    gr:curationState "inferred" .
+                <urn:grafr:concept:billing> a skos:Concept ;
+                    skos:prefLabel "Billing" ;
+                    skos:broader <urn:grafr:concept:platform> ;
+                    gr:curationState "inferred" .
+                <urn:grafr:concept:shared> a skos:Concept ;
+                    skos:prefLabel "Shared Utils" ;
+                    skos:broader <urn:grafr:concept:platform> ;
+                    gr:curationState "inferred" .
+            }
+            GRAPH <urn:grafr:graph:semantic> {
+                <urn:grafr:binding:charge> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:src/billing.rs#charge> ;
+                    gr:boundConcept <urn:grafr:concept:billing> ;
+                    gr:curationState "inferred" ;
+                    gr:driftState "verified" .
+                <urn:grafr:binding:helper> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:src/shared.rs#helper> ;
+                    gr:boundConcept <urn:grafr:concept:shared> ;
+                    gr:curationState "inferred" ;
+                    gr:driftState "verified" .
+            }
+        }
+        "#,
+    ])
+    .assert_success();
+
+    // 1. Without `auto_unwrap_single_root`, Level 1 returns the single root.
+    let l1_raw: serde_json::Value = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=1&lens=domain"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(l1_raw.get("unwrapped_root_label").is_none());
+    assert!(
+        l1_raw["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["id"] == "urn:grafr:concept:platform")
+    );
+
+    // 2. With `auto_unwrap_single_root=true`, Level 1 unwraps straight to the child capabilities.
+    let l1_unwrapped: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/graph/hierarchy?level=1&lens=domain&auto_unwrap_single_root=true"
+        ))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        l1_unwrapped["unwrapped_root_id"],
+        "urn:grafr:concept:platform"
+    );
+    assert_eq!(l1_unwrapped["unwrapped_root_label"], "Platform Root");
+    let unwrapped_ids: Vec<&str> = l1_unwrapped["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    assert!(unwrapped_ids.contains(&"urn:grafr:concept:billing"));
+    assert!(unwrapped_ids.contains(&"urn:grafr:concept:shared"));
+    assert!(!unwrapped_ids.contains(&"urn:grafr:concept:platform"));
+
+    // 3. Level 2 with `include_neighbors=false` returns ONLY `src/billing.rs` (no `src/shared.rs` or externals).
+    let l2_scoped: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/graph/hierarchy?level=2&lens=domain&parent=urn:grafr:concept:billing&include_neighbors=false"
+        ))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let scoped_ids: Vec<&str> = l2_scoped["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    assert_eq!(scoped_ids, vec!["urn:grafr:entity:src/billing.rs"]);
+
+    // 4. Default Level 2 (`include_neighbors` omitted -> true) includes connected neighbor `src/shared.rs`.
+    let l2_with_neighbors: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/graph/hierarchy?level=2&lens=domain&parent=urn:grafr:concept:billing"
+        ))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let neighbor_ids: Vec<&str> = l2_with_neighbors["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    assert!(neighbor_ids.contains(&"urn:grafr:entity:src/billing.rs"));
+    assert!(neighbor_ids.contains(&"urn:grafr:entity:src/shared.rs"));
+}
+
+#[tokio::test]
+async fn async_semantic_enrich_returns_202_and_status_endpoint_completes() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use grafr_core::daemon::protocol::DaemonMetadata;
+    use grafr_core::daemon::server::{DaemonServerOptions, run_worktree_daemon_with_options};
+    use grafr_core::scaffold::scaffold_worktree;
+    use grafr_semantic::SemanticIndexer;
+    use grafr_server::{ServerAdapters, make_http_router_factory_with_adapters};
+    use grafr_test_support::{FakeLlmProvider, InMemorySecretStore};
+
+    let ws = TestWorkspace::new().expect("create workspace");
+    let repo = ws.repo();
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"async-enrich-test\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file("src/billing.rs", "pub fn charge() -> i32 { 42 }\n");
+    scaffold_worktree(repo.path()).expect("scaffold");
+
+    let adapters = ServerAdapters {
+        llm_provider: Some(Arc::new(FakeLlmProvider::default())),
+        secret_store: Arc::new(InMemorySecretStore::new()),
+    };
+    let meta_path = repo.path().join(".grafr/daemon.json");
+    let root = repo.path().to_path_buf();
+    let daemon_task = tokio::spawn(async move {
+        let _ = run_worktree_daemon_with_options(
+            &root,
+            DaemonServerOptions {
+                indexer: Arc::new(SemanticIndexer::new()),
+                http_router_factory: Some(make_http_router_factory_with_adapters(adapters)),
+                mcp_stdio_handler: None,
+            },
+        )
+        .await;
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let meta: DaemonMetadata = loop {
+        if let Ok(raw) = std::fs::read_to_string(&meta_path)
+            && let Ok(parsed) = serde_json::from_str::<DaemonMetadata>(&raw)
+        {
+            break parsed;
+        }
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    };
+    let base = format!("http://127.0.0.1:{}", meta.port);
+    let client = reqwest::Client::new();
+    let cookie = format!("grafr_session={}", meta.token);
+
+    let _ = tokio::task::spawn_blocking({
+        let wt = repo.path().to_path_buf();
+        move || {
+            grafr_core::daemon::client::DaemonClient::for_worktree(&wt).send_or_spawn(
+                &std::path::PathBuf::from("grafr"),
+                grafr_core::daemon::protocol::IpcRequest::IndexWorktree,
+            )
+        }
+    })
+    .await;
+
+    let res = client
+        .post(format!("{base}/api/v1/semantic/enrich"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({ "dry_run": false, "async_job": true }))
+        .send()
+        .await
+        .expect("POST async enrich");
+    assert_eq!(res.status(), reqwest::StatusCode::ACCEPTED);
+    let initial: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(initial["running"], true);
+
+    let status_deadline = Instant::now() + Duration::from_secs(5);
+    let final_status: serde_json::Value = loop {
+        let s: serde_json::Value = client
+            .get(format!("{base}/api/v1/semantic/enrich/status"))
+            .header(reqwest::header::COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if s["running"] == false && s["phase"] == "completed" {
+            break s;
+        }
+        assert!(
+            Instant::now() < status_deadline,
+            "async enrichment did not complete in time: {s}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    assert_eq!(final_status["phase"], "completed");
+    assert!(
+        final_status["report"]["proposed_bindings_written"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+
+    let stop_root = repo.path().to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        grafr_core::daemon::client::DaemonClient::for_worktree(&stop_root).stop_no_spawn()
+    })
+    .await;
+    let _ = tokio::time::timeout(Duration::from_secs(3), daemon_task).await;
+}

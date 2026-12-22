@@ -1,11 +1,14 @@
 import {
   Background,
   Controls,
+  MiniMap,
   ReactFlow,
+  useNodesState,
   type Connection,
   type Edge,
   type Node,
   type NodeTypes,
+  type ReactFlowInstance,
 } from '@xyflow/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -38,6 +41,7 @@ import {
 import type {
   C4Level,
   ControlPlaneEvent,
+  EnrichJobStatus,
   FlowDirection,
   FlowGraphResponse,
   HierarchyEdge,
@@ -85,8 +89,16 @@ export function StudioApp() {
   const [lens, setLens] = useState<HierarchyLens>('domain');
   const [includeHeuristic, setIncludeHeuristic] = useState(false);
   const [includeUtilities, setIncludeUtilities] = useState(false);
+  const [showNeighbors, setShowNeighbors] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+  const [enrichProgress, setEnrichProgress] = useState<EnrichJobStatus | null>(null);
+  const [layoutVersion, setLayoutVersion] = useState(0);
+  const rfInstanceRef = useRef<ReactFlowInstance<
+    Node<C4NodeData, 'c4Node'>,
+    Edge<C4EdgeData>
+  > | null>(null);
+  const selectedNodeIdRef = useRef<string | null>(null);
 
   const [canvasView, setCanvasView] = useState<'hierarchy' | 'flow'>('hierarchy');
   const [flowTarget, setFlowTarget] = useState<{ id: string; label: string } | null>(null);
@@ -99,7 +111,7 @@ export function StudioApp() {
   const [hierarchy, setHierarchy] = useState<HierarchyResponse | null>(null);
   const [plan, setPlan] = useState<ReconciliationPlanReport | null>(null);
   const [shapes, setShapes] = useState<ShapesListReport | null>(null);
-  const [rfNodes, setRfNodes] = useState<Array<Node<C4NodeData, 'c4Node'>>>([]);
+  const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node<C4NodeData, 'c4Node'>>([]);
   const [rfEdges, setRfEdges] = useState<Array<Edge<C4EdgeData>>>([]);
   const [layoutMeta, setLayoutMeta] = useState({
     truncated: false,
@@ -135,6 +147,11 @@ export function StudioApp() {
   const [highlightedIris, setHighlightedIris] = useState<Set<string>>(() => new Set());
 
   const effectiveLens: HierarchyLens = mode === 'explorer' ? 'domain' : lens;
+  const effectiveIncludeNeighbors = mode === 'explorer' ? showNeighbors : true;
+  const effectiveAutoUnwrap =
+    mode === 'explorer' && nav.level === 1 && nav.conceptStack.length === 0;
+
+  selectedNodeIdRef.current = selectedNode?.id ?? null;
 
   const activeParent = useMemo(() => {
     if (nav.level === 1 && nav.conceptStack.length > 0) {
@@ -327,6 +344,33 @@ export function StudioApp() {
                 return next;
               });
             }
+          }
+
+          if (ev.event === 'enrichment_progress') {
+            setEnrichProgress(ev.payload as unknown as EnrichJobStatus);
+            return;
+          }
+
+          if (ev.event === 'enrichment_failed') {
+            setEnrichProgress((prev) => ({
+              running: false,
+              job_id: prev?.job_id,
+              provider: prev?.provider,
+              model: prev?.model,
+              phase: 'failed',
+              current_batch: prev?.current_batch ?? 0,
+              total_batches: prev?.total_batches ?? 0,
+              entities_count: prev?.entities_count ?? 0,
+              bindings_written_so_far: prev?.bindings_written_so_far ?? 0,
+              error: String(ev.payload?.error ?? 'Background enrichment failed'),
+            }));
+            return;
+          }
+
+          if (ev.event === 'semantic_updated') {
+            setEnrichProgress((prev) =>
+              prev?.running ? { ...prev, running: false, phase: 'completed' } : prev,
+            );
           }
 
           if (ev.event === 'verification_completed') {
@@ -581,11 +625,18 @@ export function StudioApp() {
   );
 
   const handleEnrichSemantics = useCallback(async (req: SemanticEnrichRequest) => {
-    const report = await studioApi.enrichSemantics(req);
+    const result = await studioApi.startOrRunEnrichment({
+      ...req,
+      async_job: !req.dry_run ? true : undefined,
+    });
+    if (result.kind === 'async') {
+      setEnrichProgress(result.job);
+      return null;
+    }
     if (!req.dry_run) {
       setRefreshTick((t) => t + 1);
     }
-    return report;
+    return result.report;
   }, []);
 
   const handleCurateSemantics = useCallback(async (req: SemanticCurateRequest) => {
@@ -611,31 +662,27 @@ export function StudioApp() {
     [],
   );
 
-  // Load hierarchy + plan whenever navigation, lens, filters, or live refresh changes
+  // Load hierarchy slice whenever navigation, lens, filters, or live refresh changes
   useEffect(() => {
     if (authState !== 'authenticated') {
       return;
     }
     let cancelled = false;
 
-    async function loadGraphAndPlan() {
+    async function loadHierarchy() {
       try {
-        const [hierRes, planRes, shapesRes] = await Promise.all([
-          studioApi.getHierarchy({
-            level: nav.level,
-            lens: effectiveLens,
-            parent: activeParent,
-            focus: nav.level === 3 ? nav.focusEntity?.id : undefined,
-            include_heuristic: includeHeuristic,
-            include_utilities: includeUtilities,
-          }),
-          studioApi.getPlan(includeHeuristic),
-          studioApi.getShapes(),
-        ]);
+        const hierRes = await studioApi.getHierarchy({
+          level: nav.level,
+          lens: effectiveLens,
+          parent: activeParent,
+          focus: nav.level === 3 ? nav.focusEntity?.id : undefined,
+          include_heuristic: includeHeuristic,
+          include_utilities: includeUtilities,
+          include_neighbors: effectiveIncludeNeighbors,
+          auto_unwrap_single_root: effectiveAutoUnwrap,
+        });
         if (cancelled) return;
         setHierarchy(hierRes);
-        setPlan(planRes);
-        setShapes(shapesRes);
         setGraphError(null);
       } catch (err) {
         if (!cancelled) {
@@ -644,7 +691,7 @@ export function StudioApp() {
       }
     }
 
-    void loadGraphAndPlan();
+    void loadHierarchy();
     return () => {
       cancelled = true;
     };
@@ -656,8 +703,37 @@ export function StudioApp() {
     effectiveLens,
     includeHeuristic,
     includeUtilities,
+    effectiveIncludeNeighbors,
+    effectiveAutoUnwrap,
     refreshTick,
   ]);
+
+  // Load Change Plan & SHACL shapes independently so navigation clicks never block on them
+  useEffect(() => {
+    if (authState !== 'authenticated') {
+      return;
+    }
+    let cancelled = false;
+
+    async function loadPlanAndShapes() {
+      try {
+        const [planRes, shapesRes] = await Promise.all([
+          studioApi.getPlan(includeHeuristic),
+          studioApi.getShapes(),
+        ]);
+        if (cancelled) return;
+        setPlan(planRes);
+        setShapes(shapesRes);
+      } catch {
+        // Keep last loaded plan/shapes on transient errors
+      }
+    }
+
+    void loadPlanAndShapes();
+    return () => {
+      cancelled = true;
+    };
+  }, [authState, includeHeuristic, refreshTick]);
 
   // Fetch Flow Graph when Flow Canvas View is active
   useEffect(() => {
@@ -711,7 +787,7 @@ export function StudioApp() {
             serverHiddenNodes: flowData.hidden_node_count,
             serverHiddenEdges: flowData.hidden_edge_count,
             plan,
-            selectedNodeId: selectedNode?.id ?? null,
+            selectedNodeId: selectedNodeIdRef.current,
             onDrillDown: handleDrillDown,
             onInspect: handleInspect,
           });
@@ -723,6 +799,7 @@ export function StudioApp() {
             hiddenNodeCount: result.hiddenNodeCount,
             hiddenEdgeCount: result.hiddenEdgeCount,
           });
+          setLayoutVersion((v) => v + 1);
         } catch (err) {
           if (!cancelled) {
             setErrorMessage(err instanceof Error ? err.message : 'Failed to compute flow layout');
@@ -754,7 +831,7 @@ export function StudioApp() {
           serverHiddenEdges: hierarchy.hidden_edge_count,
           plan,
           highlightedIris,
-          selectedNodeId: selectedNode?.id ?? null,
+          selectedNodeId: selectedNodeIdRef.current,
           onDrillDown: handleDrillDown,
           onInspect: handleInspect,
         });
@@ -766,6 +843,7 @@ export function StudioApp() {
           hiddenNodeCount: result.hiddenNodeCount,
           hiddenEdgeCount: result.hiddenEdgeCount,
         });
+        setLayoutVersion((v) => v + 1);
       } catch (err) {
         if (!cancelled) {
           setErrorMessage(err instanceof Error ? err.message : 'Failed to compute graph layout');
@@ -784,10 +862,37 @@ export function StudioApp() {
     mode,
     plan,
     highlightedIris,
-    selectedNode?.id,
     handleDrillDown,
     handleInspect,
   ]);
+
+  // Synchronously update selection highlight without re-running ELK layout
+  useEffect(() => {
+    const selId = selectedNode?.id ?? null;
+    setRfNodes((prev) => {
+      let changed = false;
+      const next = prev.map((n) => {
+        const isSel = n.id === selId;
+        if (n.data.selected === isSel) {
+          return n;
+        }
+        changed = true;
+        return { ...n, data: { ...n.data, selected: isSel } };
+      });
+      return changed ? next : prev;
+    });
+  }, [selectedNode?.id]);
+
+  // Re-fit viewport whenever a new hierarchy or flow layout commits
+  useEffect(() => {
+    if (layoutVersion === 0) {
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => {
+      void rfInstanceRef.current?.fitView({ padding: 0.16, maxZoom: 1.05, duration: 220 });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [layoutVersion]);
 
   // Fetch 1-2 hop neighborhood when a concrete node is inspected
   useEffect(() => {
@@ -977,6 +1082,13 @@ export function StudioApp() {
         {isExplorer ? (
           <div className="explorer-header-actions" role="navigation" aria-label="Explorer tools">
             <GlobalSearchBar onSelectResult={handleSearchSelect} />
+            <button
+              type="button"
+              className={activeDrawer === 'semantic' ? 'c4-btn-primary' : 'c4-btn-secondary'}
+              onClick={() => setActiveDrawer((d) => (d === 'semantic' ? 'none' : 'semantic'))}
+            >
+              Capability Map
+            </button>
             <button
               type="button"
               className={activeDrawer === 'composer' ? 'c4-btn-primary' : 'c4-btn-secondary'}
@@ -1174,7 +1286,30 @@ export function StudioApp() {
               View Components
             </button>
           )}
+
+          {isExplorer &&
+            nav.level === 1 &&
+            nav.conceptStack.length === 0 &&
+            hierarchy?.unwrapped_root_label &&
+            canvasView === 'hierarchy' && (
+              <span className="items-pill" data-testid="unwrapped-root-pill">
+                Inside: {hierarchy.unwrapped_root_label}
+              </span>
+            )}
         </nav>
+
+        {isExplorer && nav.level === 2 && canvasView === 'hierarchy' && (
+          <div className="lens-toolbar" role="toolbar" aria-label="Component scope filters">
+            <label className="filter-toggle">
+              <input
+                type="checkbox"
+                checked={showNeighbors}
+                onChange={(e) => setShowNeighbors(e.target.checked)}
+              />
+              <span>Show Connected Neighbors</span>
+            </label>
+          </div>
+        )}
 
         {!isExplorer && (
           <div className="lens-toolbar" role="toolbar" aria-label="Lenses and relation filters">
@@ -1392,9 +1527,14 @@ export function StudioApp() {
             nodes={rfNodes}
             edges={rfEdges}
             nodeTypes={NODE_TYPES}
+            className="dark"
             fitView
             onlyRenderVisibleElements={false}
             zoomOnDoubleClick={false}
+            onInit={(instance) => {
+              rfInstanceRef.current = instance;
+            }}
+            onNodesChange={onNodesChange}
             onNodeClick={(_e, node) => handleInspect(node.data.node)}
             onEdgeClick={(_e, edge) => {
               if (edge.data?.edge) {
@@ -1405,6 +1545,7 @@ export function StudioApp() {
             onConnect={handleCanvasConnect}
           >
             <Background />
+            <MiniMap pannable zoomable nodeColor="#334155" maskColor="rgba(11, 17, 32, 0.72)" />
             <Controls />
           </ReactFlow>
         </div>
@@ -1442,6 +1583,7 @@ export function StudioApp() {
           <SemanticCurationDrawer
             visibleNodes={hierarchy?.nodes ?? []}
             neighborhood={neighborhood}
+            enrichProgress={enrichProgress}
             onEnrich={handleEnrichSemantics}
             onCurate={handleCurateSemantics}
             onClose={() => setActiveDrawer('none')}

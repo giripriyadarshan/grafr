@@ -38,6 +38,10 @@ use crate::ServerState;
 pub const MAX_VISIBLE_ITEMS: usize = 149;
 const MAX_VISIBLE_NODES_WHEN_TRUNCATED: usize = 70;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct HierarchyQueryParams {
     #[serde(default)]
@@ -50,6 +54,10 @@ pub struct HierarchyQueryParams {
     pub include_heuristic: bool,
     #[serde(default)]
     pub include_utilities: bool,
+    #[serde(default = "default_true")]
+    pub include_neighbors: bool,
+    #[serde(default)]
+    pub auto_unwrap_single_root: bool,
     #[serde(default)]
     pub focus: Option<String>,
 }
@@ -204,6 +212,10 @@ pub struct HierarchyResponse {
     pub filtered_utility_count: usize,
     #[serde(default)]
     pub behavioral_failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unwrapped_root_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unwrapped_root_label: Option<String>,
     pub nodes: Vec<HierarchyNode>,
     pub edges: Vec<HierarchyEdge>,
 }
@@ -1215,13 +1227,31 @@ fn build_hierarchy_slice(
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
 
+    let mut unwrapped_root_id = None;
+    let mut unwrapped_root_label = None;
+
     let (candidate_nodes, candidate_edges, filtered_utility_count, pinned_ids) = match level {
         C4Level::Level1 => {
-            build_level1_slice(snap, lens, parent_norm.as_deref(), params.include_utilities)
+            let (nodes, edges, filtered, pinned, unwrapped) = build_level1_slice(
+                snap,
+                lens,
+                parent_norm.as_deref(),
+                params.include_utilities,
+                params.auto_unwrap_single_root,
+            );
+            if let Some((rid, rlabel)) = unwrapped {
+                unwrapped_root_id = Some(rid);
+                unwrapped_root_label = Some(rlabel);
+            }
+            (nodes, edges, filtered, pinned)
         }
-        C4Level::Level2 => {
-            build_level2_slice(snap, lens, parent_norm.as_deref(), params.include_utilities)
-        }
+        C4Level::Level2 => build_level2_slice(
+            snap,
+            lens,
+            parent_norm.as_deref(),
+            params.include_utilities,
+            params.include_neighbors,
+        ),
         C4Level::Level3 => build_level3_slice(
             snap,
             lens,
@@ -1248,6 +1278,8 @@ fn build_hierarchy_slice(
         hidden_edge_count,
         filtered_utility_count,
         behavioral_failed: snap.behavioral_failed,
+        unwrapped_root_id,
+        unwrapped_root_label,
         nodes,
         edges,
     }
@@ -1834,16 +1866,19 @@ pub(crate) fn build_external_symbol_hierarchy_node(
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn build_level1_slice(
     snap: &WorkspaceGraphSnapshot,
     lens: HierarchyLens,
     parent: Option<&str>,
     include_utilities: bool,
+    auto_unwrap_single_root: bool,
 ) -> (
     Vec<HierarchyNode>,
     Vec<HierarchyEdge>,
     usize,
     BTreeSet<String>,
+    Option<(String, String)>,
 ) {
     #[derive(Default)]
     struct ClusterAcc {
@@ -1863,6 +1898,7 @@ fn build_level1_slice(
     let mut filtered_utilities = 0usize;
     let mut concept_to_visible: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut keep_unmapped = true;
+    let mut unwrapped_root: Option<(String, String)> = None;
 
     // Under Domain lens, build recursive SKOS `skos:broader` hierarchy with cycle protection.
     if lens == HierarchyLens::Domain {
@@ -1888,7 +1924,23 @@ fn build_level1_slice(
                 None => Vec::new(),
             }
         } else {
-            find_root_concepts_cycle_safe(&snap.concepts, &children_map)
+            let roots = find_root_concepts_cycle_safe(&snap.concepts, &children_map);
+            if auto_unwrap_single_root
+                && roots.len() == 1
+                && let Some(direct_children) = children_map.get(&roots[0])
+                && !direct_children.is_empty()
+            {
+                let root_iri = roots[0].clone();
+                let root_label = snap
+                    .concepts
+                    .get(&root_iri)
+                    .map(|c| c.pref_label.clone())
+                    .unwrap_or_else(|| root_iri.clone());
+                unwrapped_root = Some((root_iri, root_label));
+                direct_children.iter().cloned().collect()
+            } else {
+                roots
+            }
         };
 
         for c_iri in visible_concepts {
@@ -2154,7 +2206,13 @@ fn build_level1_slice(
         });
     }
 
-    (nodes, edges, filtered_utilities, BTreeSet::new())
+    (
+        nodes,
+        edges,
+        filtered_utilities,
+        BTreeSet::new(),
+        unwrapped_root,
+    )
 }
 
 fn module_matches_parent_cluster(
@@ -2335,6 +2393,7 @@ fn build_level2_slice(
     lens: HierarchyLens,
     parent: Option<&str>,
     include_utilities: bool,
+    include_neighbors: bool,
 ) -> (
     Vec<HierarchyNode>,
     Vec<HierarchyEdge>,
@@ -2515,19 +2574,21 @@ fn build_level2_slice(
 
     let mut visible_ids = primary_scope.clone();
     if parent.is_some() {
-        // Include direct 1-hop neighbor modules, planned modules, and external packages connected to `primary_scope`.
-        for (src, dst) in struct_agg
-            .keys()
-            .chain(contract_agg.keys())
-            .chain(planned_req_agg.keys())
-        {
-            if primary_scope.contains(src) {
-                visible_ids.insert(dst.clone());
-            } else if primary_scope.contains(dst) {
-                visible_ids.insert(src.clone());
+        if include_neighbors {
+            // Include direct 1-hop neighbor modules, planned modules, and external packages connected to `primary_scope`.
+            for (src, dst) in struct_agg
+                .keys()
+                .chain(contract_agg.keys())
+                .chain(planned_req_agg.keys())
+            {
+                if primary_scope.contains(src) {
+                    visible_ids.insert(dst.clone());
+                } else if primary_scope.contains(dst) {
+                    visible_ids.insert(src.clone());
+                }
             }
         }
-    } else if lens != HierarchyLens::Contract {
+    } else if lens != HierarchyLens::Contract && include_neighbors {
         // Include referenced external packages when showing top-level Level 2.
         for (src, dst) in struct_agg.keys() {
             if visible_ids.contains(src) && snap.external_packages.contains_key(dst) {
