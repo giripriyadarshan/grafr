@@ -1,0 +1,7 @@
+# Dual-Audience Explorer Mode and Plain-English Narrative Layer
+
+The Visual Graph Studio defaults to a non-technical **Explorer Mode** backed by a deterministic plain-English narrative layer (`display_name`, `summary`, `summary_source`) and dedicated read/handoff endpoints (`/api/v1/graph/search`, `/api/v1/graph/flow`, `/api/v1/graph/impact`, `/api/v1/entity/source`, and `/api/v1/plan/brief`), while preserving **Architect Mode** (`?mode=architect`) with full SPARQL, RDF, SHACL, and curation controls.
+
+Level 1 (`?level=1&lens=domain`) traverses SKOS `skos:broader` hierarchies recursively with cycle protection so large codebases drill down progressively across capabilities while enforcing the `<150`-item canvas cap. Source previews enforce lexical normalization and canonical component-wise containment via `grafr-kernel::path_guard` to block traversal and symlink escapes. Summaries follow a strict provenance priority (`curated` → `inferred` → `docstring` → `synthesized`) without mutating canonical RDF graphs.
+
+Existing architectural invariants remain intact: external agents still own all code edits (ADR-0001), RDF 1.1 closed-ontology materialization and zero-blank-node persistence remain unchanged (ADR-0002), Change Plans stay ephemeral in `.grafr/desired.trig` and generate handoff briefs rather than state snapshots (ADR-0003), the Studio remains a single hierarchical `elkjs` canvas capped under 150 visible items (ADR-0007), and path-containment / auth policies remain isolated in the verified zero-FFI `grafr-kernel` crate (ADR-0008).

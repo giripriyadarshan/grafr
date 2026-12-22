@@ -17,8 +17,8 @@ use axum::{
 };
 use grafr_core::daemon::server::DaemonHandle;
 use grafr_core::iri::{
-    GR_NAMESPACE, GraphKind, RDF_TYPE_IRI, SKOS_NAMESPACE, canonical_prefixes, code_entity_iri,
-    domain_concept_iri, module_iri, normalize_repo_path,
+    GR_NAMESPACE, GraphKind, RDF_TYPE_IRI, RDFS_NAMESPACE, SKOS_NAMESPACE, canonical_prefixes,
+    code_entity_iri, domain_concept_iri, module_iri, normalize_repo_path,
 };
 use grafr_core::rdf::{parse_canonical_turtle, serialize_canonical_turtle};
 use grafr_verify::plan::{
@@ -127,6 +127,19 @@ pub struct HierarchyNode {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entity_kind: Option<String>,
     pub label: String,
+    pub display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_source: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_child_concepts: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub broader_concepts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drilldown_parent: Option<String>,
     #[serde(default)]
@@ -309,6 +322,8 @@ pub(crate) fn internal_error(msg: &str) -> Response {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ConceptRecord {
     pub pref_label: String,
+    pub alt_labels: Vec<String>,
+    pub definition: Option<String>,
     pub broader_iris: Vec<String>,
     pub curation_state: String,
 }
@@ -319,6 +334,7 @@ pub(crate) struct BindingRecord {
     pub concept_iri: String,
     pub curation_state: String,
     pub drift_state: String,
+    pub rationale: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -331,6 +347,9 @@ pub(crate) struct EntityRecord {
     pub visibility: String,
     pub signature: String,
     pub interface_fingerprint: String,
+    pub doc_summary: Option<String>,
+    pub start_line: Option<u32>,
+    pub end_line: Option<u32>,
     pub has_parse_error: bool,
     pub roles: BTreeSet<String>,
     pub contract_keys: BTreeSet<String>,
@@ -426,7 +445,7 @@ impl WorkspaceGraphSnapshot {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn from_triples(
+    pub(crate) fn from_triples(
         _worktree_root: &Path,
         vocab_triples: &[Triple],
         semantic_triples: &[Triple],
@@ -724,20 +743,28 @@ impl WorkspaceGraphSnapshot {
             }
         }
 
-        // Roll up narrower concept badges to broader parent concepts in SKOS hierarchy.
-        let concept_keys: Vec<String> = concepts.keys().cloned().collect();
-        for c_iri in concept_keys {
-            if let Some(c_rec) = concepts.get(&c_iri)
-                && let Some(c_b) = concept_badges.get(&c_iri).cloned()
-            {
-                for broader in &c_rec.broader_iris {
-                    if concepts.contains_key(broader) {
-                        let parent_b = concept_badges.entry(broader.clone()).or_default();
-                        for badge in &c_b {
-                            parent_b.insert(badge.clone());
+        // Roll up narrower concept badges to broader parent concepts recursively (cycle-safe).
+        loop {
+            let mut changed = false;
+            let concept_keys: Vec<String> = concepts.keys().cloned().collect();
+            for c_iri in concept_keys {
+                if let Some(c_rec) = concepts.get(&c_iri)
+                    && let Some(c_b) = concept_badges.get(&c_iri).cloned()
+                {
+                    for broader in &c_rec.broader_iris {
+                        if broader != &c_iri && concepts.contains_key(broader) {
+                            let parent_b = concept_badges.entry(broader.clone()).or_default();
+                            for badge in &c_b {
+                                if parent_b.insert(badge.clone()) {
+                                    changed = true;
+                                }
+                            }
                         }
                     }
                 }
+            }
+            if !changed {
+                break;
             }
         }
 
@@ -1189,7 +1216,9 @@ fn build_hierarchy_slice(
         .map(ToOwned::to_owned);
 
     let (candidate_nodes, candidate_edges, filtered_utility_count, pinned_ids) = match level {
-        C4Level::Level1 => build_level1_slice(snap, lens, params.include_utilities),
+        C4Level::Level1 => {
+            build_level1_slice(snap, lens, parent_norm.as_deref(), params.include_utilities)
+        }
         C4Level::Level2 => {
             build_level2_slice(snap, lens, parent_norm.as_deref(), params.include_utilities)
         }
@@ -1281,9 +1310,534 @@ fn top_level_group_for_path(repo_path: &str) -> String {
     }
 }
 
+/// Splits snake_case, kebab-case, camelCase, PascalCase, and `::` identifiers into
+/// human-readable title-cased words while preserving HTTP route keys as-is.
+fn split_identifier_to_title(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.contains(' ') && !trimmed.contains("::") {
+        return trimmed.to_string();
+    }
+    if trimmed.starts_with('/')
+        || [
+            "GET ", "POST ", "PUT ", "PATCH ", "DELETE ", "HEAD ", "OPTIONS ",
+        ]
+        .iter()
+        .any(|p| trimmed.starts_with(p))
+    {
+        return trimmed.to_string();
+    }
+
+    let parts: Vec<String> = trimmed
+        .split("::")
+        .filter(|s| !s.is_empty())
+        .map(humanize_segment)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        trimmed.to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn humanize_segment(segment: &str) -> String {
+    let mut words: Vec<String> = Vec::new();
+    for chunk in segment.split(['_', '-', '.']) {
+        if chunk.is_empty() {
+            continue;
+        }
+        let chars: Vec<char> = chunk.chars().collect();
+        let mut current = String::new();
+        for i in 0..chars.len() {
+            let c = chars[i];
+            if i > 0 && c.is_ascii_uppercase() {
+                let prev = chars[i - 1];
+                let next_is_lower = chars.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+                if (prev.is_ascii_lowercase()
+                    || prev.is_ascii_digit()
+                    || (prev.is_ascii_uppercase() && next_is_lower))
+                    && !current.is_empty()
+                {
+                    words.push(std::mem::take(&mut current));
+                }
+            }
+            current.push(c);
+        }
+        if !current.is_empty() {
+            words.push(current);
+        }
+    }
+
+    words
+        .into_iter()
+        .map(|w| {
+            if w.len() >= 2
+                && w.chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            {
+                w
+            } else {
+                let mut chars = w.chars();
+                match chars.next() {
+                    Some(first) => {
+                        let mut s = first.to_uppercase().to_string();
+                        s.push_str(&chars.as_str().to_lowercase());
+                        s
+                    }
+                    None => String::new(),
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) fn humanize_display_name(
+    kind: &str,
+    entity_kind: Option<&str>,
+    label: &str,
+    repo_path: Option<&str>,
+) -> String {
+    match kind {
+        "domain_concept" | "unmapped_cluster" | "role_cluster" | "contract_boundary"
+        | "external_package" | "external_symbol" => label.to_string(),
+        "module" | "planned_module" => {
+            let path = repo_path.unwrap_or(label);
+            let norm = path.trim_start_matches('/').replace('\\', "/");
+            let segments: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+            let Some(file_name) = segments.last().copied() else {
+                return label.to_string();
+            };
+            let stem = file_name.split('.').next().unwrap_or(file_name);
+            let lower_stem = stem.to_ascii_lowercase();
+            let target = if matches!(lower_stem.as_str(), "mod" | "index" | "lib" | "__init__")
+                && segments.len() >= 2
+            {
+                segments[segments.len() - 2]
+            } else {
+                stem
+            };
+            let humanized = split_identifier_to_title(target);
+            if humanized.is_empty() {
+                label.to_string()
+            } else {
+                humanized
+            }
+        }
+        _ => {
+            if entity_kind == Some("Module") {
+                return humanize_display_name("module", entity_kind, label, repo_path);
+            }
+            let humanized = split_identifier_to_title(label);
+            if humanized.is_empty() {
+                label.to_string()
+            } else {
+                humanized
+            }
+        }
+    }
+}
+
+pub(crate) fn resolve_concept_summary(
+    snap: &WorkspaceGraphSnapshot,
+    concept_iri: &str,
+    module_count: usize,
+    entity_count: usize,
+) -> (Option<String>, Option<String>) {
+    if let Some(concept) = snap.concepts.get(concept_iri)
+        && let Some(ref def) = concept.definition
+        && !def.trim().is_empty()
+    {
+        let src = if concept.curation_state.eq_ignore_ascii_case("curated") {
+            "curated"
+        } else {
+            "inferred"
+        };
+        return (Some(def.trim().to_string()), Some(src.to_string()));
+    }
+    let comp_word = if module_count == 1 {
+        "component"
+    } else {
+        "components"
+    };
+    let ent_word = if entity_count == 1 {
+        "function/endpoint"
+    } else {
+        "functions/endpoints"
+    };
+    (
+        Some(format!(
+            "Business capability spanning {module_count} {comp_word} and {entity_count} {ent_word}."
+        )),
+        Some("synthesized".to_string()),
+    )
+}
+
+pub(crate) fn resolve_entity_summary(
+    snap: &WorkspaceGraphSnapshot,
+    ent: &EntityRecord,
+) -> (Option<String>, Option<String>) {
+    if let Some(bindings) = snap.bindings_by_entity.get(&ent.iri) {
+        if let Some(rat) = bindings.iter().find_map(|b| {
+            b.curation_state
+                .eq_ignore_ascii_case("curated")
+                .then_some(b.rationale.as_deref())
+                .flatten()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        }) {
+            return (Some(rat.to_string()), Some("curated".to_string()));
+        }
+        if let Some(rat) = bindings.iter().find_map(|b| {
+            b.rationale
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        }) {
+            return (Some(rat.to_string()), Some("inferred".to_string()));
+        }
+    }
+
+    if let Some(ref doc) = ent.doc_summary
+        && !doc.trim().is_empty()
+    {
+        return (Some(doc.trim().to_string()), Some("docstring".to_string()));
+    }
+
+    let synth = match ent.entity_kind.as_str() {
+        "Endpoint" => {
+            if !ent.contract_keys.is_empty() {
+                let keys: Vec<&str> = ent.contract_keys.iter().map(String::as_str).collect();
+                format!(
+                    "API endpoint handling {} in {}.",
+                    keys.join(", "),
+                    ent.repo_path
+                )
+            } else {
+                format!("API endpoint defined in {}.", ent.repo_path)
+            }
+        }
+        "DataStore" => format!(
+            "Data store {} defined in {}.",
+            ent.qualified_name, ent.repo_path
+        ),
+        "TypeDefinition" => format!("Data model defined in {}.", ent.repo_path),
+        "Module" => {
+            let (mut ep_c, mut fn_c, mut ty_c, mut ds_c) = (0usize, 0usize, 0usize, 0usize);
+            if let Some(kids) = snap.module_children.get(&ent.iri) {
+                for kid in kids {
+                    if let Some(ke) = snap.entities.get(kid) {
+                        match ke.entity_kind.as_str() {
+                            "Endpoint" => ep_c += 1,
+                            "Callable" => fn_c += 1,
+                            "TypeDefinition" => ty_c += 1,
+                            "DataStore" => ds_c += 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let mut parts = Vec::new();
+            if ep_c > 0 {
+                parts.push(format!(
+                    "{ep_c} {}",
+                    if ep_c == 1 { "endpoint" } else { "endpoints" }
+                ));
+            }
+            if fn_c > 0 {
+                parts.push(format!(
+                    "{fn_c} {}",
+                    if fn_c == 1 { "function" } else { "functions" }
+                ));
+            }
+            if ty_c > 0 {
+                parts.push(format!(
+                    "{ty_c} {}",
+                    if ty_c == 1 { "type" } else { "types" }
+                ));
+            }
+            if ds_c > 0 {
+                parts.push(format!(
+                    "{ds_c} {}",
+                    if ds_c == 1 {
+                        "data store"
+                    } else {
+                        "data stores"
+                    }
+                ));
+            }
+            if parts.is_empty() {
+                format!("Component defined at {}.", ent.repo_path)
+            } else {
+                format!("Component containing {}.", parts.join(", "))
+            }
+        }
+        _ => {
+            let out_count = snap
+                .structural_edges
+                .iter()
+                .filter(|e| e.source_iri == ent.iri)
+                .count()
+                + snap
+                    .contract_edges
+                    .iter()
+                    .filter(|e| e.source_iri == ent.iri)
+                    .count();
+            if out_count == 0 {
+                format!("Function defined in {}.", ent.repo_path)
+            } else {
+                format!(
+                    "Function in {} connecting to {out_count} outbound {}.",
+                    ent.repo_path,
+                    if out_count == 1 { "item" } else { "items" }
+                )
+            }
+        }
+    };
+
+    (Some(synth), Some("synthesized".to_string()))
+}
+
+pub(crate) fn build_concept_children_map(
+    concepts: &BTreeMap<String, ConceptRecord>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut children: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (c_iri, rec) in concepts {
+        for broader in &rec.broader_iris {
+            if broader != c_iri && concepts.contains_key(broader) {
+                children
+                    .entry(broader.clone())
+                    .or_default()
+                    .insert(c_iri.clone());
+            }
+        }
+    }
+    children
+}
+
+pub(crate) fn collect_concept_descendants_inclusive(
+    root_iri: &str,
+    children_map: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let mut visited = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    visited.insert(root_iri.to_string());
+    queue.push_back(root_iri.to_string());
+    while let Some(curr) = queue.pop_front() {
+        if let Some(kids) = children_map.get(&curr) {
+            for kid in kids {
+                if visited.insert(kid.clone()) {
+                    queue.push_back(kid.clone());
+                }
+            }
+        }
+    }
+    visited
+}
+
+fn find_root_concepts_cycle_safe(
+    concepts: &BTreeMap<String, ConceptRecord>,
+    children_map: &BTreeMap<String, BTreeSet<String>>,
+) -> Vec<String> {
+    let mut roots: Vec<String> = concepts
+        .iter()
+        .filter(|(c_iri, rec)| {
+            !rec.broader_iris
+                .iter()
+                .any(|b| b != *c_iri && concepts.contains_key(b))
+        })
+        .map(|(c_iri, _)| c_iri.clone())
+        .collect();
+
+    let mut reachable = BTreeSet::new();
+    for r in &roots {
+        reachable.extend(collect_concept_descendants_inclusive(r, children_map));
+    }
+
+    // Ensure concepts participating solely in a pure SKOS cycle remain reachable at root Level 1.
+    for c_iri in concepts.keys() {
+        if !reachable.contains(c_iri) {
+            roots.push(c_iri.clone());
+            reachable.extend(collect_concept_descendants_inclusive(c_iri, children_map));
+        }
+    }
+
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+pub(crate) fn build_entity_hierarchy_node(
+    snap: &WorkspaceGraphSnapshot,
+    ent: &EntityRecord,
+    in_parent_scope: bool,
+) -> HierarchyNode {
+    let kind_slug = match ent.entity_kind.as_str() {
+        "Endpoint" => "endpoint",
+        "TypeDefinition" => "type_definition",
+        "DataStore" => "data_store",
+        "Callable" => "callable",
+        "Module" => "module",
+        _ => "code_entity",
+    };
+
+    if ent.entity_kind == "Module" {
+        let kids = snap.module_children.get(&ent.iri);
+        let mut roles = ent.roles.clone();
+        let mut concepts = BTreeSet::new();
+        let mut contracts = ent.contract_keys.clone();
+        if let Some(bl) = snap.bindings_by_entity.get(&ent.iri) {
+            for b in bl {
+                concepts.insert(b.concept_iri.clone());
+            }
+        }
+        if let Some(k_set) = kids {
+            for k in k_set {
+                if let Some(ke) = snap.entities.get(k) {
+                    roles.extend(ke.roles.iter().cloned());
+                    contracts.extend(ke.contract_keys.iter().cloned());
+                }
+                if let Some(bl) = snap.bindings_by_entity.get(k) {
+                    for b in bl {
+                        concepts.insert(b.concept_iri.clone());
+                    }
+                }
+            }
+        }
+        let (summary, summary_source) = resolve_entity_summary(snap, ent);
+        let display_name = humanize_display_name(
+            "module",
+            Some("Module"),
+            &ent.repo_path,
+            Some(&ent.repo_path),
+        );
+        return HierarchyNode {
+            id: ent.iri.clone(),
+            kind: "module".to_string(),
+            entity_kind: Some("Module".to_string()),
+            label: ent.repo_path.clone(),
+            display_name,
+            summary,
+            summary_source,
+            has_child_concepts: false,
+            broader_concepts: Vec::new(),
+            start_line: ent.start_line,
+            end_line: ent.end_line,
+            drilldown_parent: Some(ent.iri.clone()),
+            in_parent_scope,
+            repo_path: Some(ent.repo_path.clone()),
+            language: Some(ent.language.clone()),
+            has_parse_error: ent.has_parse_error,
+            visibility: Some(ent.visibility.clone()),
+            signature: Some(ent.signature.clone()),
+            interface_fingerprint: Some(ent.interface_fingerprint.clone()),
+            curation_state: None,
+            member_module_count: 1,
+            member_entity_count: kids.map_or(0, BTreeSet::len),
+            architectural_roles: roles.into_iter().collect(),
+            domain_concepts: concepts.into_iter().collect(),
+            contract_keys: contracts.into_iter().collect(),
+            badges: ordered_badges(snap.module_badges.get(&ent.iri)),
+        };
+    }
+
+    let concepts: Vec<String> = snap
+        .bindings_by_entity
+        .get(&ent.iri)
+        .map(|bl| {
+            bl.iter()
+                .map(|b| b.concept_iri.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        })
+        .unwrap_or_default();
+    let (summary, summary_source) = resolve_entity_summary(snap, ent);
+    let display_name = humanize_display_name(
+        kind_slug,
+        Some(&ent.entity_kind),
+        &ent.qualified_name,
+        Some(&ent.repo_path),
+    );
+
+    HierarchyNode {
+        id: ent.iri.clone(),
+        kind: kind_slug.to_string(),
+        entity_kind: Some(ent.entity_kind.clone()),
+        label: ent.qualified_name.clone(),
+        display_name,
+        summary,
+        summary_source,
+        has_child_concepts: false,
+        broader_concepts: Vec::new(),
+        start_line: ent.start_line,
+        end_line: ent.end_line,
+        drilldown_parent: None,
+        in_parent_scope,
+        repo_path: Some(ent.repo_path.clone()),
+        language: Some(ent.language.clone()),
+        has_parse_error: ent.has_parse_error,
+        visibility: Some(ent.visibility.clone()),
+        signature: Some(ent.signature.clone()),
+        interface_fingerprint: Some(ent.interface_fingerprint.clone()),
+        curation_state: None,
+        member_module_count: 0,
+        member_entity_count: 0,
+        architectural_roles: ent.roles.iter().cloned().collect(),
+        domain_concepts: concepts,
+        contract_keys: ent.contract_keys.iter().cloned().collect(),
+        badges: ordered_badges(snap.entity_badges.get(&ent.iri)),
+    }
+}
+
+pub(crate) fn build_external_symbol_hierarchy_node(
+    iri: &str,
+    ext: &ExternalSymbolRecord,
+) -> HierarchyNode {
+    let label = match &ext.qualified_name {
+        Some(sym) => format!("{}:{}#{sym}", ext.ecosystem, ext.package_name),
+        None => format!("{}:{}", ext.ecosystem, ext.package_name),
+    };
+    HierarchyNode {
+        id: iri.to_string(),
+        kind: "external_symbol".to_string(),
+        entity_kind: Some("ExternalSymbol".to_string()),
+        display_name: label.clone(),
+        label,
+        summary: Some(format!(
+            "External {} dependency from package {}.",
+            ext.ecosystem, ext.package_name
+        )),
+        summary_source: Some("synthesized".to_string()),
+        has_child_concepts: false,
+        broader_concepts: Vec::new(),
+        start_line: None,
+        end_line: None,
+        drilldown_parent: None,
+        in_parent_scope: false,
+        repo_path: None,
+        language: Some(ext.ecosystem.clone()),
+        has_parse_error: false,
+        visibility: None,
+        signature: None,
+        interface_fingerprint: None,
+        curation_state: None,
+        member_module_count: 0,
+        member_entity_count: 0,
+        architectural_roles: Vec::new(),
+        domain_concepts: Vec::new(),
+        contract_keys: Vec::new(),
+        badges: Vec::new(),
+    }
+}
+
 fn build_level1_slice(
     snap: &WorkspaceGraphSnapshot,
     lens: HierarchyLens,
+    parent: Option<&str>,
     include_utilities: bool,
 ) -> (
     Vec<HierarchyNode>,
@@ -1296,6 +1850,8 @@ fn build_level1_slice(
         kind: String,
         label: String,
         curation_state: Option<String>,
+        has_child_concepts: bool,
+        broader_concepts: Vec<String>,
         modules: BTreeSet<String>,
         entities: BTreeSet<String>,
         roles: BTreeSet<String>,
@@ -1305,16 +1861,57 @@ fn build_level1_slice(
 
     let mut clusters: BTreeMap<String, ClusterAcc> = BTreeMap::new();
     let mut filtered_utilities = 0usize;
+    let mut concept_to_visible: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut keep_unmapped = true;
 
-    // Under Domain lens, always seed all explicit SKOS DomainConcepts from `vocabulary.ttl`.
+    // Under Domain lens, build recursive SKOS `skos:broader` hierarchy with cycle protection.
     if lens == HierarchyLens::Domain {
-        for (c_iri, c) in &snap.concepts {
+        let children_map = build_concept_children_map(&snap.concepts);
+        let visible_concepts: Vec<String> = if let Some(raw_parent) = parent {
+            let resolved_parent = if snap.concepts.contains_key(raw_parent) {
+                Some(raw_parent.to_string())
+            } else {
+                let slug_iri = domain_concept_iri(raw_parent).as_str().to_string();
+                snap.concepts.contains_key(&slug_iri).then_some(slug_iri)
+            };
+            keep_unmapped = false;
+            match resolved_parent {
+                Some(p_iri) => {
+                    if let Some(direct_children) = children_map.get(&p_iri)
+                        && !direct_children.is_empty()
+                    {
+                        direct_children.iter().cloned().collect()
+                    } else {
+                        vec![p_iri]
+                    }
+                }
+                None => Vec::new(),
+            }
+        } else {
+            find_root_concepts_cycle_safe(&snap.concepts, &children_map)
+        };
+
+        for c_iri in visible_concepts {
+            let Some(c) = snap.concepts.get(&c_iri) else {
+                continue;
+            };
+            let subtree = collect_concept_descendants_inclusive(&c_iri, &children_map);
             let acc = clusters.entry(c_iri.clone()).or_default();
             acc.kind = "domain_concept".to_string();
             acc.label = c.pref_label.clone();
             acc.curation_state = Some(c.curation_state.clone());
-            if let Some(b) = snap.concept_badges.get(c_iri) {
-                acc.badges.extend(b.iter().cloned());
+            acc.has_child_concepts = children_map
+                .get(&c_iri)
+                .is_some_and(|kids| !kids.is_empty());
+            acc.broader_concepts = c.broader_iris.clone();
+            for sub_iri in subtree {
+                if let Some(b) = snap.concept_badges.get(&sub_iri) {
+                    acc.badges.extend(b.iter().cloned());
+                }
+                concept_to_visible
+                    .entry(sub_iri)
+                    .or_default()
+                    .insert(c_iri.clone());
             }
         }
     }
@@ -1357,7 +1954,26 @@ fn build_level1_slice(
             continue;
         }
 
-        let assigned = entity_clusters_for_lens(snap, ent, lens);
+        let raw_assigned = entity_clusters_for_lens(snap, ent, lens);
+        let assigned: Vec<String> = if lens == HierarchyLens::Domain {
+            let mut rolled_up = BTreeSet::new();
+            for cid in raw_assigned {
+                if snap.concepts.contains_key(&cid) {
+                    if let Some(visible_targets) = concept_to_visible.get(&cid) {
+                        rolled_up.extend(visible_targets.iter().cloned());
+                    }
+                } else if keep_unmapped {
+                    rolled_up.insert(cid);
+                }
+            }
+            rolled_up.into_iter().collect()
+        } else {
+            raw_assigned
+        };
+
+        if assigned.is_empty() {
+            continue;
+        }
         entity_to_clusters.insert(ent_iri.clone(), assigned.clone());
 
         for cid in assigned {
@@ -1367,6 +1983,7 @@ fn build_level1_slice(
                     acc.kind = "domain_concept".to_string();
                     acc.label = concept.pref_label.clone();
                     acc.curation_state = Some(concept.curation_state.clone());
+                    acc.broader_concepts = concept.broader_iris.clone();
                     if let Some(cb) = snap.concept_badges.get(&cid) {
                         acc.badges.extend(cb.iter().cloned());
                     }
@@ -1450,26 +2067,61 @@ fn build_level1_slice(
 
     let nodes: Vec<HierarchyNode> = clusters
         .into_iter()
-        .map(|(cid, acc)| HierarchyNode {
-            drilldown_parent: Some(cid.clone()),
-            id: cid,
-            kind: acc.kind,
-            entity_kind: None,
-            label: acc.label,
-            in_parent_scope: true,
-            repo_path: None,
-            language: None,
-            has_parse_error: false,
-            visibility: None,
-            signature: None,
-            interface_fingerprint: None,
-            curation_state: acc.curation_state,
-            member_module_count: acc.modules.len(),
-            member_entity_count: acc.entities.len(),
-            architectural_roles: acc.roles.into_iter().collect(),
-            domain_concepts: Vec::new(),
-            contract_keys: acc.contract_keys.into_iter().collect(),
-            badges: ordered_badges(Some(&acc.badges)),
+        .map(|(cid, acc)| {
+            let mod_count = acc.modules.len();
+            let ent_count = acc.entities.len();
+            let (summary, summary_source) = if acc.kind == "domain_concept" {
+                resolve_concept_summary(snap, &cid, mod_count, ent_count)
+            } else {
+                let comp_word = if mod_count == 1 {
+                    "component"
+                } else {
+                    "components"
+                };
+                let ent_word = if ent_count == 1 { "item" } else { "items" };
+                let s = match acc.kind.as_str() {
+                    "unmapped_cluster" => format!(
+                        "Code area spanning {mod_count} {comp_word} and {ent_count} uncategorized {ent_word}."
+                    ),
+                    "role_cluster" => format!(
+                        "Architectural layer containing {mod_count} {comp_word} and {ent_count} {ent_word}."
+                    ),
+                    "contract_boundary" => format!(
+                        "Integration boundary spanning {mod_count} {comp_word} and {ent_count} {ent_word}."
+                    ),
+                    _ => format!("Group spanning {mod_count} {comp_word} and {ent_count} {ent_word}."),
+                };
+                (Some(s), Some("synthesized".to_string()))
+            };
+            let display_name = humanize_display_name(&acc.kind, None, &acc.label, None);
+            HierarchyNode {
+                drilldown_parent: Some(cid.clone()),
+                id: cid,
+                kind: acc.kind,
+                entity_kind: None,
+                label: acc.label,
+                display_name,
+                summary,
+                summary_source,
+                has_child_concepts: acc.has_child_concepts,
+                broader_concepts: acc.broader_concepts,
+                start_line: None,
+                end_line: None,
+                in_parent_scope: true,
+                repo_path: None,
+                language: None,
+                has_parse_error: false,
+                visibility: None,
+                signature: None,
+                interface_fingerprint: None,
+                curation_state: acc.curation_state,
+                member_module_count: mod_count,
+                member_entity_count: ent_count,
+                architectural_roles: acc.roles.into_iter().collect(),
+                domain_concepts: Vec::new(),
+                contract_keys: acc.contract_keys.into_iter().collect(),
+                badges: ordered_badges(Some(&acc.badges)),
+            }
         })
         .collect();
 
@@ -1519,12 +2171,8 @@ fn module_matches_parent_cluster(
     }
 
     if parent.starts_with("urn:grafr:concept:") {
-        let mut target_concepts = BTreeSet::from([parent.to_string()]);
-        for (c_iri, c_rec) in &snap.concepts {
-            if c_rec.broader_iris.iter().any(|b| b == parent) {
-                target_concepts.insert(c_iri.clone());
-            }
-        }
+        let children_map = build_concept_children_map(&snap.concepts);
+        let target_concepts = collect_concept_descendants_inclusive(parent, &children_map);
         return check_entities.iter().any(|e| {
             snap.bindings_by_entity
                 .get(e)
@@ -1595,12 +2243,8 @@ fn planned_module_matches_parent(
     }
 
     if parent.starts_with("urn:grafr:concept:") {
-        let mut target_concepts = BTreeSet::from([parent.to_string()]);
-        for (c_iri, c_rec) in &snap.concepts {
-            if c_rec.broader_iris.iter().any(|b| b == parent) {
-                target_concepts.insert(c_iri.clone());
-            }
-        }
+        let children_map = build_concept_children_map(&snap.concepts);
+        let target_concepts = collect_concept_descendants_inclusive(parent, &children_map);
         return ops.iter().any(|op| {
             op.bound_concept
                 .as_deref()
@@ -1886,56 +2530,32 @@ fn build_level2_slice(
     let mut nodes = Vec::new();
     for id in &visible_ids {
         if let Some(mod_ent) = snap.entities.get(id) {
-            let kids = snap.module_children.get(id);
-            let mut roles = mod_ent.roles.clone();
-            let mut concepts = BTreeSet::new();
-            let mut contracts = mod_ent.contract_keys.clone();
-            if let Some(bl) = snap.bindings_by_entity.get(id) {
-                for b in bl {
-                    concepts.insert(b.concept_iri.clone());
-                }
-            }
-            if let Some(k_set) = kids {
-                for k in k_set {
-                    if let Some(ke) = snap.entities.get(k) {
-                        roles.extend(ke.roles.iter().cloned());
-                        contracts.extend(ke.contract_keys.iter().cloned());
-                    }
-                    if let Some(bl) = snap.bindings_by_entity.get(k) {
-                        for b in bl {
-                            concepts.insert(b.concept_iri.clone());
-                        }
-                    }
-                }
-            }
-
-            nodes.push(HierarchyNode {
-                id: id.clone(),
-                kind: "module".to_string(),
-                entity_kind: Some("Module".to_string()),
-                label: mod_ent.repo_path.clone(),
-                drilldown_parent: Some(id.clone()),
-                in_parent_scope: primary_scope.contains(id),
-                repo_path: Some(mod_ent.repo_path.clone()),
-                language: Some(mod_ent.language.clone()),
-                has_parse_error: mod_ent.has_parse_error,
-                visibility: Some(mod_ent.visibility.clone()),
-                signature: Some(mod_ent.signature.clone()),
-                interface_fingerprint: Some(mod_ent.interface_fingerprint.clone()),
-                curation_state: None,
-                member_module_count: 1,
-                member_entity_count: kids.map_or(0, BTreeSet::len),
-                architectural_roles: roles.into_iter().collect(),
-                domain_concepts: concepts.into_iter().collect(),
-                contract_keys: contracts.into_iter().collect(),
-                badges: ordered_badges(snap.module_badges.get(id)),
-            });
+            nodes.push(build_entity_hierarchy_node(
+                snap,
+                mod_ent,
+                primary_scope.contains(id),
+            ));
         } else if let Some((eco, pkg, sym_count)) = snap.external_packages.get(id) {
+            let label = format!("{eco}:{pkg}");
             nodes.push(HierarchyNode {
                 id: id.clone(),
                 kind: "external_package".to_string(),
                 entity_kind: Some("ExternalSymbol".to_string()),
-                label: format!("{eco}:{pkg}"),
+                display_name: label.clone(),
+                label,
+                summary: Some(format!(
+                    "External {eco} package {pkg} ({sym_count} {}).",
+                    if *sym_count == 1 {
+                        "referenced symbol"
+                    } else {
+                        "referenced symbols"
+                    }
+                )),
+                summary_source: Some("synthesized".to_string()),
+                has_child_concepts: false,
+                broader_concepts: Vec::new(),
+                start_line: None,
+                end_line: None,
                 drilldown_parent: None,
                 in_parent_scope: false,
                 repo_path: None,
@@ -1971,11 +2591,36 @@ fn build_level2_slice(
                     b.insert("gate_failed".to_string());
                 }
             }
+            let display_name =
+                humanize_display_name("planned_module", Some("Module"), &rp, Some(&rp));
+            let intent = ops.iter().find_map(|o| o.intent_prompt.clone());
+            let (summary, summary_source) = match intent {
+                Some(text) => (Some(text), Some("curated".to_string())),
+                None => (
+                    Some(format!(
+                        "Planned component at {rp} with {} pending {}.",
+                        ops.len(),
+                        if ops.len() == 1 {
+                            "requirement"
+                        } else {
+                            "requirements"
+                        }
+                    )),
+                    Some("synthesized".to_string()),
+                ),
+            };
             nodes.push(HierarchyNode {
                 id: id.clone(),
                 kind: "planned_module".to_string(),
                 entity_kind: Some("Module".to_string()),
                 label: rp.clone(),
+                display_name,
+                summary,
+                summary_source,
+                has_child_concepts: false,
+                broader_concepts: Vec::new(),
+                start_line: None,
+                end_line: None,
                 drilldown_parent: Some(id.clone()),
                 in_parent_scope: primary_scope.contains(id),
                 repo_path: Some(rp),
@@ -2279,74 +2924,9 @@ fn build_level3_slice(
     let mut nodes = Vec::new();
     for id in &visited {
         if let Some(ent) = snap.entities.get(id) {
-            let concepts: Vec<String> = snap
-                .bindings_by_entity
-                .get(id)
-                .map(|bl| {
-                    bl.iter()
-                        .map(|b| b.concept_iri.clone())
-                        .collect::<BTreeSet<_>>()
-                        .into_iter()
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            let kind_slug = match ent.entity_kind.as_str() {
-                "Endpoint" => "endpoint",
-                "TypeDefinition" => "type_definition",
-                "DataStore" => "data_store",
-                "Callable" => "callable",
-                "Module" => "module",
-                _ => "code_entity",
-            };
-
-            nodes.push(HierarchyNode {
-                id: id.clone(),
-                kind: kind_slug.to_string(),
-                entity_kind: Some(ent.entity_kind.clone()),
-                label: ent.qualified_name.clone(),
-                drilldown_parent: None,
-                in_parent_scope: seeds.contains(id),
-                repo_path: Some(ent.repo_path.clone()),
-                language: Some(ent.language.clone()),
-                has_parse_error: ent.has_parse_error,
-                visibility: Some(ent.visibility.clone()),
-                signature: Some(ent.signature.clone()),
-                interface_fingerprint: Some(ent.interface_fingerprint.clone()),
-                curation_state: None,
-                member_module_count: 0,
-                member_entity_count: 0,
-                architectural_roles: ent.roles.iter().cloned().collect(),
-                domain_concepts: concepts,
-                contract_keys: ent.contract_keys.iter().cloned().collect(),
-                badges: ordered_badges(snap.entity_badges.get(id)),
-            });
+            nodes.push(build_entity_hierarchy_node(snap, ent, seeds.contains(id)));
         } else if let Some(ext) = snap.external_symbols.get(id) {
-            let label = match &ext.qualified_name {
-                Some(sym) => format!("{}:{}#{sym}", ext.ecosystem, ext.package_name),
-                None => format!("{}:{}", ext.ecosystem, ext.package_name),
-            };
-            nodes.push(HierarchyNode {
-                id: id.clone(),
-                kind: "external_symbol".to_string(),
-                entity_kind: Some("ExternalSymbol".to_string()),
-                label,
-                drilldown_parent: None,
-                in_parent_scope: false,
-                repo_path: None,
-                language: Some(ext.ecosystem.clone()),
-                has_parse_error: false,
-                visibility: None,
-                signature: None,
-                interface_fingerprint: None,
-                curation_state: None,
-                member_module_count: 0,
-                member_entity_count: 0,
-                architectural_roles: Vec::new(),
-                domain_concepts: Vec::new(),
-                contract_keys: Vec::new(),
-                badges: Vec::new(),
-            });
+            nodes.push(build_external_symbol_hierarchy_node(id, ext));
         } else if let Some(op) = unrealized_req_entities.get(id) {
             let mut b = BTreeSet::from(["pending_change".to_string()]);
             if !op.satisfied || snap.behavioral_failed {
@@ -2357,11 +2937,36 @@ fn build_level3_slice(
                 .clone()
                 .or_else(|| op.intent_prompt.clone())
                 .unwrap_or_else(|| op.operation_iri.clone());
+            let display_name = humanize_display_name(
+                "planned_entity",
+                op.entity_kind.as_deref(),
+                &label,
+                op.repo_path.as_deref(),
+            );
+            let (summary, summary_source) = match op.intent_prompt.as_deref().map(str::trim) {
+                Some(text) if !text.is_empty() => {
+                    (Some(text.to_string()), Some("curated".to_string()))
+                }
+                _ => (
+                    Some(format!(
+                        "Planned {} required by active change plan.",
+                        op.entity_kind.as_deref().unwrap_or("item").to_lowercase()
+                    )),
+                    Some("synthesized".to_string()),
+                ),
+            };
             nodes.push(HierarchyNode {
                 id: op.operation_iri.clone(),
                 kind: "planned_entity".to_string(),
                 entity_kind: op.entity_kind.clone(),
                 label,
+                display_name,
+                summary,
+                summary_source,
+                has_child_concepts: false,
+                broader_concepts: Vec::new(),
+                start_line: None,
+                end_line: None,
                 drilldown_parent: None,
                 in_parent_scope: seeds.contains(id),
                 repo_path: op.repo_path.clone(),
@@ -2547,6 +3152,8 @@ fn enforce_under_150_cap(
 fn parse_vocab_concepts(vocab_triples: &[Triple]) -> BTreeMap<String, ConceptRecord> {
     let skos_concept = format!("{SKOS_NAMESPACE}Concept");
     let p_pref = format!("{SKOS_NAMESPACE}prefLabel");
+    let p_alt = format!("{SKOS_NAMESPACE}altLabel");
+    let p_def = format!("{SKOS_NAMESPACE}definition");
     let p_broader = format!("{SKOS_NAMESPACE}broader");
     let p_curation = format!("{GR_NAMESPACE}curationState");
 
@@ -2554,6 +3161,8 @@ fn parse_vocab_concepts(vocab_triples: &[Triple]) -> BTreeMap<String, ConceptRec
     struct Raw {
         is_concept: bool,
         pref: Option<String>,
+        alt_labels: BTreeSet<String>,
+        definition: Option<String>,
         broader: BTreeSet<String>,
         curation: Option<String>,
     }
@@ -2576,6 +3185,23 @@ fn parse_vocab_concepts(vocab_triples: &[Triple]) -> BTreeMap<String, ConceptRec
                 let r = map.entry(iri).or_default();
                 r.is_concept = true;
                 r.pref = Some(lit.value().to_string());
+            }
+        } else if p == p_alt {
+            if let Term::Literal(ref lit) = t.object {
+                let text = lit.value().trim();
+                if !text.is_empty() {
+                    map.entry(iri)
+                        .or_default()
+                        .alt_labels
+                        .insert(text.to_string());
+                }
+            }
+        } else if p == p_def {
+            if let Term::Literal(ref lit) = t.object {
+                let text = lit.value().trim();
+                if !text.is_empty() {
+                    map.entry(iri).or_default().definition = Some(text.to_string());
+                }
             }
         } else if p == p_broader {
             if let Term::NamedNode(ref o) = t.object {
@@ -2601,6 +3227,8 @@ fn parse_vocab_concepts(vocab_triples: &[Triple]) -> BTreeMap<String, ConceptRec
             iri,
             ConceptRecord {
                 pref_label: r.pref.unwrap_or(fallback),
+                alt_labels: r.alt_labels.into_iter().collect(),
+                definition: r.definition,
                 broader_iris: r.broader.into_iter().collect(),
                 curation_state: r.curation.unwrap_or_else(|| "inferred".to_string()),
             },
@@ -2615,6 +3243,7 @@ fn parse_semantic_bindings(semantic_triples: &[Triple]) -> Vec<BindingRecord> {
     let p_bound = format!("{GR_NAMESPACE}boundConcept");
     let p_curation = format!("{GR_NAMESPACE}curationState");
     let p_drift = format!("{GR_NAMESPACE}driftState");
+    let p_comment = format!("{RDFS_NAMESPACE}comment");
 
     #[derive(Default)]
     struct Raw {
@@ -2623,6 +3252,7 @@ fn parse_semantic_bindings(semantic_triples: &[Triple]) -> Vec<BindingRecord> {
         concept: Option<String>,
         curation: Option<String>,
         drift: Option<String>,
+        rationale: Option<String>,
     }
 
     let mut map: BTreeMap<String, Raw> = BTreeMap::new();
@@ -2650,10 +3280,17 @@ fn parse_semantic_bindings(semantic_triples: &[Triple]) -> Vec<BindingRecord> {
             if let Term::Literal(ref lit) = t.object {
                 map.entry(iri).or_default().curation = Some(lit.value().to_string());
             }
-        } else if p == p_drift
+        } else if p == p_drift {
+            if let Term::Literal(ref lit) = t.object {
+                map.entry(iri).or_default().drift = Some(lit.value().to_string());
+            }
+        } else if p == p_comment
             && let Term::Literal(ref lit) = t.object
         {
-            map.entry(iri).or_default().drift = Some(lit.value().to_string());
+            let text = lit.value().trim();
+            if !text.is_empty() {
+                map.entry(iri).or_default().rationale = Some(text.to_string());
+            }
         }
     }
 
@@ -2670,6 +3307,7 @@ fn parse_semantic_bindings(semantic_triples: &[Triple]) -> Vec<BindingRecord> {
             concept_iri: concept,
             curation_state: r.curation.unwrap_or_else(|| "inferred".to_string()),
             drift_state: r.drift.unwrap_or_else(|| "verified".to_string()),
+            rationale: r.rationale,
         });
     }
     out
@@ -2702,6 +3340,9 @@ fn parse_actual_graph(actual_triples: &[Triple], include_heuristic: bool) -> Par
     let p_vis = format!("{GR_NAMESPACE}visibility");
     let p_sig = format!("{GR_NAMESPACE}signature");
     let p_fp = format!("{GR_NAMESPACE}interfaceFingerprint");
+    let p_doc_summary = format!("{GR_NAMESPACE}docSummary");
+    let p_start_line = format!("{GR_NAMESPACE}startLine");
+    let p_end_line = format!("{GR_NAMESPACE}endLine");
     let p_parse_err = format!("{GR_NAMESPACE}hasParseError");
     let p_role = format!("{GR_NAMESPACE}hasRole");
     let p_contract = format!("{GR_NAMESPACE}contractKey");
@@ -2854,6 +3495,21 @@ fn parse_actual_graph(actual_triples: &[Triple], include_heuristic: bool) -> Par
         } else if p == p_fp {
             if let Term::Literal(ref lit) = t.object {
                 entry.rec.interface_fingerprint = lit.value().to_string();
+            }
+        } else if p == p_doc_summary {
+            if let Term::Literal(ref lit) = t.object {
+                let text = lit.value().trim();
+                if !text.is_empty() {
+                    entry.rec.doc_summary = Some(text.to_string());
+                }
+            }
+        } else if p == p_start_line {
+            if let Term::Literal(ref lit) = t.object {
+                entry.rec.start_line = lit.value().trim().parse::<u32>().ok();
+            }
+        } else if p == p_end_line {
+            if let Term::Literal(ref lit) = t.object {
+                entry.rec.end_line = lit.value().trim().parse::<u32>().ok();
             }
         } else if p == p_parse_err {
             if let Term::Literal(ref lit) = t.object {
