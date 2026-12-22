@@ -14,11 +14,23 @@ export interface SessionStatusResponse {
   pid?: number;
 }
 
+export type SummarySource = 'curated' | 'inferred' | 'docstring' | 'synthesized';
+export type SearchScope = 'all' | 'concept' | 'module' | 'symbol';
+export type FlowDirection = 'both' | 'upstream' | 'downstream';
+export type RiskLevel = 'low' | 'medium' | 'high';
+
 export interface HierarchyNode {
   id: string;
   kind: string;
   entity_kind?: string;
   label: string;
+  display_name?: string;
+  summary?: string;
+  summary_source?: SummarySource;
+  has_child_concepts?: boolean;
+  broader_concepts?: string[];
+  start_line?: number;
+  end_line?: number;
   drilldown_parent?: string;
   in_parent_scope: boolean;
   repo_path?: string;
@@ -71,6 +83,7 @@ export interface ContextBindingSummary {
   drift_state: string;
   interface_fingerprint: string;
   attributed_to?: string;
+  rationale?: string;
 }
 
 export interface NeighborhoodEntity {
@@ -82,6 +95,9 @@ export interface NeighborhoodEntity {
   visibility: string;
   signature: string;
   interface_fingerprint: string;
+  doc_summary?: string;
+  start_line?: number;
+  end_line?: number;
   architectural_roles: string[];
   contract_keys: string[];
   semantic_bindings: ContextBindingSummary[];
@@ -452,4 +468,120 @@ export interface ControlPlaneEvent {
   event: string;
   sequence: number;
   payload: Record<string, unknown>;
+}
+
+export interface SearchResultItem {
+  id: string;
+  kind: string;
+  entity_kind?: string;
+  display_name: string;
+  label: string;
+  summary?: string;
+  summary_source?: SummarySource;
+  repo_path?: string;
+  navigation_level: 1 | 2 | 3;
+  parent_concept_iri?: string;
+  parent_concept_label?: string;
+  parent_module_iri?: string;
+  parent_module_label?: string;
+  badges: HealthBadge[];
+  match_reason: string;
+}
+
+export interface GraphSearchResponse {
+  query: string;
+  scope: string;
+  total_matches: number;
+  results: SearchResultItem[];
+}
+
+export interface FlowStepSummary {
+  node_id: string;
+  display_name: string;
+  kind: string;
+  distance: number;
+  summary?: string;
+  repo_path?: string;
+  via_verb?: string;
+}
+
+export interface FlowEdge extends HierarchyEdge {
+  verb_label: string;
+}
+
+export interface FlowGraphResponse {
+  focal_iri: string;
+  focal_label: string;
+  direction: FlowDirection;
+  depth: number;
+  include_heuristic: boolean;
+  total_visible_items: number;
+  truncated: boolean;
+  hidden_node_count: number;
+  hidden_edge_count: number;
+  nodes: Array<HierarchyNode & { step_distance: number }>;
+  edges: FlowEdge[];
+  upstream_steps: FlowStepSummary[];
+  downstream_steps: FlowStepSummary[];
+}
+
+export interface ImpactCapabilitySummary {
+  concept_iri: string;
+  label: string;
+  definition?: string;
+  affected_entity_count: number;
+}
+
+export interface ImpactEntityRef {
+  entity_iri: string;
+  display_name: string;
+  entity_kind: string;
+  repo_path: string;
+  summary?: string;
+  contract_keys: string[];
+}
+
+export interface ImpactModuleSummary {
+  module_iri: string;
+  repo_path: string;
+  affected_entity_count: number;
+}
+
+export interface ImpactAnalysisResponse {
+  target_iri: string;
+  target_label: string;
+  target_kind: string;
+  risk_level: RiskLevel;
+  risk_summary: string;
+  direct_caller_count: number;
+  transitive_caller_count: number;
+  affected_capabilities: ImpactCapabilitySummary[];
+  affected_endpoints: ImpactEntityRef[];
+  affected_modules: ImpactModuleSummary[];
+  direct_callers: ImpactEntityRef[];
+  applicable_invariants: ArchitecturalInvariantSummary[];
+}
+
+export interface EntitySourceResponse {
+  iri: string;
+  repo_path: string;
+  language: string;
+  start_line: number;
+  end_line: number;
+  highlight_start_line: number;
+  highlight_end_line: number;
+  snippet: string;
+  truncated: boolean;
+}
+
+export interface PlanBriefResponse {
+  active: boolean;
+  total_operations: number;
+  satisfied_count: number;
+  unsatisfied_count: number;
+  scope_summary: string;
+  affected_capabilities: string[];
+  affected_modules: string[];
+  agent_prompt: string;
+  markdown_spec: string;
 }

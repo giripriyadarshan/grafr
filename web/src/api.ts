@@ -1,14 +1,21 @@
 import type {
   C4Level,
   EnrichReport,
+  EntitySourceResponse,
+  FlowDirection,
+  FlowGraphResponse,
+  GraphSearchResponse,
   HierarchyLens,
   HierarchyResponse,
+  ImpactAnalysisResponse,
   InstalledShapeReport,
   InstallShapeTemplateRequest,
   NeighborhoodResponse,
+  PlanBriefResponse,
   PlanMutateRequest,
   PlanMutateResponse,
   ReconciliationPlanReport,
+  SearchScope,
   SemanticCurateRequest,
   SemanticCurateResponse,
   SemanticEnrichRequest,
@@ -195,5 +202,59 @@ export const studioApi = {
       method: 'POST',
       body: JSON.stringify(params),
     });
+  },
+
+  searchGraph(params: {
+    q: string;
+    scope?: SearchScope;
+    limit?: number;
+  }): Promise<GraphSearchResponse> {
+    const qs = new URLSearchParams();
+    qs.set('q', params.q);
+    qs.set('scope', params.scope ?? 'all');
+    qs.set('limit', String(params.limit ?? 25));
+    return requestJson<GraphSearchResponse>(`/api/v1/graph/search?${qs.toString()}`);
+  },
+
+  getFlow(params: {
+    iri: string;
+    direction?: FlowDirection;
+    depth?: number;
+    include_heuristic?: boolean;
+  }): Promise<FlowGraphResponse> {
+    const qs = new URLSearchParams();
+    qs.set('iri', params.iri);
+    qs.set('direction', params.direction ?? 'both');
+    qs.set('depth', String(params.depth ?? 3));
+    qs.set('include_heuristic', params.include_heuristic ? 'true' : 'false');
+    return requestJson<FlowGraphResponse>(`/api/v1/graph/flow?${qs.toString()}`);
+  },
+
+  getImpact(params: {
+    iri: string;
+    depth?: number;
+    include_heuristic?: boolean;
+  }): Promise<ImpactAnalysisResponse> {
+    const qs = new URLSearchParams();
+    qs.set('iri', params.iri);
+    qs.set('depth', String(params.depth ?? 3));
+    qs.set('include_heuristic', params.include_heuristic ? 'true' : 'false');
+    return requestJson<ImpactAnalysisResponse>(`/api/v1/graph/impact?${qs.toString()}`);
+  },
+
+  getEntitySource(params: {
+    iri: string;
+    context_lines?: number;
+  }): Promise<EntitySourceResponse> {
+    const qs = new URLSearchParams();
+    qs.set('iri', params.iri);
+    qs.set('context_lines', String(params.context_lines ?? 3));
+    return requestJson<EntitySourceResponse>(`/api/v1/entity/source?${qs.toString()}`);
+  },
+
+  getPlanBrief(include_heuristic = false): Promise<PlanBriefResponse> {
+    const qs = new URLSearchParams();
+    qs.set('include_heuristic', include_heuristic ? 'true' : 'false');
+    return requestJson<PlanBriefResponse>(`/api/v1/plan/brief?${qs.toString()}`);
   },
 };

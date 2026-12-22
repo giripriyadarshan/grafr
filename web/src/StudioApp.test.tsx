@@ -5,10 +5,15 @@ import { computeDeterministicC4Layout } from './layout';
 import { StudioApp } from './StudioApp';
 import type {
   EnrichReport,
+  EntitySourceResponse,
+  FlowGraphResponse,
+  GraphSearchResponse,
   HealthBadge,
   HierarchyResponse,
+  ImpactAnalysisResponse,
   InstallShapeTemplateRequest,
   NeighborhoodResponse,
+  PlanBriefResponse,
   PlanMutateRequest,
   ReconciliationPlanReport,
   SemanticCurateRequest,
@@ -151,16 +156,18 @@ describe('Grafr Visual Graph Studio (Secondary Seam)', () => {
   beforeEach(() => {
     FakeWebSocket.instances = [];
     globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
-    window.history.replaceState(null, '', '/');
+    window.localStorage.clear();
+    window.history.replaceState(null, '', '/?mode=architect');
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    window.localStorage.clear();
     globalThis.WebSocket = originalWebSocket;
   });
 
   it('bootstraps #token=... into an HttpOnly cookie session, scrubs window.location.hash, and connects WS /api/v1/events', async () => {
-    window.history.replaceState(null, '', '/#token=secret-daemon-token-99');
+    window.history.replaceState(null, '', '/?mode=architect#token=secret-daemon-token-99');
 
     const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -224,7 +231,7 @@ describe('Grafr Visual Graph Studio (Secondary Seam)', () => {
   });
 
   it('reuses existing cookie session via GET /api/v1/auth/session on page reload without #token fragment', async () => {
-    window.history.replaceState(null, '', '/');
+    window.history.replaceState(null, '', '/?mode=architect');
 
     const fetchCalls: Array<{ url: string; method: string }> = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -276,7 +283,9 @@ describe('Grafr Visual Graph Studio (Secondary Seam)', () => {
     expect(fetchCalls.some((c) => c.url === '/api/v1/auth/session' && c.method === 'POST')).toBe(
       false,
     );
-    expect(FakeWebSocket.instances).toHaveLength(1);
+    await waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    });
   });
 
   it('drills down Level 1 -> Level 2 -> Level 3 with ELK layout, breadcrumbs, 1-2 hop neighborhood inspector, focus, badges, and <150 item cap', async () => {
@@ -2405,5 +2414,979 @@ describe('Grafr Visual Graph Studio (Secondary Seam)', () => {
     expect(within(drawer).getByTestId('cli-only-enrichment-notice')).toHaveTextContent(
       /grafr enrich --provider agy/i,
     );
+  });
+});
+
+describe('Explorer (PM) Mode & Dual-Audience Studio', () => {
+  const originalWebSocket = globalThis.WebSocket;
+
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+    window.localStorage.clear();
+    window.history.replaceState(null, '', '/');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+    globalThis.WebSocket = originalWebSocket;
+  });
+
+  function explorerLevel1Root(): HierarchyResponse {
+    return {
+      level: 1,
+      lens: 'domain',
+      include_heuristic: false,
+      include_utilities: false,
+      total_visible_items: 1,
+      truncated: false,
+      hidden_node_count: 0,
+      hidden_edge_count: 0,
+      filtered_utility_count: 0,
+      nodes: [
+        {
+          id: 'urn:grafr:concept:commerce',
+          kind: 'domain_concept',
+          label: 'Commerce',
+          display_name: 'Commerce',
+          summary: 'Handles storefront checkout, customer payments, and billing lifecycles.',
+          summary_source: 'curated',
+          has_child_concepts: true,
+          drilldown_parent: 'urn:grafr:concept:commerce',
+          in_parent_scope: true,
+          curation_state: 'curated',
+          member_module_count: 3,
+          member_entity_count: 10,
+          badges: ['curated'],
+        },
+      ],
+      edges: [],
+    };
+  }
+
+  function explorerSubConcepts(): HierarchyResponse {
+    return {
+      level: 1,
+      lens: 'domain',
+      parent: 'urn:grafr:concept:commerce',
+      include_heuristic: false,
+      include_utilities: false,
+      total_visible_items: 1,
+      truncated: false,
+      hidden_node_count: 0,
+      hidden_edge_count: 0,
+      filtered_utility_count: 0,
+      nodes: [
+        {
+          id: 'urn:grafr:concept:billing',
+          kind: 'domain_concept',
+          label: 'Billing',
+          display_name: 'Billing',
+          summary: 'Charges customer cards, issues receipts, and tracks refunds.',
+          summary_source: 'inferred',
+          has_child_concepts: false,
+          broader_concepts: ['urn:grafr:concept:commerce'],
+          drilldown_parent: 'urn:grafr:concept:billing',
+          in_parent_scope: true,
+          curation_state: 'inferred',
+          member_module_count: 1,
+          member_entity_count: 2,
+          badges: ['inferred'],
+        },
+      ],
+      edges: [],
+    };
+  }
+
+  function explorerBillingModules(): HierarchyResponse {
+    return {
+      level: 2,
+      lens: 'domain',
+      parent: 'urn:grafr:concept:billing',
+      include_heuristic: false,
+      include_utilities: false,
+      total_visible_items: 1,
+      truncated: false,
+      hidden_node_count: 0,
+      hidden_edge_count: 0,
+      filtered_utility_count: 0,
+      nodes: [
+        {
+          id: 'urn:grafr:entity:src/checkout.rs',
+          kind: 'module',
+          entity_kind: 'Module',
+          label: 'src/checkout.rs',
+          display_name: 'checkout.rs',
+          summary: 'Coordinates card validation and payment gateway charges.',
+          summary_source: 'docstring',
+          repo_path: 'src/checkout.rs',
+          drilldown_parent: 'urn:grafr:entity:src/checkout.rs',
+          in_parent_scope: true,
+          member_module_count: 0,
+          member_entity_count: 2,
+          badges: ['curated'],
+        },
+      ],
+      edges: [],
+    };
+  }
+
+  function explorerCheckoutEntities(): HierarchyResponse {
+    return {
+      level: 3,
+      lens: 'domain',
+      parent: 'urn:grafr:entity:src/checkout.rs',
+      include_heuristic: false,
+      include_utilities: false,
+      total_visible_items: 1,
+      truncated: false,
+      hidden_node_count: 0,
+      hidden_edge_count: 0,
+      filtered_utility_count: 0,
+      nodes: [
+        {
+          id: 'urn:grafr:entity:src/checkout.rs#charge_card',
+          kind: 'callable',
+          entity_kind: 'Callable',
+          label: 'charge_card',
+          display_name: 'charge_card',
+          summary: 'Charges the customer payment card and records the transaction.',
+          summary_source: 'docstring',
+          repo_path: 'src/checkout.rs',
+          signature: 'pub fn charge_card(amount: u64) -> Result<Receipt>',
+          start_line: 10,
+          end_line: 18,
+          in_parent_scope: true,
+          member_module_count: 0,
+          member_entity_count: 0,
+          domain_concepts: ['Billing'],
+          badges: ['curated'],
+        },
+      ],
+      edges: [],
+    };
+  }
+
+  function emptyNeighborhood(iri: string): NeighborhoodResponse {
+    return {
+      iri,
+      resolved_target_kind: 'callable',
+      hops: 1,
+      include_heuristic: false,
+      seed_entities: [iri],
+      entities: [],
+      external_symbols: [],
+      relations: [],
+      contract_links: [],
+      inbound_callers: [],
+      domain_concepts: [],
+      active_change_operations: [],
+      shacl_violations: [],
+      badges_by_iri: {},
+    };
+  }
+
+  it('defaults "/" to Explorer Mode with plain-English summaries, no raw IRIs on cards, and hides engineering drawers', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/pm-repo' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        return new Response(JSON.stringify(explorerLevel1Root()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+    });
+
+    render(<StudioApp />);
+
+    expect(await screen.findByTestId('mode-toggle-explorer')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByTestId('mode-toggle-architect')).toHaveAttribute('aria-pressed', 'false');
+
+    const card = await screen.findByTestId('c4-node-urn:grafr:concept:commerce');
+    expect(within(card).getByText('Business Capability')).toBeInTheDocument();
+    expect(
+      within(card).getByText(/handles storefront checkout, customer payments/i),
+    ).toBeInTheDocument();
+    expect(within(card).getByText('Verified')).toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: 'Details' })).toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: 'Explore Inside' })).toBeInTheDocument();
+    expect(card.textContent).not.toContain('urn:grafr:');
+
+    expect(screen.queryByRole('button', { name: /sparql workbench/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /shacl & verify/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^change plan/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId('global-search-input')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /change requests/i })).toBeInTheDocument();
+  });
+
+  it('switches to Architect Mode, reveals engineering drawers & Drill Down, and persists in localStorage', async () => {
+    const user = userEvent.setup();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/pm-repo' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        return new Response(JSON.stringify(explorerLevel1Root()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+    });
+
+    const { unmount } = render(<StudioApp />);
+    await screen.findByTestId('c4-node-urn:grafr:concept:commerce');
+
+    await user.click(screen.getByTestId('mode-toggle-architect'));
+
+    expect(window.localStorage.getItem('grafr_studio_mode')).toBe('architect');
+    expect(screen.getByRole('button', { name: /sparql workbench/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /shacl & verify/i })).toBeInTheDocument();
+
+    const card = await screen.findByTestId('c4-node-urn:grafr:concept:commerce');
+    expect(await within(card).findByRole('button', { name: 'Drill Down' })).toBeInTheDocument();
+
+    // Reloading without ?mode= should read persisted localStorage mode.
+    unmount();
+    render(<StudioApp />);
+    expect(await screen.findByTestId('mode-toggle-architect')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByRole('button', { name: /sparql workbench/i })).toBeInTheDocument();
+  });
+
+  it('supports recursive Level-1 DomainConcept drill-down (All Capabilities / Commerce / Billing / checkout.rs / charge_card) and View Components', async () => {
+    const user = userEvent.setup();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/pm-repo' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        const parsed = new URL(url, 'http://localhost');
+        const level = parsed.searchParams.get('level');
+        const parent = parsed.searchParams.get('parent');
+        if (level === '1' && !parent) {
+          return new Response(JSON.stringify(explorerLevel1Root()), { status: 200 });
+        }
+        if (level === '1' && parent === 'urn:grafr:concept:commerce') {
+          return new Response(JSON.stringify(explorerSubConcepts()), { status: 200 });
+        }
+        if (level === '2' && parent === 'urn:grafr:concept:billing') {
+          return new Response(JSON.stringify(explorerBillingModules()), { status: 200 });
+        }
+        if (level === '2' && parent === 'urn:grafr:concept:commerce') {
+          return new Response(JSON.stringify(explorerBillingModules()), { status: 200 });
+        }
+        if (level === '3' && parent === 'urn:grafr:entity:src/checkout.rs') {
+          return new Response(JSON.stringify(explorerCheckoutEntities()), { status: 200 });
+        }
+      }
+      if (url.startsWith('/api/v1/graph/neighborhood')) {
+        return new Response(
+          JSON.stringify(emptyNeighborhood('urn:grafr:entity:src/checkout.rs#charge_card')),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+    });
+
+    render(<StudioApp />);
+
+    // Level 1 root -> Commerce (has_child_concepts: true) stays at level 1
+    const commerceCard = await screen.findByTestId('c4-node-urn:grafr:concept:commerce');
+    await user.click(within(commerceCard).getByRole('button', { name: 'Explore Inside' }));
+
+    const breadcrumbs = screen.getByRole('navigation', { name: /c4 hierarchy/i });
+    expect(await within(breadcrumbs).findByRole('button', { name: 'All Capabilities' })).toBeInTheDocument();
+    expect(within(breadcrumbs).getByRole('button', { name: 'Commerce' })).toBeInTheDocument();
+    expect(within(breadcrumbs).getByRole('button', { name: 'View Components' })).toBeInTheDocument();
+
+    // Sub-capability Billing -> Level 2 checkout.rs
+    const billingCard = await screen.findByTestId('c4-node-urn:grafr:concept:billing');
+    await user.click(within(billingCard).getByRole('button', { name: 'Explore Inside' }));
+    expect(await within(breadcrumbs).findByRole('button', { name: 'Billing' })).toBeInTheDocument();
+
+    // Level 2 checkout.rs -> Level 3 charge_card
+    const checkoutCard = await screen.findByTestId('c4-node-urn:grafr:entity:src/checkout.rs');
+    await user.click(within(checkoutCard).getByRole('button', { name: 'Explore Inside' }));
+    expect(await within(breadcrumbs).findByRole('button', { name: 'checkout.rs' })).toBeInTheDocument();
+
+    const fnCard = await screen.findByTestId('c4-node-urn:grafr:entity:src/checkout.rs#charge_card');
+    expect(within(fnCard).getByText('Function')).toBeInTheDocument();
+    await user.click(within(fnCard).getByRole('button', { name: 'Details' }));
+    expect(await screen.findByTestId('explorer-inspector')).toHaveTextContent(
+      /charges the customer payment card/i,
+    );
+
+    // Jump back to Commerce and verify "View Components" enters level 2 directly
+    await user.click(within(breadcrumbs).getByRole('button', { name: 'Commerce' }));
+    const viewComponentsBtn = await within(breadcrumbs).findByRole('button', {
+      name: 'View Components',
+    });
+    await user.click(viewComponentsBtn);
+    expect(
+      await screen.findByTestId('c4-node-urn:grafr:entity:src/checkout.rs'),
+    ).toBeInTheDocument();
+  });
+
+  it('GlobalSearchBar queries /api/v1/graph/search and clicking a function hit jumps to Level 3 and opens ExplorerInspector', async () => {
+    const user = userEvent.setup();
+    const searchUrls: string[] = [];
+
+    const searchPayload: GraphSearchResponse = {
+      query: 'charge',
+      scope: 'all',
+      total_matches: 2,
+      results: [
+        {
+          id: 'urn:grafr:concept:billing',
+          kind: 'domain_concept',
+          display_name: 'Billing',
+          label: 'Billing',
+          summary: 'Processes customer charges.',
+          navigation_level: 1,
+          badges: ['curated'],
+          match_reason: 'Summary matches "charge"',
+        },
+        {
+          id: 'urn:grafr:entity:src/checkout.rs#charge_card',
+          kind: 'callable',
+          entity_kind: 'Callable',
+          display_name: 'charge_card',
+          label: 'charge_card',
+          summary: 'Charges the customer payment card.',
+          summary_source: 'docstring',
+          repo_path: 'src/checkout.rs',
+          navigation_level: 3,
+          parent_concept_iri: 'urn:grafr:concept:billing',
+          parent_concept_label: 'Billing',
+          parent_module_iri: 'urn:grafr:entity:src/checkout.rs',
+          parent_module_label: 'checkout.rs',
+          badges: ['curated'],
+          match_reason: 'Name matches "charge"',
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/pm-repo' }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/search')) {
+        searchUrls.push(url);
+        return new Response(JSON.stringify(searchPayload), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        const parsed = new URL(url, 'http://localhost');
+        if (parsed.searchParams.get('level') === '3') {
+          return new Response(JSON.stringify(explorerCheckoutEntities()), { status: 200 });
+        }
+        return new Response(JSON.stringify(explorerLevel1Root()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/neighborhood')) {
+        return new Response(
+          JSON.stringify(emptyNeighborhood('urn:grafr:entity:src/checkout.rs#charge_card')),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+    });
+
+    render(<StudioApp />);
+    const input = await screen.findByTestId('global-search-input');
+    await user.type(input, 'charge');
+
+    const dropdown = await screen.findByTestId('global-search-results');
+    expect(await within(dropdown).findByText('Capabilities')).toBeInTheDocument();
+    expect(within(dropdown).getByText('Functions & APIs')).toBeInTheDocument();
+    expect(searchUrls[0]).toContain('q=charge');
+    expect(searchUrls[0]).toContain('scope=all');
+
+    await user.click(within(dropdown).getByRole('option', { name: /charge_card/i }));
+
+    const inspector = await screen.findByTestId('explorer-inspector');
+    expect(within(inspector).getByRole('heading', { name: 'charge_card' })).toBeInTheDocument();
+    expect(screen.queryByTestId('global-search-results')).not.toBeInTheDocument();
+
+    const breadcrumbs = screen.getByRole('navigation', { name: /c4 hierarchy/i });
+    expect(within(breadcrumbs).getByText('charge_card')).toBeInTheDocument();
+    expect(within(breadcrumbs).getByRole('button', { name: 'checkout.rs' })).toBeInTheDocument();
+  });
+
+  it('ExplorerInspector loads Flow Trace (+ opens Flow Canvas), Blast Radius, and Code Peek lazily', async () => {
+    const user = userEvent.setup();
+
+    const flowPayload: FlowGraphResponse = {
+      focal_iri: 'urn:grafr:entity:src/checkout.rs#charge_card',
+      focal_label: 'charge_card',
+      direction: 'both',
+      depth: 2,
+      include_heuristic: false,
+      total_visible_items: 5,
+      truncated: false,
+      hidden_node_count: 0,
+      hidden_edge_count: 0,
+      nodes: [
+        {
+          id: 'urn:grafr:entity:src/api.rs#submit_order',
+          kind: 'endpoint',
+          entity_kind: 'Endpoint',
+          label: 'submit_order',
+          display_name: 'POST /orders',
+          summary: 'Receives order submissions from web checkout.',
+          in_parent_scope: true,
+          member_module_count: 0,
+          member_entity_count: 0,
+          badges: ['curated'],
+          step_distance: -1,
+        },
+        {
+          id: 'urn:grafr:entity:src/checkout.rs#charge_card',
+          kind: 'callable',
+          entity_kind: 'Callable',
+          label: 'charge_card',
+          display_name: 'charge_card',
+          summary: 'Charges the customer payment card.',
+          in_parent_scope: true,
+          member_module_count: 0,
+          member_entity_count: 0,
+          badges: ['curated'],
+          step_distance: 0,
+        },
+        {
+          id: 'urn:grafr:entity:src/ledger.rs#record_entry',
+          kind: 'callable',
+          entity_kind: 'Callable',
+          label: 'record_entry',
+          display_name: 'record_entry',
+          summary: 'Writes accounting ledger line item.',
+          in_parent_scope: true,
+          member_module_count: 0,
+          member_entity_count: 0,
+          badges: ['curated'],
+          step_distance: 1,
+        },
+      ],
+      edges: [
+        {
+          id: 'flow:1',
+          source: 'urn:grafr:entity:src/api.rs#submit_order',
+          target: 'urn:grafr:entity:src/checkout.rs#charge_card',
+          kind: 'calls',
+          confidence: 'resolved',
+          weight: 1,
+          verb_label: 'calls',
+        },
+        {
+          id: 'flow:2',
+          source: 'urn:grafr:entity:src/checkout.rs#charge_card',
+          target: 'urn:grafr:entity:src/ledger.rs#record_entry',
+          kind: 'calls',
+          confidence: 'resolved',
+          weight: 1,
+          verb_label: 'records in',
+        },
+      ],
+      upstream_steps: [
+        {
+          node_id: 'urn:grafr:entity:src/api.rs#submit_order',
+          display_name: 'POST /orders',
+          kind: 'endpoint',
+          distance: 1,
+          summary: 'Receives order submissions from web checkout.',
+          via_verb: 'calls',
+        },
+      ],
+      downstream_steps: [
+        {
+          node_id: 'urn:grafr:entity:src/ledger.rs#record_entry',
+          display_name: 'record_entry',
+          kind: 'callable',
+          distance: 1,
+          summary: 'Writes accounting ledger line item.',
+          via_verb: 'calls',
+        },
+      ],
+    };
+
+    const impactPayload: ImpactAnalysisResponse = {
+      target_iri: 'urn:grafr:entity:src/checkout.rs#charge_card',
+      target_label: 'charge_card',
+      target_kind: 'callable',
+      risk_level: 'high',
+      risk_summary: 'Changes here affect customer checkout and accounting records.',
+      direct_caller_count: 1,
+      transitive_caller_count: 3,
+      affected_capabilities: [
+        {
+          concept_iri: 'urn:grafr:concept:billing',
+          label: 'Billing',
+          definition: 'Customer payments and receipts.',
+          affected_entity_count: 2,
+        },
+      ],
+      affected_endpoints: [
+        {
+          entity_iri: 'urn:grafr:entity:src/api.rs#submit_order',
+          display_name: 'POST /orders',
+          entity_kind: 'Endpoint',
+          repo_path: 'src/api.rs',
+          summary: 'Order creation API.',
+          contract_keys: ['http:POST /orders'],
+        },
+      ],
+      affected_modules: [
+        {
+          module_iri: 'urn:grafr:entity:src/api.rs',
+          repo_path: 'src/api.rs',
+          affected_entity_count: 1,
+        },
+      ],
+      direct_callers: [
+        {
+          entity_iri: 'urn:grafr:entity:src/api.rs#submit_order',
+          display_name: 'POST /orders',
+          entity_kind: 'Endpoint',
+          repo_path: 'src/api.rs',
+          contract_keys: [],
+        },
+      ],
+      applicable_invariants: [
+        {
+          shape_iri: 'urn:grafr:shape:no-cycles',
+          relative_file: '.grafr/shapes/no-circular.ttl',
+          target_classes: ['Module'],
+          messages: ['Components must not depend on each other in a cycle.'],
+        },
+      ],
+    };
+
+    const sourcePayload: EntitySourceResponse = {
+      iri: 'urn:grafr:entity:src/checkout.rs#charge_card',
+      repo_path: 'src/checkout.rs',
+      language: 'rust',
+      start_line: 8,
+      end_line: 12,
+      highlight_start_line: 9,
+      highlight_end_line: 11,
+      snippet: '// helper\npub fn charge_card(amount: u64) {\n    gateway.send(amount);\n}\n// end',
+      truncated: false,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/pm-repo' }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        const parsed = new URL(url, 'http://localhost');
+        const level = parsed.searchParams.get('level');
+        if (level === '1') {
+          return new Response(JSON.stringify(explorerSubConcepts()), { status: 200 });
+        }
+        if (level === '2') {
+          return new Response(JSON.stringify(explorerBillingModules()), { status: 200 });
+        }
+        return new Response(JSON.stringify(explorerCheckoutEntities()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/flow')) {
+        return new Response(JSON.stringify(flowPayload), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/impact')) {
+        return new Response(JSON.stringify(impactPayload), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/entity/source')) {
+        return new Response(JSON.stringify(sourcePayload), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/neighborhood')) {
+        return new Response(
+          JSON.stringify(emptyNeighborhood('urn:grafr:entity:src/checkout.rs#charge_card')),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+    });
+
+    render(<StudioApp />);
+    const billingCard = await screen.findByTestId('c4-node-urn:grafr:concept:billing');
+    await user.click(within(billingCard).getByRole('button', { name: 'Explore Inside' }));
+    const modCard = await screen.findByTestId('c4-node-urn:grafr:entity:src/checkout.rs');
+    await user.click(within(modCard).getByRole('button', { name: 'Explore Inside' }));
+    const fnCard = await screen.findByTestId('c4-node-urn:grafr:entity:src/checkout.rs#charge_card');
+    await user.click(within(fnCard).getByRole('button', { name: 'Details' }));
+
+    const inspector = await screen.findByTestId('explorer-inspector');
+
+    // Blast Radius tab
+    await user.click(within(inspector).getByRole('tab', { name: 'Blast Radius' }));
+    expect(await within(inspector).findByText('High Risk')).toBeInTheDocument();
+    expect(within(inspector).getByText(/customer checkout and accounting/i)).toBeInTheDocument();
+    expect(within(inspector).getByText(/components must not depend on each other/i)).toBeInTheDocument();
+
+    // Code Peek tab
+    await user.click(within(inspector).getByRole('tab', { name: 'Code Peek' }));
+    const snippet = await within(inspector).findByTestId('code-peek-snippet');
+    expect(snippet).toHaveTextContent('pub fn charge_card(amount: u64)');
+    expect(snippet.querySelectorAll('.code-line-highlight')).toHaveLength(3);
+
+    // Flow Trace tab + Open Flow Map on Canvas
+    await user.click(within(inspector).getByRole('tab', { name: 'Flow Trace' }));
+    expect(await within(inspector).findByText('POST /orders')).toBeInTheDocument();
+    expect(within(inspector).getByText('record_entry')).toBeInTheDocument();
+    await user.click(within(inspector).getByRole('button', { name: /open flow map on canvas/i }));
+
+    const flowBanner = await screen.findByTestId('flow-view-banner');
+    expect(flowBanner).toHaveTextContent(/flow around charge_card/i);
+    const upstreamNode = await screen.findByTestId(
+      'c4-node-urn:grafr:entity:src/api.rs#submit_order',
+    );
+    expect(upstreamNode).toHaveAttribute('data-flow-role', 'upstream');
+
+    await user.click(within(flowBanner).getByRole('button', { name: 'Back to Map' }));
+    expect(screen.queryByTestId('flow-view-banner')).not.toBeInTheDocument();
+  });
+
+  it('ChangeRequestComposer authors micro & macro requests without raw IRIs, loads /api/v1/plan/brief, and completes on verification', async () => {
+    const user = userEvent.setup();
+    const mutations: PlanMutateRequest[] = [];
+    let currentPlan: ReconciliationPlanReport = emptyPlan();
+
+    const briefPayload: PlanBriefResponse = {
+      active: true,
+      total_operations: 2,
+      satisfied_count: 1,
+      unsatisfied_count: 1,
+      scope_summary: 'Retry transient errors in charge_card and decouple Billing from Legacy.',
+      affected_capabilities: ['Billing'],
+      affected_modules: ['src/checkout.rs'],
+      agent_prompt: 'Implement retry logic in charge_card without calling src/legacy.rs.',
+      markdown_spec: '# Change Spec\n- Retry once on timeout',
+    };
+
+    const passingReport: VerificationReport = {
+      passed: true,
+      worktree: '/tmp/pm-repo',
+      baseline: 'HEAD',
+      include_heuristic: false,
+      governance: {
+        passed: true,
+        baseline: 'HEAD',
+        allow_governance_edits: true,
+        authorized_realized_by_count: 0,
+        violations: [],
+      },
+      semantic_gate: {
+        passed: true,
+        skipped: false,
+        shapes_files: [],
+        include_heuristic: false,
+        filtered_heuristic_relations: 0,
+        change_plan_operations: 2,
+        unsatisfied_plan_operations: [],
+        violations: [],
+      },
+      behavioral_gate: {
+        passed: true,
+        skipped: false,
+        trusted: true,
+        trust_status: 'trusted',
+        configured_commands: 1,
+        results: [],
+      },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/pm-repo' }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        return new Response(JSON.stringify(explorerCheckoutEntities()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/search')) {
+        const resp: GraphSearchResponse = {
+          query: 'legacy',
+          scope: 'all',
+          total_matches: 1,
+          results: [
+            {
+              id: 'urn:grafr:entity:src/legacy.rs',
+              kind: 'module',
+              entity_kind: 'Module',
+              display_name: 'legacy.rs',
+              label: 'src/legacy.rs',
+              navigation_level: 2,
+              badges: [],
+              match_reason: 'Name matches "legacy"',
+            },
+          ],
+        };
+        return new Response(JSON.stringify(resp), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/impact')) {
+        const impact: ImpactAnalysisResponse = {
+          target_iri: 'urn:grafr:entity:src/checkout.rs#charge_card',
+          target_label: 'charge_card',
+          target_kind: 'callable',
+          risk_level: 'medium',
+          risk_summary: 'Moderate impact within Billing.',
+          direct_caller_count: 1,
+          transitive_caller_count: 1,
+          affected_capabilities: [],
+          affected_endpoints: [],
+          affected_modules: [],
+          direct_callers: [],
+          applicable_invariants: [],
+        };
+        return new Response(JSON.stringify(impact), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/neighborhood')) {
+        return new Response(
+          JSON.stringify(emptyNeighborhood('urn:grafr:entity:src/checkout.rs#charge_card')),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/plan/brief')) {
+        return new Response(JSON.stringify(briefPayload), { status: 200 });
+      }
+      if (url === '/api/v1/plan/mutate' && init?.method === 'POST') {
+        const req = JSON.parse(String(init.body)) as PlanMutateRequest;
+        mutations.push(req);
+        if (req.action === 'complete') {
+          currentPlan = emptyPlan();
+        } else {
+          currentPlan = {
+            ...currentPlan,
+            active: true,
+            all_satisfied: false,
+            total_operations: currentPlan.total_operations + 1,
+            unsatisfied_count: currentPlan.unsatisfied_count + 1,
+            unsatisfied_operations: [
+              ...currentPlan.unsatisfied_operations,
+              {
+                operation_iri: `urn:grafr:plan:op-${mutations.length}`,
+                kind: req.action === 'intent_spec' ? 'intent_spec' : 'forbid_relation',
+                satisfied: false,
+                message:
+                  req.action === 'intent_spec'
+                    ? req.intent_prompt
+                    : 'Remove dependency on legacy.rs',
+              },
+            ],
+          };
+        }
+        return new Response(JSON.stringify({ outcome: {}, plan: currentPlan }), { status: 200 });
+      }
+      if (url === '/api/v1/verify/run' && init?.method === 'POST') {
+        return new Response(JSON.stringify(passingReport), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(currentPlan), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+    });
+
+    render(<StudioApp />);
+    const fnCard = await screen.findByTestId('c4-node-urn:grafr:entity:src/checkout.rs#charge_card');
+    await user.click(within(fnCard).getByRole('button', { name: 'Details' }));
+    const inspector = await screen.findByTestId('explorer-inspector');
+    await user.click(within(inspector).getByRole('button', { name: 'Request Change Here' }));
+
+    const composer = await screen.findByTestId('change-request-composer');
+    expect(within(composer).getByText(/micro scope: charge_card/i)).toBeInTheDocument();
+    expect(await within(composer).findByText('Medium Risk')).toBeInTheDocument();
+
+    // Micro behavior change
+    await user.type(
+      within(composer).getByPlaceholderText(/retry card authorization/i),
+      'Retry once on transient network timeout',
+    );
+    await user.click(within(composer).getByRole('button', { name: 'Add Behavior Change' }));
+
+    await waitFor(() => {
+      expect(mutations[0]).toEqual({
+        action: 'intent_spec',
+        target_entity: 'urn:grafr:entity:src/checkout.rs#charge_card',
+        bound_concept: undefined,
+        intent_prompt: 'Retry once on transient network timeout',
+      });
+    });
+
+    // Macro decouple using searchable target picker (no raw IRI typed!)
+    await user.click(within(composer).getByRole('tab', { name: 'Connect' }));
+    await user.click(within(composer).getByRole('button', { name: 'Decouple' }));
+    await user.type(
+      within(composer).getByLabelText(/target area/i),
+      'legacy',
+    );
+    await user.click(await within(composer).findByRole('button', { name: /legacy\.rs/i }));
+    await user.click(within(composer).getByRole('button', { name: 'Add Decouple Rule' }));
+
+    await waitFor(() => {
+      expect(mutations[1]).toEqual({
+        action: 'forbid_relation',
+        source: 'urn:grafr:entity:src/checkout.rs#charge_card',
+        target: 'urn:grafr:entity:src/legacy.rs',
+        relation_kind: 'dependsOn',
+        intent_prompt: undefined,
+      });
+    });
+
+    // Agent handoff brief appears
+    const handoff = await within(composer).findByTestId('agent-handoff-section');
+    expect(within(handoff).getByTestId('plan-brief-agent-prompt')).toHaveTextContent(
+      'Implement retry logic in charge_card',
+    );
+    expect(within(handoff).getByTestId('plan-brief-markdown-spec')).toHaveTextContent(
+      'Retry once on timeout',
+    );
+
+    // Verify & Complete
+    await user.click(within(composer).getByRole('button', { name: 'Run Checks' }));
+    expect(await within(composer).findByText(/checks passed — ready to approve/i)).toBeInTheDocument();
+    await user.click(within(composer).getByRole('button', { name: /approve & complete/i }));
+    await waitFor(() => {
+      expect(mutations[2]).toEqual({
+        action: 'complete',
+        force: false,
+        include_heuristic: false,
+      });
+    });
+  });
+
+  it('shows dismissible onboarding banner when Level 1 contains only unmapped_cluster nodes and opens capability map generator', async () => {
+    const user = userEvent.setup();
+    const unmappedOnly: HierarchyResponse = {
+      level: 1,
+      lens: 'domain',
+      include_heuristic: false,
+      include_utilities: false,
+      total_visible_items: 1,
+      truncated: false,
+      hidden_node_count: 0,
+      hidden_edge_count: 0,
+      filtered_utility_count: 0,
+      nodes: [
+        {
+          id: 'urn:grafr:cluster:src',
+          kind: 'unmapped_cluster',
+          label: 'src/',
+          display_name: 'src',
+          drilldown_parent: 'urn:grafr:cluster:src',
+          in_parent_scope: true,
+          member_module_count: 4,
+          member_entity_count: 12,
+          badges: [],
+        },
+      ],
+      edges: [],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/unmapped-repo' }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        return new Response(JSON.stringify(unmappedOnly), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+    });
+
+    render(<StudioApp />);
+    const banner = await screen.findByTestId('explorer-onboarding-banner');
+    await user.click(
+      within(banner).getByRole('button', { name: /generate business capability map/i }),
+    );
+    expect(await screen.findByTestId('semantic-curation-drawer')).toBeInTheDocument();
+
+    await user.click(within(banner).getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByTestId('explorer-onboarding-banner')).not.toBeInTheDocument();
   });
 });

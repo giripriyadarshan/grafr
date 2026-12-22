@@ -1,8 +1,10 @@
 import { MarkerType, Position, type Edge, type Node } from '@xyflow/react';
 import ELK from 'elkjs/lib/elk.bundled.js';
+import { friendlyEdgeVerb, type StudioMode } from './audience';
 import type {
   C4Level,
   EvaluatedPlanOperation,
+  FlowEdge,
   HealthBadge,
   HierarchyEdge,
   HierarchyNode,
@@ -16,9 +18,15 @@ const NODE_HEIGHT = 128;
 
 const elk = new ELK();
 
+export type FlowRole = 'upstream' | 'focal' | 'downstream';
+
 export interface C4NodeData extends Record<string, unknown> {
   node: HierarchyNode;
   level: C4Level;
+  mode?: StudioMode;
+  stepDistance?: number;
+  flowRole?: FlowRole;
+  inFlowView?: boolean;
   canDrillDown: boolean;
   sparqlHighlighted: boolean;
   selected: boolean;
@@ -174,6 +182,7 @@ function edgeMatchesPlanOp(edge: HierarchyEdge, op: EvaluatedPlanOperation): boo
 
 export async function computeDeterministicC4Layout(params: {
   level: C4Level;
+  mode?: StudioMode;
   nodes: HierarchyNode[];
   edges: HierarchyEdge[];
   serverTruncated: boolean;
@@ -185,6 +194,7 @@ export async function computeDeterministicC4Layout(params: {
   onDrillDown: (node: HierarchyNode) => void;
   onInspect: (node: HierarchyNode) => void;
 }): Promise<LayoutResult> {
+  const mode: StudioMode = params.mode ?? 'architect';
   const {
     nodes: cappedNodes,
     edges: cappedEdges,
@@ -241,10 +251,13 @@ export async function computeDeterministicC4Layout(params: {
       y: Math.floor(idx / 4) * (NODE_HEIGHT + 76),
     };
     const canDrillDown =
-      Boolean(node.drilldown_parent) &&
-      (params.level === 1 ||
-        (params.level === 2 &&
-          (node.kind === 'module' || node.kind === 'planned_module' || node.kind === 'planned_entity')));
+      (params.level === 1 &&
+        (Boolean(node.has_child_concepts) || Boolean(node.drilldown_parent))) ||
+      (params.level === 2 &&
+        Boolean(node.drilldown_parent) &&
+        (node.kind === 'module' ||
+          node.kind === 'planned_module' ||
+          node.kind === 'planned_entity'));
 
     let sparqlHighlighted = params.highlightedIris.has(node.id);
     if (
@@ -288,6 +301,7 @@ export async function computeDeterministicC4Layout(params: {
       data: {
         node,
         level: params.level,
+        mode,
         canDrillDown,
         sparqlHighlighted,
         selected: params.selectedNodeId === node.id,
@@ -323,14 +337,15 @@ export async function computeDeterministicC4Layout(params: {
       strokeDasharray = '6 4';
     }
 
-    const labelParts: string[] = [edge.kind];
+    const labelParts: string[] =
+      mode === 'explorer' ? [friendlyEdgeVerb(edge.kind)] : [edge.kind];
     if (isHeuristic) {
-      labelParts.push('heuristic');
+      labelParts.push(mode === 'explorer' ? 'suggested' : 'heuristic');
     }
     if (forbiddenByPlan) {
-      labelParts.push('FORBIDDEN');
+      labelParts.push(mode === 'explorer' ? 'remove' : 'FORBIDDEN');
     } else if (requiredByPlan) {
-      labelParts.push('REQUIRED');
+      labelParts.push(mode === 'explorer' ? 'planned' : 'REQUIRED');
     }
     if (edge.weight > 1) {
       labelParts.push(`×${edge.weight}`);
@@ -349,6 +364,247 @@ export async function computeDeterministicC4Layout(params: {
       style: {
         stroke,
         strokeWidth: forbiddenByPlan || isPlannedRequire || isContract ? 2.4 : 1.7,
+        strokeDasharray,
+      },
+      data: {
+        edge,
+        forbiddenByPlan,
+        requiredByPlan,
+      },
+    };
+  });
+
+  return {
+    nodes: rfNodes,
+    edges: rfEdges,
+    truncated: params.serverTruncated || clientTruncated,
+    hiddenNodeCount: params.serverHiddenNodes + clientHiddenNodes,
+    hiddenEdgeCount: params.serverHiddenEdges + clientHiddenEdges,
+  };
+}
+
+function inferFlowRoleMap(
+  nodes: Array<HierarchyNode & { step_distance: number }>,
+  edges: HierarchyEdge[],
+  focalIri: string,
+): Map<string, FlowRole> {
+  const roles = new Map<string, FlowRole>();
+  const hasNegative = nodes.some((n) => n.step_distance < 0);
+
+  if (hasNegative) {
+    for (const n of nodes) {
+      if (n.id === focalIri || n.step_distance === 0) {
+        roles.set(n.id, 'focal');
+      } else if (n.step_distance < 0) {
+        roles.set(n.id, 'upstream');
+      } else {
+        roles.set(n.id, 'downstream');
+      }
+    }
+    return roles;
+  }
+
+  // Fallback when upstream distances are unsigned: reverse-BFS from focalIri.
+  const incoming = new Map<string, string[]>();
+  for (const e of edges) {
+    const list = incoming.get(e.target) ?? [];
+    list.push(e.source);
+    incoming.set(e.target, list);
+  }
+  const upstreamSet = new Set<string>();
+  const queue = [focalIri];
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    for (const prev of incoming.get(curr) ?? []) {
+      if (prev !== focalIri && !upstreamSet.has(prev)) {
+        upstreamSet.add(prev);
+        queue.push(prev);
+      }
+    }
+  }
+
+  for (const n of nodes) {
+    if (n.id === focalIri || n.step_distance === 0) {
+      roles.set(n.id, 'focal');
+    } else if (upstreamSet.has(n.id)) {
+      roles.set(n.id, 'upstream');
+    } else {
+      roles.set(n.id, 'downstream');
+    }
+  }
+  return roles;
+}
+
+export async function computeDeterministicFlowLayout(params: {
+  nodes: Array<HierarchyNode & { step_distance: number }>;
+  edges: FlowEdge[];
+  focalIri: string;
+  mode: StudioMode;
+  serverTruncated: boolean;
+  serverHiddenNodes: number;
+  serverHiddenEdges: number;
+  plan: ReconciliationPlanReport | null;
+  selectedNodeId: string | null;
+  onDrillDown: (node: HierarchyNode) => void;
+  onInspect: (node: HierarchyNode) => void;
+}): Promise<LayoutResult> {
+  const stepById = new Map<string, number>();
+  for (const n of params.nodes) {
+    stepById.set(n.id, n.step_distance);
+  }
+  const verbByEdgeId = new Map<string, string>();
+  for (const e of params.edges) {
+    verbByEdgeId.set(e.id, e.verb_label);
+  }
+
+  const {
+    nodes: cappedNodes,
+    edges: cappedEdges,
+    clientTruncated,
+    clientHiddenNodes,
+    clientHiddenEdges,
+  } = enforceClientUnder150Cap(params.nodes, params.edges);
+
+  const flowRoleMap = inferFlowRoleMap(params.nodes, cappedEdges, params.focalIri);
+
+  const allPlanOps = params.plan
+    ? [...params.plan.unsatisfied_operations, ...params.plan.satisfied_operations]
+    : [];
+  const forbidOps = allPlanOps.filter((op) => op.kind === 'forbid_relation');
+  const requireRelOps = allPlanOps.filter((op) => op.kind === 'require_relation');
+
+  const elkGraph = {
+    id: 'grafr-flow-root',
+    layoutOptions: {
+      'elk.algorithm': 'layered',
+      'elk.direction': 'RIGHT',
+      'elk.layered.considerModelOrder.strategy': 'NODES_AND_PORTS',
+      'elk.layered.crossingMinimization.forceNodeModelOrder': 'true',
+      'elk.spacing.nodeNode': '42',
+      'elk.layered.spacing.nodeNodeBetweenLayers': '88',
+      'elk.padding': '[top=32,left=32,bottom=32,right=32]',
+    },
+    children: cappedNodes.map((n, index) => ({
+      id: n.id,
+      width: NODE_WIDTH,
+      height: NODE_HEIGHT,
+      layoutOptions: {
+        'org.eclipse.elk.portConstraints': 'FIXED_ORDER',
+      },
+      ports: [
+        { id: `${n.id}::in`, properties: { 'port.side': 'WEST', 'port.index': '0' } },
+        { id: `${n.id}::out`, properties: { 'port.side': 'EAST', 'port.index': String(index) } },
+      ],
+    })),
+    edges: cappedEdges.map((e) => ({
+      id: e.id,
+      sources: [`${e.source}::out`],
+      targets: [`${e.target}::in`],
+    })),
+  };
+
+  const laidOut = await elk.layout(elkGraph);
+  const posById = new Map<string, { x: number; y: number }>();
+  for (const child of laidOut.children ?? []) {
+    posById.set(child.id, { x: child.x ?? 0, y: child.y ?? 0 });
+  }
+
+  const rfNodes: Array<Node<C4NodeData, 'c4Node'>> = cappedNodes.map((node, idx) => {
+    const pos = posById.get(node.id) ?? {
+      x: Math.floor(idx / 4) * (NODE_WIDTH + 88),
+      y: (idx % 4) * (NODE_HEIGHT + 42),
+    };
+    const flowRole = flowRoleMap.get(node.id) ?? 'downstream';
+    return {
+      id: node.id,
+      type: 'c4Node',
+      position: pos,
+      width: NODE_WIDTH,
+      height: NODE_HEIGHT,
+      handles: [
+        {
+          type: 'target',
+          position: Position.Left,
+          x: 0,
+          y: NODE_HEIGHT / 2 - 4,
+          width: 8,
+          height: 8,
+        },
+        {
+          type: 'source',
+          position: Position.Right,
+          x: NODE_WIDTH - 8,
+          y: NODE_HEIGHT / 2 - 4,
+          width: 8,
+          height: 8,
+        },
+      ],
+      data: {
+        node,
+        level: 3,
+        mode: params.mode,
+        stepDistance: stepById.get(node.id) ?? 0,
+        flowRole,
+        inFlowView: true,
+        canDrillDown: false,
+        sparqlHighlighted: false,
+        selected: params.selectedNodeId === node.id,
+        onDrillDown: params.onDrillDown,
+        onInspect: params.onInspect,
+      },
+    };
+  });
+
+  const rfEdges: Array<Edge<C4EdgeData>> = cappedEdges.map((edge) => {
+    const isHeuristic = edge.confidence.toLowerCase() === 'heuristic';
+    const isContract = edge.kind === 'communicates_via';
+    const isPlannedRequire = edge.kind === 'planned_require';
+    const isPlannedForbid = edge.kind === 'planned_forbid';
+    const forbiddenByPlan = isPlannedForbid || forbidOps.some((op) => edgeMatchesPlanOp(edge, op));
+    const requiredByPlan = isPlannedRequire || requireRelOps.some((op) => edgeMatchesPlanOp(edge, op));
+
+    let stroke = '#64748b';
+    let strokeDasharray: string | undefined;
+    if (forbiddenByPlan) {
+      stroke = '#ef4444';
+      strokeDasharray = '6 4';
+    } else if (requiredByPlan) {
+      stroke = '#3b82f6';
+      strokeDasharray = '6 4';
+    } else if (isContract) {
+      stroke = '#a855f7';
+    } else if (isHeuristic) {
+      stroke = '#38bdf8';
+      strokeDasharray = '6 4';
+    }
+
+    const baseLabel =
+      params.mode === 'explorer'
+        ? verbByEdgeId.get(edge.id) || friendlyEdgeVerb(edge.kind)
+        : edge.kind;
+    const labelParts: string[] = [baseLabel];
+    if (isHeuristic) {
+      labelParts.push(params.mode === 'explorer' ? 'suggested' : 'heuristic');
+    }
+    if (forbiddenByPlan) {
+      labelParts.push(params.mode === 'explorer' ? 'remove' : 'FORBIDDEN');
+    } else if (requiredByPlan) {
+      labelParts.push(params.mode === 'explorer' ? 'planned' : 'REQUIRED');
+    }
+
+    return {
+      id: edge.id,
+      source: edge.source,
+      target: edge.target,
+      label: labelParts.join(' · '),
+      animated: forbiddenByPlan,
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        color: stroke,
+      },
+      style: {
+        stroke,
+        strokeWidth: forbiddenByPlan || isPlannedRequire || isContract ? 2.4 : 1.9,
         strokeDasharray,
       },
       data: {
