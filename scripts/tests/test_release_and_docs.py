@@ -368,6 +368,14 @@ class TestBuildVersionedDocs(unittest.TestCase):
             self.assertIn('data-grafr-version="dev"', dev_html)
             self.assertIn('<meta name="robots" content="noindex">', dev_html)
 
+    def test_version_switcher_js_syntax_and_no_select_value_read(self) -> None:
+        js_path = DOCS_SCRIPTS / "assets" / "version-switcher.js"
+        source = js_path.read_text(encoding="utf-8")
+        self.assertNotIn("select.value", source)
+        self.assertIn("select.selectedIndex", source)
+        if shutil.which("node") is not None:
+            subprocess.run(["node", "--check", str(js_path)], check=True)
+
 
 if __name__ == "__main__":
     unittest.main()
