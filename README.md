@@ -8,7 +8,7 @@ Grafr ships as a single native Rust binary combining:
 - An auto-spawned per-worktree background daemon isolating local Oxigraph/RocksDB caches, live file/branch synchronization, authenticated loopback HTTP/WebSocket APIs, and `stdio` + `/mcp` Streamable HTTP MCP endpoints.
 - A three-stage verification gate (**Governance Artifact** integrity, SHACL + **Change Plan** **Semantic Gate**, and trusted **Behavioral Gate**) alongside an embedded C4 hierarchical visual studio.
 
-## Installation (`v0.1.2`)
+## Installation
 
 ```sh
 # macOS / Linux (Homebrew)
@@ -31,7 +31,7 @@ scoop bucket add giripriyadarshan https://github.com/giripriyadarshan/scoop-buck
 scoop install grafr
 ```
 
-Linux packages (`.deb` APT, `.rpm` DNF/Zypper, and Arch Linux Pacman repository / `PKGBUILD`) are also published on every release — see the [Installation guide](https://giripriyadarshan.github.io/grafr/getting-started/installation.html).
+Linux packages (`.deb` APT, `.rpm` DNF/Zypper, and Arch Linux Pacman repository / `PKGBUILD`) are also published on every release — see the [Installation guide](https://grafr.giripriyadarshan.com/latest/getting-started/installation.html).
 
 ## Quickstart
 
@@ -44,7 +44,8 @@ grafr mcp
 
 ## Documentation
 
-- User guide & reference (mdBook): <https://giripriyadarshan.github.io/grafr/> — source in [docs/book/](./docs/book/); build locally with `mdbook serve docs/book --open`
+- User guide & reference (mdBook): <https://grafr.giripriyadarshan.com/> — source in [docs/book/](./docs/book/); build locally with `mdbook serve docs/book --open`
+- Release & backport runbook: [docs/releasing.md](./docs/releasing.md)
 - Domain vocabulary: [GLOSSARY.md](./GLOSSARY.md)
 - Engineering blueprint: [BLUEPRINT.md](./BLUEPRINT.md)
 - Architectural Decision Records: [docs/adr/](./docs/adr/)

@@ -1,0 +1,228 @@
+# Label-driven backport workflow for merged PRs targeting `main`.
+# Uses native `git cherry-pick -x` and `actions/checkout@v7` for SHA-256 Git compatibility.
+# NOTE: All untrusted event metadata is passed via `env:`, never interpolated into shell text.
+name: Backport
+
+on:
+  pull_request_target:
+    types: [closed, labeled]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  backport:
+    name: Cherry-pick PR to release/* branch
+    if: github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.BACKPORT_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Fetch release/* branches
+        shell: bash
+        run: git fetch --no-tags origin "+refs/heads/release/*:refs/remotes/origin/release/*"
+
+      - name: Create backport PR(s)
+        env:
+          GH_TOKEN: ${{ secrets.BACKPORT_TOKEN || secrets.GITHUB_TOKEN }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_LABEL_NAME: ${{ github.event.label.name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+          PR_LABELS_JSON: ${{ toJson(github.event.pull_request.labels) }}
+          REPO_SLUG: ${{ github.repository }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          LABEL_RE = re.compile(r"^backport/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+
+          event_action = os.environ["EVENT_ACTION"]
+          event_label = os.environ.get("EVENT_LABEL_NAME", "")
+          pr_number = os.environ["PR_NUMBER"]
+          pr_title = os.environ["PR_TITLE"]
+          merge_sha = os.environ["PR_MERGE_SHA"]
+          pr_commit_count = int(os.environ.get("PR_COMMITS") or "1")
+          repo_slug = os.environ["REPO_SLUG"]
+          labels_raw = json.loads(os.environ.get("PR_LABELS_JSON") or "[]")
+
+          if event_action == "labeled":
+              candidate_labels = [event_label] if event_label else []
+          else:
+              candidate_labels = [item.get("name", "") for item in labels_raw]
+
+          targets = sorted({lbl for lbl in candidate_labels if LABEL_RE.fullmatch(lbl)})
+          if not targets:
+              print("No matching backport/<major>.<minor> labels; nothing to do.")
+              sys.exit(0)
+
+          def run(cmd, *, check=True, capture=False):
+              return subprocess.run(
+                  cmd,
+                  check=check,
+                  capture_output=capture,
+                  text=True,
+              )
+
+          def comment_on_pr(body):
+              run(["gh", "pr", "comment", pr_number, "--repo", repo_slug, "--body", body])
+
+          run(["git", "config", "user.name", "grafr-backport-bot"])
+          run(["git", "config", "user.email", "github-actions[bot]@users.noreply.github.com"])
+
+          parents_out = run(
+              ["git", "rev-list", "--parents", "-n", "1", merge_sha],
+              capture=True,
+          ).stdout.strip().split()
+          parent_shas = parents_out[1:]
+
+          def resolve_cherry_pick_commits():
+              if len(parent_shas) >= 2:
+                  return (["-x", "-m", "1", merge_sha], f"-m 1 {merge_sha}")
+              if pr_commit_count <= 1:
+                  return (["-x", merge_sha], merge_sha)
+
+              # Multi-commit rebase merge: verify trailing subjects match the PR commits.
+              pr_meta = json.loads(
+                  run(
+                      ["gh", "pr", "view", pr_number, "--repo", repo_slug, "--json", "commits"],
+                      capture=True,
+                  ).stdout
+              )
+              expected_headlines = [
+                  (c.get("messageHeadline") or "").strip()
+                  for c in pr_meta.get("commits", [])
+              ]
+              if len(expected_headlines) != pr_commit_count:
+                  return (None, merge_sha)
+
+              rev_res = run(
+                  ["git", "log", "--format=%H%x1f%s", "-n", str(pr_commit_count), merge_sha],
+                  capture=True,
+              )
+              entries = [
+                  line.split("\x1f", 1)
+                  for line in rev_res.stdout.splitlines()
+                  if "\x1f" in line
+              ]
+              entries.reverse()
+              actual_headlines = [subject.strip() for _, subject in entries]
+              if actual_headlines != expected_headlines:
+                  return (None, merge_sha)
+
+              shas = [sha for sha, _ in entries]
+              return (["-x", *shas], " ".join(shas))
+
+          cp_args, cp_manual = resolve_cherry_pick_commits()
+
+          for label in targets:
+              line = label.removeprefix("backport/")
+              target_branch = f"release/{line}"
+              target_ref = f"refs/remotes/origin/{target_branch}"
+              bp_branch = f"backport/pr-{pr_number}-to-{line}"
+
+              exists = run(["git", "show-ref", "--verify", "--quiet", target_ref], check=False)
+              if exists.returncode != 0:
+                  comment_on_pr(
+                      f"Cannot backport #{pr_number} to `{target_branch}`: "
+                      f"branch `origin/{target_branch}` does not exist."
+                  )
+                  continue
+
+              open_prs = json.loads(
+                  run(
+                      [
+                          "gh",
+                          "pr",
+                          "list",
+                          "--repo",
+                          repo_slug,
+                          "--state",
+                          "open",
+                          "--head",
+                          bp_branch,
+                          "--base",
+                          target_branch,
+                          "--json",
+                          "number,url",
+                      ],
+                      capture=True,
+                  ).stdout
+              )
+              if open_prs:
+                  print(f"Open backport PR already exists for {bp_branch}: {open_prs[0]['url']}")
+                  continue
+
+              if cp_args is None:
+                  comment_on_pr(
+                      f"Automatic backport of #{pr_number} to `{target_branch}` was skipped "
+                      f"because this multi-commit rebase merge could not be mapped unambiguously.\n\n"
+                      f"Please backport manually:\n"
+                      f"```sh\n"
+                      f"git fetch origin {target_branch}\n"
+                      f"git switch -c {bp_branch} origin/{target_branch}\n"
+                      f"git cherry-pick -x -S <commit-shas-from-pr-{pr_number}>\n"
+                      f"git push -u origin {bp_branch}\n"
+                      f"gh pr create --base {target_branch} --head {bp_branch} "
+                      f"--title \"[{line}] {pr_title} (backport #{pr_number})\"\n"
+                      f"```"
+                  )
+                  continue
+
+              run(["git", "checkout", "-B", bp_branch, target_ref])
+              cp_res = run(["git", "cherry-pick", *cp_args], check=False, capture=True)
+              if cp_res.returncode != 0:
+                  run(["git", "cherry-pick", "--abort"], check=False)
+                  comment_on_pr(
+                      f"Automatic backport of #{pr_number} to `{target_branch}` hit conflicts.\n\n"
+                      f"Please resolve manually:\n"
+                      f"```sh\n"
+                      f"git fetch origin main {target_branch}\n"
+                      f"git switch -c {bp_branch} origin/{target_branch}\n"
+                      f"git cherry-pick -x -S {cp_manual}\n"
+                      f"# resolve conflicts, then:\n"
+                      f"git add -A && git cherry-pick --continue\n"
+                      f"git push -u origin {bp_branch}\n"
+                      f"gh pr create --base {target_branch} --head {bp_branch} "
+                      f"--title \"[{line}] {pr_title} (backport #{pr_number})\"\n"
+                      f"```"
+                  )
+                  continue
+
+              run(["git", "push", "origin", f"HEAD:refs/heads/{bp_branch}"])
+              pr_body = (
+                  f"Backport of #{pr_number} (`{merge_sha}`) to `{target_branch}`.\n\n"
+                  f"> **Signed-commit reminder:** If `required_signatures` is enforced on "
+                  f"`{target_branch}`, use **Squash and merge** (GitHub signs the squash commit) "
+                  f"or cherry-pick locally with `git cherry-pick -x -S {cp_manual}`."
+              )
+              run(
+                  [
+                      "gh",
+                      "pr",
+                      "create",
+                      "--repo",
+                      repo_slug,
+                      "--base",
+                      target_branch,
+                      "--head",
+                      bp_branch,
+                      "--title",
+                      f"[{line}] {pr_title} (backport #{pr_number})",
+                      "--body",
+                      pr_body,
+                  ]
+              )
+          PY

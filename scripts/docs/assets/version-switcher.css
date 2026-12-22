@@ -1,0 +1,87 @@
+/* Version switcher control & status banners injected into versioned mdBook builds */
+
+#grafr-version-switcher {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-end: 0.5rem;
+}
+
+#grafr-version-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: var(--theme-popup-bg, #ffffff);
+  color: var(--fg, #333333);
+  border: 1px solid var(--theme-popup-border, #cccccc);
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 1.2rem;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 0.28rem 2rem 0.28rem 0.6rem;
+  cursor: pointer;
+  max-width: 19rem;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position:
+    calc(100% - 0.95rem) calc(50% - 0.1rem),
+    calc(100% - 0.6rem) calc(50% - 0.1rem);
+  background-size: 0.35rem 0.35rem, 0.35rem 0.35rem;
+  background-repeat: no-repeat;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+#grafr-version-select:hover {
+  background-color: var(--theme-hover, rgba(128, 128, 128, 0.12));
+  border-color: var(--icons-hover, currentColor);
+}
+
+#grafr-version-select:focus-visible {
+  outline: 2px solid var(--links, #2b79a2);
+  outline-offset: 2px;
+}
+
+.grafr-version-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.65rem;
+  margin: 0 0 1.25rem 0;
+  padding: 0.75rem 1rem;
+  border-radius: 6px;
+  border: 1px solid var(--theme-popup-border, #cccccc);
+  border-inline-start-width: 4px;
+  background-color: var(--theme-popup-bg, rgba(128, 128, 128, 0.08));
+  color: var(--fg, inherit);
+  font-size: 0.92em;
+  line-height: 1.45;
+}
+
+.grafr-version-banner a {
+  color: var(--links, #2b79a2);
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.grafr-version-banner--dev {
+  border-inline-start-color: #2b79a2;
+  background-color: rgba(43, 121, 162, 0.1);
+}
+
+.grafr-version-banner--maintained {
+  border-inline-start-color: #b7791f;
+  background-color: rgba(183, 121, 31, 0.1);
+}
+
+.grafr-version-banner--eol {
+  border-inline-start-color: #c53030;
+  background-color: rgba(197, 48, 48, 0.11);
+}
+
+@media (max-width: 640px) {
+  #grafr-version-select {
+    max-width: 11rem;
+    font-size: 1.1rem;
+    padding: 0.24rem 1.7rem 0.24rem 0.45rem;
+  }
+}

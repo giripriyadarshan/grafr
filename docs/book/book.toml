@@ -13,8 +13,8 @@ create-missing = false
 default-theme = "light"
 preferred-dark-theme = "navy"
 git-repository-url = "https://github.com/giripriyadarshan/grafr"
-edit-url-template = "https://github.com/giripriyadarshan/grafr/edit/main/docs/book/src/{path}"
-site-url = "/grafr/"
+edit-url-template = "https://github.com/giripriyadarshan/grafr/edit/main/docs/book/{path}"
+site-url = "/"
 
 [output.html.fold]
 enable = true
