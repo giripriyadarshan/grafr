@@ -259,7 +259,11 @@ pub fn enrichment_system_prompt() -> &'static str {
      CRITICAL RULES: \
      1. Never invent structural OWL/RDFS metamodel classes; only induce business SKOS Domain Concepts and Semantic Bindings. \
      2. Always reuse slugs from `existing_concepts` (the suffix after `urn:grafr:concept:`) whenever an existing Domain Concept fits, before proposing any new concept. \
-     3. Return strictly valid JSON matching the requested structured output schema with `proposed_concepts` and `proposed_bindings`."
+     3. For complex codebases, organize concepts into a 2–3 level SKOS capability tree using `broader_slugs` (from broad business capability areas down to focused sub-capabilities). \
+     4. Write crisp, jargon-free plain-English `definition`s for each `DomainConcept` that a non-technical project manager can immediately understand. \
+     5. Write plain-English `rationale`s on each `SemanticBinding` describing the concrete business responsibility of that specific entity (do not merely repeat the concept label). \
+     6. Ground your definitions and rationales in each entity's `doc_summary` (when present) together with its signature and resolved relations. \
+     7. Return strictly valid JSON matching the requested structured output schema with `proposed_concepts` and `proposed_bindings`."
 }
 
 pub fn enrichment_user_prompt(request: &EnrichmentRequest) -> String {

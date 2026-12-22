@@ -6,8 +6,8 @@ use std::fs;
 use std::path::Path;
 
 use grafr_core::iri::{
-    GR_NAMESPACE, GraphKind, PROV_NAMESPACE, RDF_TYPE_IRI, SHACL_NAMESPACE, SKOS_NAMESPACE,
-    code_entity_iri, domain_concept_iri, normalize_repo_path,
+    GR_NAMESPACE, GraphKind, PROV_NAMESPACE, RDF_TYPE_IRI, RDFS_NAMESPACE, SHACL_NAMESPACE,
+    SKOS_NAMESPACE, code_entity_iri, domain_concept_iri, normalize_repo_path,
 };
 use grafr_core::rdf::parse_canonical_turtle;
 use grafr_core::store::GrafrStore;
@@ -47,6 +47,8 @@ pub struct ContextBindingSummary {
     pub interface_fingerprint: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attributed_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +61,12 @@ pub struct ContextEntitySummary {
     pub visibility: String,
     pub signature: String,
     pub interface_fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
     pub architectural_roles: Vec<String>,
     pub contract_keys: Vec<String>,
     pub semantic_bindings: Vec<ContextBindingSummary>,
@@ -668,6 +676,7 @@ fn build_bindings_by_entity(
     let p_drift = format!("{GR_NAMESPACE}driftState");
     let p_fp = format!("{GR_NAMESPACE}interfaceFingerprint");
     let p_attr = format!("{PROV_NAMESPACE}wasAttributedTo");
+    let p_comment = format!("{RDFS_NAMESPACE}comment");
 
     #[derive(Default)]
     struct RawBind {
@@ -678,6 +687,7 @@ fn build_bindings_by_entity(
         drift: Option<String>,
         fp: Option<String>,
         attributed_to: Option<String>,
+        rationale: Option<String>,
     }
 
     let mut raw_map: BTreeMap<String, RawBind> = BTreeMap::new();
@@ -713,10 +723,17 @@ fn build_bindings_by_entity(
             if let Term::Literal(ref lit) = t.object {
                 raw_map.entry(b_iri).or_default().fp = Some(lit.value().to_string());
             }
-        } else if p == p_attr
-            && let Term::NamedNode(ref o) = t.object
+        } else if p == p_attr {
+            if let Term::NamedNode(ref o) = t.object {
+                raw_map.entry(b_iri).or_default().attributed_to = Some(o.as_str().to_string());
+            }
+        } else if p == p_comment
+            && let Term::Literal(ref lit) = t.object
         {
-            raw_map.entry(b_iri).or_default().attributed_to = Some(o.as_str().to_string());
+            let text = lit.value().trim();
+            if !text.is_empty() {
+                raw_map.entry(b_iri).or_default().rationale = Some(text.to_string());
+            }
         }
     }
 
@@ -740,6 +757,7 @@ fn build_bindings_by_entity(
                 drift_state: raw.drift.unwrap_or_else(|| "verified".to_string()),
                 interface_fingerprint: raw.fp.unwrap_or_default(),
                 attributed_to: raw.attributed_to,
+                rationale: raw.rationale,
             });
     }
     by_entity
@@ -757,6 +775,9 @@ struct RawActualEntity {
     visibility: String,
     signature: String,
     interface_fingerprint: String,
+    doc_summary: Option<String>,
+    start_line: Option<u32>,
+    end_line: Option<u32>,
     roles: BTreeSet<String>,
     contract_keys: BTreeSet<String>,
 }
@@ -772,6 +793,9 @@ impl RawActualEntity {
             visibility: self.visibility.clone(),
             signature: self.signature.clone(),
             interface_fingerprint: self.interface_fingerprint.clone(),
+            doc_summary: self.doc_summary.clone(),
+            start_line: self.start_line,
+            end_line: self.end_line,
             architectural_roles: self.roles.iter().cloned().collect(),
             contract_keys: self.contract_keys.iter().cloned().collect(),
             semantic_bindings,
@@ -806,6 +830,9 @@ impl GraphNeighborhoodSnapshot {
         let p_lang = format!("{GR_NAMESPACE}language");
         let p_vis = format!("{GR_NAMESPACE}visibility");
         let p_sig = format!("{GR_NAMESPACE}signature");
+        let p_doc_summary = format!("{GR_NAMESPACE}docSummary");
+        let p_start_line = format!("{GR_NAMESPACE}startLine");
+        let p_end_line = format!("{GR_NAMESPACE}endLine");
         let p_fp = format!("{GR_NAMESPACE}interfaceFingerprint");
         let p_role = format!("{GR_NAMESPACE}hasRole");
         let p_contract = format!("{GR_NAMESPACE}contractKey");
@@ -948,6 +975,21 @@ impl GraphNeighborhoodSnapshot {
             } else if p == p_sig {
                 if let Term::Literal(ref lit) = t.object {
                     ent.signature = lit.value().to_string();
+                }
+            } else if p == p_doc_summary {
+                if let Term::Literal(ref lit) = t.object {
+                    let text = lit.value().trim();
+                    if !text.is_empty() {
+                        ent.doc_summary = Some(text.to_string());
+                    }
+                }
+            } else if p == p_start_line {
+                if let Term::Literal(ref lit) = t.object {
+                    ent.start_line = lit.value().parse::<u32>().ok();
+                }
+            } else if p == p_end_line {
+                if let Term::Literal(ref lit) = t.object {
+                    ent.end_line = lit.value().parse::<u32>().ok();
                 }
             } else if p == p_fp {
                 if let Term::Literal(ref lit) = t.object {

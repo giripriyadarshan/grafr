@@ -6,7 +6,10 @@ use crate::contracts::extract_embedded_sql_contracts;
 use crate::languages::queries::{
     apply_custom_scm_queries, bundled_sql_query, collect_bundled_query_index,
 };
-use crate::languages::{blake3_digest, node_text, normalize_code_fragment};
+use crate::languages::{
+    blake3_digest, byte_span_to_lines, extract_leading_doc_comment, extract_module_doc_comment,
+    node_text, normalize_code_fragment, source_line_count,
+};
 use crate::model::{
     ContractPolarity, ContractRecord, EntityKind, ExtractedEntity, ExtractedFile, FileKind,
     Visibility,
@@ -133,7 +136,11 @@ pub fn extract_sql_with_queries(
     items.sort_by_key(|item| item.span);
     let mut spans = Vec::with_capacity(items.len());
     let mut entities = Vec::with_capacity(items.len());
-    for item in items {
+    for mut item in items {
+        let (start_line, end_line) = byte_span_to_lines(source, item.span);
+        item.entity.start_line = start_line;
+        item.entity.end_line = end_line;
+        item.entity.doc_summary = extract_leading_doc_comment(source, item.span.0, FileKind::Sql);
         spans.push(item.span);
         entities.push(item.entity);
     }
@@ -157,6 +164,8 @@ pub fn extract_sql_with_queries(
         has_parse_error,
         module_signature: format!("module {repo_rel_path}"),
         module_body_digest: blake3_digest(&normalized_file),
+        module_doc_summary: extract_module_doc_comment(source, FileKind::Sql),
+        line_count: source_line_count(source),
         imports: Vec::new(),
         entities,
         manifest: None,
@@ -190,6 +199,9 @@ fn build_datastore_item(
             kind: EntityKind::DataStore,
             visibility: Visibility::Public,
             body_digest: blake3_digest(&signature),
+            start_line: 1,
+            end_line: 1,
+            doc_summary: None,
             signature,
             references: Vec::new(),
             local_var_types: Vec::new(),
@@ -218,6 +230,9 @@ fn build_dml_callable_item(
             kind: EntityKind::Callable,
             visibility: Visibility::Public,
             body_digest: blake3_digest(&norm_stmt),
+            start_line: 1,
+            end_line: 1,
+            doc_summary: None,
             signature: norm_stmt,
             references: Vec::new(),
             local_var_types: Vec::new(),
