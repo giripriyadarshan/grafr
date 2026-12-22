@@ -3340,3 +3340,89 @@ async fn entity_source_blocks_path_traversal_and_symlink_escape_with_403() {
     .await;
     let _ = tokio::time::timeout(Duration::from_secs(3), daemon_task).await;
 }
+
+#[tokio::test]
+async fn unmapped_cluster_level2_excludes_modules_whose_child_symbols_are_all_bound() {
+    let ws = TestWorkspace::new().expect("create workspace");
+    let repo = ws.repo();
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"unmapped-l2-test\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file(
+        "src/mapped.rs",
+        "pub fn alpha() -> i32 { 1 }\npub fn beta() -> i32 { 2 }\n",
+    );
+    repo.write_file("src/unmapped.rs", "pub fn orphan() -> i32 { 3 }\n");
+    repo.run_grafr(&["init"]).assert_success();
+
+    let serve_json = repo
+        .run_grafr(&["serve", "--no-open", "--json"])
+        .assert_success()
+        .stdout_json();
+    let port = serve_json["port"].as_u64().expect("port") as u16;
+    let meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("daemon.json");
+    let token = meta["token"].as_str().expect("token");
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::new();
+    let cookie = format!("grafr_session={token}");
+
+    // Bind both child symbols of `src/mapped.rs`, leaving the wrapper Module IRI unbound (matching
+    // `grafr enrich` behavior) and leaving `src/unmapped.rs#orphan` unbound.
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:vocabulary> {
+                <urn:grafr:concept:core> a skos:Concept ;
+                    skos:prefLabel "Core" ;
+                    gr:curationState "inferred" .
+            }
+            GRAPH <urn:grafr:graph:semantic> {
+                <urn:grafr:binding:alpha> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:src/mapped.rs#alpha> ;
+                    gr:boundConcept <urn:grafr:concept:core> ;
+                    gr:curationState "inferred" ;
+                    gr:driftState "verified" .
+                <urn:grafr:binding:beta> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:src/mapped.rs#beta> ;
+                    gr:boundConcept <urn:grafr:concept:core> ;
+                    gr:curationState "inferred" ;
+                    gr:driftState "verified" .
+            }
+        }
+        "#,
+    ])
+    .assert_success();
+
+    let res = client
+        .get(format!(
+            "{base}/api/v1/graph/hierarchy?level=2&lens=domain&parent=urn:grafr:cluster:unmapped:src"
+        ))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .expect("GET unmapped L2 hierarchy");
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    let body: serde_json::Value = res.json().await.expect("unmapped L2 JSON");
+    let in_scope_ids: Vec<&str> = body["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .filter(|n| n["in_parent_scope"].as_bool() == Some(true))
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    assert!(
+        in_scope_ids.contains(&"urn:grafr:entity:src/unmapped.rs"),
+        "expected genuinely unmapped module in scope, got {in_scope_ids:?}"
+    );
+    assert!(
+        !in_scope_ids.contains(&"urn:grafr:entity:src/mapped.rs"),
+        "fully-mapped module must NOT appear inside unmapped cluster scope, got {in_scope_ids:?}"
+    );
+}

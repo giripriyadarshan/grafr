@@ -273,6 +273,10 @@ pub struct SemanticEnrichRequest {
     pub module_prefix: Option<String>,
     #[serde(default)]
     pub drifted_only: bool,
+    #[serde(default)]
+    pub unmapped_only: bool,
+    #[serde(default)]
+    pub batch_size: Option<usize>,
 }
 
 pub async fn enrich_semantics(
@@ -288,6 +292,8 @@ pub async fn enrich_semantics(
         surface: EnrichmentSurface::HttpApi,
         module_prefix: req.module_prefix,
         drifted_only: req.drifted_only,
+        unmapped_only: req.unmapped_only,
+        batch_size: req.batch_size,
         dry_run: req.dry_run,
     };
 

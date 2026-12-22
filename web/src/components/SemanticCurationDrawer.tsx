@@ -33,6 +33,7 @@ export function SemanticCurationDrawer({
 }: SemanticCurationDrawerProps) {
   const [modulePrefix, setModulePrefix] = useState('');
   const [driftedOnly, setDriftedOnly] = useState(false);
+  const [unmappedOnly, setUnmappedOnly] = useState(false);
   const [provider, setProvider] = useState('');
   const [model, setModel] = useState('');
 
@@ -66,6 +67,7 @@ export function SemanticCurationDrawer({
         dry_run: dryRun,
         module_prefix: modulePrefix.trim() || undefined,
         drifted_only: driftedOnly || undefined,
+        unmapped_only: unmappedOnly || undefined,
         provider: provider.trim() || undefined,
         model: model.trim() || undefined,
       });
@@ -191,9 +193,27 @@ export function SemanticCurationDrawer({
           <input
             type="checkbox"
             checked={driftedOnly}
-            onChange={(e) => setDriftedOnly(e.target.checked)}
+            onChange={(e) => {
+              setDriftedOnly(e.target.checked);
+              if (e.target.checked) {
+                setUnmappedOnly(false);
+              }
+            }}
           />
           <span>Enrich drifted entities only</span>
+        </label>
+        <label className="filter-toggle">
+          <input
+            type="checkbox"
+            checked={unmappedOnly}
+            onChange={(e) => {
+              setUnmappedOnly(e.target.checked);
+              if (e.target.checked) {
+                setDriftedOnly(false);
+              }
+            }}
+          />
+          <span>Enrich unmapped entities only</span>
         </label>
 
         {isCliOnlySelection && (
@@ -239,8 +259,11 @@ export function SemanticCurationDrawer({
               ({lastEnrich.provider} / {lastEnrich.model})
             </div>
             <div>
-              Entities: {lastEnrich.entities_count} · Existing Concepts:{' '}
-              {lastEnrich.existing_concepts_count}
+              Entities: {lastEnrich.entities_count}
+              {lastEnrich.batches_count && lastEnrich.batches_count > 1
+                ? ` (${lastEnrich.batches_count} batches)`
+                : ''}{' '}
+              · Existing Concepts: {lastEnrich.existing_concepts_count}
             </div>
             <div>
               Tokens: <strong>{lastEnrich.usage.total_tokens}</strong> (
@@ -253,6 +276,9 @@ export function SemanticCurationDrawer({
                 {lastEnrich.proposed_bindings_written} bindings written (Curated protected:{' '}
                 {lastEnrich.skipped_curated_concepts} concepts,{' '}
                 {lastEnrich.skipped_curated_bindings} bindings)
+                {lastEnrich.unbound_entities_remaining && lastEnrich.unbound_entities_remaining > 0
+                  ? ` · ${lastEnrich.unbound_entities_remaining} unbound remaining`
+                  : ''}
               </div>
             )}
           </div>

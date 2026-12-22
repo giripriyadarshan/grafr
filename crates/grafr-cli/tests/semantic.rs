@@ -2750,3 +2750,191 @@ fn doc_summary_flows_into_enrichment_request_and_binding_rationale_surfaces_in_s
         Some("Deterministic binding for authorize_hold")
     );
 }
+
+#[test]
+fn batched_enrichment_carries_forward_concepts_and_unmapped_only_resumes_remaining_entities() {
+    use grafr_core::adapters::{
+        BoxFuture, DomainConceptProposal, EnrichmentRequest, EnrichmentResponse, LlmProvider,
+        LlmProviderError, SemanticBindingProposal, TokenUsage,
+    };
+    use grafr_core::daemon::client::DaemonClient;
+    use grafr_semantic::backend::SemanticBackend;
+    use grafr_semantic::enrich::{EnrichOptions, run_enrichment};
+    use grafr_test_support::InMemorySecretStore;
+    use std::sync::Mutex;
+
+    struct BatchRecordingLlm {
+        requests: Mutex<Vec<EnrichmentRequest>>,
+    }
+
+    impl LlmProvider for BatchRecordingLlm {
+        fn provider_name(&self) -> &str {
+            "fake-offline"
+        }
+
+        fn model_name(&self) -> &str {
+            "batch-recorder-v1"
+        }
+
+        fn estimate_tokens(&self, request: &EnrichmentRequest) -> TokenUsage {
+            TokenUsage {
+                input_tokens: 10 + request.entities.len() as u64 * 5,
+                output_tokens: request.entities.len() as u64 * 10,
+            }
+        }
+
+        fn induce_domain_semantics<'a>(
+            &'a self,
+            request: &'a EnrichmentRequest,
+        ) -> BoxFuture<'a, Result<EnrichmentResponse, LlmProviderError>> {
+            self.requests.lock().unwrap().push(request.clone());
+            let batch_num = self.requests.lock().unwrap().len();
+            let slug = if batch_num == 1 {
+                "billing-core"
+            } else {
+                "orders-core"
+            };
+            let label = if batch_num == 1 {
+                "Billing Core"
+            } else {
+                "Orders Core"
+            };
+            let proposed_concepts = vec![DomainConceptProposal {
+                slug: slug.to_string(),
+                pref_label: label.to_string(),
+                alt_labels: vec![],
+                broader_slugs: vec![],
+                definition: Some(format!("Business capability for {label}.")),
+            }];
+            let proposed_bindings = request
+                .entities
+                .iter()
+                .map(|e| SemanticBindingProposal {
+                    subject_entity_iri: e.entity_iri.clone(),
+                    concept_slug: slug.to_string(),
+                    rationale: Some(format!("Handles {}", e.qualified_name)),
+                })
+                .collect();
+            let usage = self.estimate_tokens(request);
+            Box::pin(async move {
+                Ok(EnrichmentResponse {
+                    proposed_concepts,
+                    proposed_bindings,
+                    usage,
+                })
+            })
+        }
+    }
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"batch-enrich-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file(
+        "src/a_billing.rs",
+        "pub fn bill_one() -> i32 { 1 }\npub fn bill_two() -> i32 { 2 }\n",
+    );
+    repo.write_file(
+        "src/b_orders.rs",
+        "pub fn order_one() -> i32 { 1 }\npub fn order_two() -> i32 { 2 }\n",
+    );
+    repo.run_grafr(&["init"]).assert_success();
+
+    let client = DaemonClient::for_worktree(repo.path());
+    let backend = SemanticBackend::Daemon {
+        client: &client,
+        daemon_exe: ws.grafr_bin(),
+    };
+    let secrets = InMemorySecretStore::new();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+
+    // 1. Combining `drifted_only` and `unmapped_only` is rejected explicitly.
+    let conflict_llm = BatchRecordingLlm {
+        requests: Mutex::new(Vec::new()),
+    };
+    let conflict = rt.block_on(run_enrichment(
+        repo.path(),
+        &backend,
+        &EnrichOptions {
+            drifted_only: true,
+            unmapped_only: true,
+            ..EnrichOptions::default()
+        },
+        &secrets,
+        Some(&conflict_llm),
+    ));
+    assert!(
+        conflict.is_err(),
+        "drifted_only + unmapped_only must be rejected"
+    );
+
+    // 2. Module-aligned batching with batch_size=2 runs 3 batches (Cargo.toml, a_billing.rs, b_orders.rs)
+    // and carries concepts induced in batch 1 into `existing_concepts` of batch 2+.
+    let llm = BatchRecordingLlm {
+        requests: Mutex::new(Vec::new()),
+    };
+    let report = rt
+        .block_on(run_enrichment(
+            repo.path(),
+            &backend,
+            &EnrichOptions {
+                batch_size: Some(2),
+                ..EnrichOptions::default()
+            },
+            &secrets,
+            Some(&llm),
+        ))
+        .expect("batched enrichment");
+    assert_eq!(report.batches_count, 3);
+    assert_eq!(report.entities_count, 5);
+    assert_eq!(report.proposed_bindings_written, 5);
+    assert_eq!(report.unbound_entities_remaining, 0);
+
+    let recorded = llm.requests.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[0].entities.len(), 1); // Cargo.toml
+    assert_eq!(recorded[1].entities.len(), 2); // src/a_billing.rs kept together
+    assert_eq!(recorded[2].entities.len(), 2); // src/b_orders.rs kept together
+    assert!(
+        recorded[1]
+            .existing_concepts
+            .iter()
+            .any(|c| c.concept_iri == "urn:grafr:concept:billing-core"),
+        "batch 2 must receive concepts induced by batch 1"
+    );
+
+    // 3. Add one new file and verify `--unmapped-only` sends ONLY the newly added entity.
+    repo.write_file("src/c_refunds.rs", "pub fn refund_one() -> i32 { 1 }\n");
+    let resume_llm = BatchRecordingLlm {
+        requests: Mutex::new(Vec::new()),
+    };
+    let resume_report = rt
+        .block_on(run_enrichment(
+            repo.path(),
+            &backend,
+            &EnrichOptions {
+                unmapped_only: true,
+                batch_size: Some(10),
+                ..EnrichOptions::default()
+            },
+            &secrets,
+            Some(&resume_llm),
+        ))
+        .expect("unmapped_only enrichment");
+    assert_eq!(resume_report.entities_count, 1);
+    assert_eq!(resume_report.batches_count, 1);
+    assert_eq!(resume_report.proposed_bindings_written, 1);
+    assert_eq!(resume_report.unbound_entities_remaining, 0);
+
+    let resume_recorded = resume_llm.requests.lock().unwrap().clone();
+    assert_eq!(resume_recorded.len(), 1);
+    assert_eq!(
+        resume_recorded[0].entities[0].entity_iri,
+        "urn:grafr:entity:src/c_refunds.rs#refund_one"
+    );
+}

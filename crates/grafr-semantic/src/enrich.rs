@@ -12,7 +12,7 @@ use grafr_core::adapters::{
 use grafr_core::config::GrafrConfig;
 use grafr_core::iri::{
     GR_NAMESPACE, GraphKind, PROV_NAMESPACE, RDF_TYPE_IRI, RDFS_NAMESPACE, SKOS_NAMESPACE,
-    domain_concept_iri, gr_node, normalize_repo_path, semantic_binding_iri,
+    domain_concept_iri, gr_node, module_iri, normalize_repo_path, semantic_binding_iri,
 };
 use grafr_core::rdf::cmp_triples;
 use grafr_kernel::curation::{
@@ -32,6 +32,10 @@ use crate::providers::{
     estimate_request_tokens, resolve_provider_base_url,
 };
 
+/// Default maximum number of Code Entities submitted per LLM enrichment batch so large
+/// repositories do not silently truncate partway through the alphabet.
+pub const DEFAULT_ENRICH_BATCH_SIZE: usize = 60;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EnrichOptions {
     pub provider_override: Option<String>,
@@ -43,6 +47,10 @@ pub struct EnrichOptions {
     pub surface: EnrichmentSurface,
     pub module_prefix: Option<String>,
     pub drifted_only: bool,
+    #[serde(default)]
+    pub unmapped_only: bool,
+    #[serde(default)]
+    pub batch_size: Option<usize>,
     pub dry_run: bool,
 }
 
@@ -74,6 +82,10 @@ pub struct EnrichReport {
     pub credential_configured: bool,
     pub entities_count: usize,
     pub existing_concepts_count: usize,
+    #[serde(default)]
+    pub batches_count: usize,
+    #[serde(default)]
+    pub unbound_entities_remaining: usize,
     pub proposed_concepts_written: usize,
     pub proposed_bindings_written: usize,
     pub skipped_curated_concepts: usize,
@@ -100,6 +112,12 @@ pub async fn run_enrichment(
     secret_store: &dyn SecretStore,
     injected_provider: Option<&dyn LlmProvider>,
 ) -> Result<EnrichReport, SemanticError> {
+    if options.drifted_only && options.unmapped_only {
+        return Err(SemanticError::InvalidInput(
+            "`--drifted-only` and `--unmapped-only` cannot be combined".to_string(),
+        ));
+    }
+
     let config_path = worktree_root.join(".grafr/config.toml");
     let config = if config_path.is_file() {
         GrafrConfig::load(&config_path)?
@@ -264,14 +282,39 @@ pub async fn run_enrichment(
     let slice = prepare_enrichment_slice(worktree_root, backend, options)?;
     let entities_count = slice.request.entities.len();
     let existing_concepts_count = slice.request.existing_concepts.len();
+    let effective_batch_size = options
+        .batch_size
+        .unwrap_or(DEFAULT_ENRICH_BATCH_SIZE)
+        .max(1);
+    let batches = partition_enrichment_batches(&slice.request.entities, effective_batch_size);
+    let batches_count = batches.len();
 
-    let estimated_usage = match use_injected {
-        Some(p) => p.estimate_tokens(&slice.request),
-        None => estimate_request_tokens(&slice.request),
+    let estimated_usage = if batches.is_empty() {
+        match use_injected {
+            Some(p) => p.estimate_tokens(&slice.request),
+            None => estimate_request_tokens(&slice.request),
+        }
+    } else {
+        batches.iter().fold(TokenUsage::default(), |acc, batch| {
+            let batch_req = EnrichmentRequest {
+                existing_concepts: slice.request.existing_concepts.clone(),
+                entities: batch.clone(),
+            };
+            let usage = match use_injected {
+                Some(p) => p.estimate_tokens(&batch_req),
+                None => estimate_request_tokens(&batch_req),
+            };
+            TokenUsage {
+                input_tokens: acc.input_tokens.saturating_add(usage.input_tokens),
+                output_tokens: acc.output_tokens.saturating_add(usage.output_tokens),
+            }
+        })
     };
     let estimated_cost = estimate_cost_usd(&provider_name, &model_name, estimated_usage);
 
     if options.dry_run {
+        let unbound_entities_remaining =
+            count_unbound_entities(&slice.request.entities, &slice.semantic_triples);
         return Ok(EnrichReport {
             dry_run: true,
             provider: provider_name,
@@ -281,6 +324,8 @@ pub async fn run_enrichment(
             credential_configured,
             entities_count,
             existing_concepts_count,
+            batches_count,
+            unbound_entities_remaining,
             proposed_concepts_written: 0,
             proposed_bindings_written: 0,
             skipped_curated_concepts: 0,
@@ -290,10 +335,8 @@ pub async fn run_enrichment(
         });
     }
 
-    let response = if let Some(injected) = use_injected {
-        injected.induce_domain_semantics(&slice.request).await?
-    } else {
-        let live_provider = build_live_llm_provider_for_surface(
+    let live_provider = if use_injected.is_none() {
+        Some(build_live_llm_provider_for_surface(
             options.surface,
             &provider_name,
             &model_name,
@@ -301,40 +344,113 @@ pub async fn run_enrichment(
             cli_command_trimmed,
             worktree_root,
             secret_store,
-        )?;
-        if slice.request.entities.is_empty() {
-            EnrichmentResponse {
-                proposed_concepts: Vec::new(),
-                proposed_bindings: Vec::new(),
-                usage: TokenUsage::default(),
-            }
-        } else {
-            live_provider
-                .induce_domain_semantics(&slice.request)
-                .await?
-        }
+        )?)
+    } else {
+        None
     };
 
-    validate_enrichment_response(
-        &provider_name,
-        &slice.all_actual_fingerprints,
-        &slice.request.existing_concepts,
-        &response,
-    )?;
-
     let agent_iri = provenance_agent_iri(&provider_name, &model_name);
-    let outcome = apply_inferred_proposals_to_triples(
-        &slice.vocab_triples,
-        &slice.semantic_triples,
-        &slice.all_actual_fingerprints,
-        &response.proposed_concepts,
-        &response.proposed_bindings,
-        &agent_iri,
-    );
+    let mut vocab_triples = slice.vocab_triples;
+    let mut semantic_triples = slice.semantic_triples;
+    let mut existing_concepts = slice.request.existing_concepts.clone();
+    let mut total_usage = TokenUsage::default();
+    let mut concepts_written = 0usize;
+    let mut bindings_written = 0usize;
+    let mut skipped_curated_concepts = 0usize;
+    let mut skipped_curated_bindings = 0usize;
 
-    backend.commit_vocabulary_and_semantic(&outcome.vocab_triples, &outcome.semantic_triples)?;
+    if batches.is_empty() {
+        if let Some(injected) = use_injected {
+            let response = injected.induce_domain_semantics(&slice.request).await?;
+            validate_enrichment_response(
+                &provider_name,
+                &slice.all_actual_fingerprints,
+                &existing_concepts,
+                &response,
+            )?;
+            let outcome = apply_inferred_proposals_to_triples(
+                &vocab_triples,
+                &semantic_triples,
+                &slice.all_actual_fingerprints,
+                &response.proposed_concepts,
+                &response.proposed_bindings,
+                &agent_iri,
+            );
+            backend.commit_vocabulary_and_semantic(
+                &outcome.vocab_triples,
+                &outcome.semantic_triples,
+            )?;
+            vocab_triples = outcome.vocab_triples;
+            semantic_triples = outcome.semantic_triples;
+            total_usage = response.usage;
+            concepts_written = outcome.concepts_written;
+            bindings_written = outcome.bindings_written;
+            skipped_curated_concepts = outcome.skipped_curated_concepts;
+            skipped_curated_bindings = outcome.skipped_curated_bindings;
+        }
+    } else {
+        for (batch_idx, batch_entities) in batches.into_iter().enumerate() {
+            if options.surface == EnrichmentSurface::Cli && batches_count > 1 {
+                eprintln!(
+                    "[grafr enrich] batch {}/{} ({} entities)...",
+                    batch_idx + 1,
+                    batches_count,
+                    batch_entities.len()
+                );
+            }
+            let batch_req = EnrichmentRequest {
+                existing_concepts: existing_concepts.clone(),
+                entities: batch_entities,
+            };
+            let response = if let Some(injected) = use_injected {
+                injected.induce_domain_semantics(&batch_req).await?
+            } else {
+                live_provider
+                    .as_deref()
+                    .expect("live_provider built when use_injected is None")
+                    .induce_domain_semantics(&batch_req)
+                    .await?
+            };
+            validate_enrichment_response(
+                &provider_name,
+                &slice.all_actual_fingerprints,
+                &existing_concepts,
+                &response,
+            )?;
+            let outcome = apply_inferred_proposals_to_triples(
+                &vocab_triples,
+                &semantic_triples,
+                &slice.all_actual_fingerprints,
+                &response.proposed_concepts,
+                &response.proposed_bindings,
+                &agent_iri,
+            );
+            backend.commit_vocabulary_and_semantic(
+                &outcome.vocab_triples,
+                &outcome.semantic_triples,
+            )?;
+            vocab_triples = outcome.vocab_triples;
+            semantic_triples = outcome.semantic_triples;
+            existing_concepts = parse_existing_domain_concepts(&vocab_triples);
+            total_usage.input_tokens = total_usage
+                .input_tokens
+                .saturating_add(response.usage.input_tokens);
+            total_usage.output_tokens = total_usage
+                .output_tokens
+                .saturating_add(response.usage.output_tokens);
+            concepts_written = concepts_written.saturating_add(outcome.concepts_written);
+            bindings_written = bindings_written.saturating_add(outcome.bindings_written);
+            skipped_curated_concepts =
+                skipped_curated_concepts.saturating_add(outcome.skipped_curated_concepts);
+            skipped_curated_bindings =
+                skipped_curated_bindings.saturating_add(outcome.skipped_curated_bindings);
+        }
+    }
 
-    let final_cost = estimate_cost_usd(&provider_name, &model_name, response.usage);
+    let _ = vocab_triples;
+    let unbound_entities_remaining =
+        count_unbound_entities(&slice.request.entities, &semantic_triples);
+    let final_cost = estimate_cost_usd(&provider_name, &model_name, total_usage);
     Ok(EnrichReport {
         dry_run: false,
         provider: provider_name,
@@ -344,11 +460,13 @@ pub async fn run_enrichment(
         credential_configured: true,
         entities_count,
         existing_concepts_count,
-        proposed_concepts_written: outcome.concepts_written,
-        proposed_bindings_written: outcome.bindings_written,
-        skipped_curated_concepts: outcome.skipped_curated_concepts,
-        skipped_curated_bindings: outcome.skipped_curated_bindings,
-        usage: response.usage.into(),
+        batches_count,
+        unbound_entities_remaining,
+        proposed_concepts_written: concepts_written,
+        proposed_bindings_written: bindings_written,
+        skipped_curated_concepts,
+        skipped_curated_bindings,
+        usage: total_usage.into(),
         estimated_cost_usd: final_cost,
     })
 }
@@ -515,6 +633,14 @@ fn prepare_enrichment_slice(
         entities.retain(|e| drifted_entities.contains(&e.entity_iri));
     }
 
+    if options.unmapped_only {
+        let bound_entities = collect_bound_subject_entities(&semantic_triples);
+        entities.retain(|e| {
+            !bound_entities.contains(&e.entity_iri)
+                && !bound_entities.contains(module_iri(&e.repo_path).as_str())
+        });
+    }
+
     Ok(PreparedEnrichmentSlice {
         request: EnrichmentRequest {
             existing_concepts,
@@ -524,6 +650,75 @@ fn prepare_enrichment_slice(
         vocab_triples,
         semantic_triples,
     })
+}
+
+fn collect_bound_subject_entities(semantic_triples: &[Triple]) -> BTreeSet<String> {
+    let subject_pred = format!("{GR_NAMESPACE}subjectEntity");
+    let mut out = BTreeSet::new();
+    for t in semantic_triples {
+        if t.predicate.as_str() == subject_pred
+            && let Term::NamedNode(o) = &t.object
+        {
+            out.insert(o.as_str().to_string());
+        }
+    }
+    out
+}
+
+fn count_unbound_entities(
+    entities: &[EnrichmentEntityInput],
+    semantic_triples: &[Triple],
+) -> usize {
+    let bound_entities = collect_bound_subject_entities(semantic_triples);
+    entities
+        .iter()
+        .filter(|e| {
+            !bound_entities.contains(&e.entity_iri)
+                && !bound_entities.contains(module_iri(&e.repo_path).as_str())
+        })
+        .count()
+}
+
+/// Groups entities by `repo_path` and packs whole files deterministically into batches of at
+/// most `max_batch_size` (splitting single files larger than `max_batch_size` into chunks).
+pub fn partition_enrichment_batches(
+    entities: &[EnrichmentEntityInput],
+    max_batch_size: usize,
+) -> Vec<Vec<EnrichmentEntityInput>> {
+    if entities.is_empty() {
+        return Vec::new();
+    }
+    let limit = max_batch_size.max(1);
+    let mut by_file: BTreeMap<String, Vec<EnrichmentEntityInput>> = BTreeMap::new();
+    for entity in entities {
+        by_file
+            .entry(entity.repo_path.clone())
+            .or_default()
+            .push(entity.clone());
+    }
+
+    let mut batches: Vec<Vec<EnrichmentEntityInput>> = Vec::new();
+    let mut current: Vec<EnrichmentEntityInput> = Vec::new();
+    for (_, mut file_entities) in by_file {
+        file_entities.sort_by(|a, b| a.entity_iri.cmp(&b.entity_iri));
+        if file_entities.len() > limit {
+            if !current.is_empty() {
+                batches.push(std::mem::take(&mut current));
+            }
+            for chunk in file_entities.chunks(limit) {
+                batches.push(chunk.to_vec());
+            }
+            continue;
+        }
+        if !current.is_empty() && current.len() + file_entities.len() > limit {
+            batches.push(std::mem::take(&mut current));
+        }
+        current.extend(file_entities);
+    }
+    if !current.is_empty() {
+        batches.push(current);
+    }
+    batches
 }
 
 fn collect_drifted_subject_entities(semantic_triples: &[Triple]) -> BTreeSet<String> {

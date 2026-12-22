@@ -2161,6 +2161,7 @@ fn module_matches_parent_cluster(
     snap: &WorkspaceGraphSnapshot,
     mod_iri: &str,
     parent: &str,
+    include_utilities: bool,
 ) -> bool {
     if mod_iri == parent {
         return true;
@@ -2185,11 +2186,22 @@ fn module_matches_parent_cluster(
         .or_else(|| parent.strip_prefix("urn:grafr:cluster:boundary:"))
     {
         return snap.entities.get(mod_iri).is_some_and(|m| {
-            top_level_group_for_path(&m.repo_path) == dir
-                && (!parent.starts_with("urn:grafr:cluster:unmapped:")
-                    || check_entities
-                        .iter()
-                        .any(|e| !snap.bindings_by_entity.contains_key(e)))
+            if top_level_group_for_path(&m.repo_path) != dir {
+                return false;
+            }
+            if !parent.starts_with("urn:grafr:cluster:unmapped:") {
+                return true;
+            }
+            if snap.bindings_by_entity.contains_key(mod_iri) {
+                return false;
+            }
+            match snap.module_children.get(mod_iri) {
+                Some(kids) if !kids.is_empty() => kids.iter().any(|k| {
+                    (include_utilities || !snap.utility_entities.contains(k))
+                        && !snap.bindings_by_entity.contains_key(k)
+                }),
+                _ => true,
+            }
         });
     }
 
@@ -2206,7 +2218,7 @@ fn module_matches_parent_cluster(
     // Fallback: treat `parent` as a repository directory prefix or concept slug.
     let slug_concept = domain_concept_iri(parent).as_str().to_string();
     if snap.concepts.contains_key(&slug_concept) {
-        return module_matches_parent_cluster(snap, mod_iri, &slug_concept);
+        return module_matches_parent_cluster(snap, mod_iri, &slug_concept, include_utilities);
     }
     let norm_prefix = normalize_repo_path(parent);
     snap.entities.get(mod_iri).is_some_and(|m| {
@@ -2467,7 +2479,7 @@ fn build_level2_slice(
     let mut primary_scope: BTreeSet<String> = if let Some(p) = parent {
         allowed_modules
             .iter()
-            .filter(|m| module_matches_parent_cluster(snap, m, p))
+            .filter(|m| module_matches_parent_cluster(snap, m, p, include_utilities))
             .cloned()
             .collect()
     } else {

@@ -285,6 +285,8 @@ export interface SemanticEnrichRequest {
   endpoint?: string;
   module_prefix?: string;
   drifted_only?: boolean;
+  unmapped_only?: boolean;
+  batch_size?: number;
 }
 
 export interface TokenUsageReport {
@@ -302,6 +304,8 @@ export interface EnrichReport {
   credential_configured: boolean;
   entities_count: number;
   existing_concepts_count: number;
+  batches_count?: number;
+  unbound_entities_remaining?: number;
   proposed_concepts_written: number;
   proposed_bindings_written: number;
   skipped_curated_concepts: number;

@@ -47,6 +47,14 @@ pub struct EnrichArgs {
     #[arg(long)]
     pub drifted_only: bool,
 
+    /// Enrich only Code Entities that do not yet have any Semantic Binding
+    #[arg(long)]
+    pub unmapped_only: bool,
+
+    /// Maximum number of Code Entities per enrichment batch (defaults to 60)
+    #[arg(long)]
+    pub batch_size: Option<usize>,
+
     /// Optional repository/worktree directory (defaults to current working directory)
     #[arg(long)]
     pub path: Option<PathBuf>,
@@ -79,6 +87,8 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
         surface: EnrichmentSurface::Cli,
         module_prefix: args.module,
         drifted_only: args.drifted_only,
+        unmapped_only: args.unmapped_only,
+        batch_size: args.batch_size,
         dry_run: args.dry_run,
     };
 
@@ -212,8 +222,13 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else if report.dry_run {
+        let batch_note = if report.batches_count > 1 {
+            format!(" across {} batches", report.batches_count)
+        } else {
+            String::new()
+        };
         println!(
-            "Dry-run enrichment estimate ({} / {}): {} entities, {} existing concepts, {} input + {} output = {} tokens, estimated cost ${:.6} USD",
+            "Dry-run enrichment estimate ({} / {}): {} entities{batch_note}, {} existing concepts, {} input + {} output = {} tokens, estimated cost ${:.6} USD",
             report.provider,
             report.model,
             report.entities_count,
@@ -224,8 +239,21 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
             report.estimated_cost_usd
         );
     } else {
+        let batch_note = if report.batches_count > 1 {
+            format!(" across {} batches", report.batches_count)
+        } else {
+            String::new()
+        };
+        let remaining_note = if report.unbound_entities_remaining > 0 {
+            format!(
+                "; {} unbound entities remaining (re-run with `--unmapped-only` to finish)",
+                report.unbound_entities_remaining
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "Enriched {} entities via {} / {} (wrote {} inferred concepts, {} inferred bindings; protected {} curated concepts, {} curated bindings; {} tokens, ${:.6} USD)",
+            "Enriched {} entities{batch_note} via {} / {} (wrote {} inferred concepts, {} inferred bindings; protected {} curated concepts, {} curated bindings{remaining_note}; {} tokens, ${:.6} USD)",
             report.entities_count,
             report.provider,
             report.model,

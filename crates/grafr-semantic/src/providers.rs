@@ -263,7 +263,8 @@ pub fn enrichment_system_prompt() -> &'static str {
      4. Write crisp, jargon-free plain-English `definition`s for each `DomainConcept` that a non-technical project manager can immediately understand. \
      5. Write plain-English `rationale`s on each `SemanticBinding` describing the concrete business responsibility of that specific entity (do not merely repeat the concept label). \
      6. Ground your definitions and rationales in each entity's `doc_summary` (when present) together with its signature and resolved relations. \
-     7. Return strictly valid JSON matching the requested structured output schema with `proposed_concepts` and `proposed_bindings`."
+     7. Emit a `SemanticBinding` for every `CodeEntity` in `entities`; do not skip or omit any entity. \
+     8. Return strictly valid JSON matching the requested structured output schema with `proposed_concepts` and `proposed_bindings`."
 }
 
 pub fn enrichment_user_prompt(request: &EnrichmentRequest) -> String {
@@ -564,7 +565,7 @@ impl LlmProvider for AnthropicProvider {
             let url = format!("{root}/v1/messages");
             let body = serde_json::json!({
                 "model": self.model,
-                "max_tokens": 4096,
+                "max_tokens": 8192,
                 "system": enrichment_system_prompt(),
                 "messages": [
                     { "role": "user", "content": enrichment_user_prompt(request) }
