@@ -2297,9 +2297,24 @@ async fn websocket_lagged_receiver_emits_resync_required_event() {
         .expect("connect WS");
     assert_eq!(upgrade_resp.status().as_u16(), 101);
 
-    // Yield briefly so the server task subscribes to `events_tx`, then burst >256 events to lag it.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Confirm the server task has subscribed to `events_tx` via a probe event, then burst >256
+    // events to reliably lag the receiver without relying on a fixed sleep.
     let handle = captured_handle.get().expect("captured DaemonHandle");
+    let sub_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        handle.broadcast_event("probe_ready", serde_json::json!({}));
+        match tokio::time::timeout(Duration::from_millis(25), ws_stream.next()).await {
+            Ok(Some(Ok(WsMessage::Text(txt)))) => {
+                let val: serde_json::Value = serde_json::from_str(&txt).unwrap();
+                if val["event"] == "probe_ready" {
+                    break;
+                }
+            }
+            Ok(Some(Ok(_))) => continue,
+            Err(_) if Instant::now() < sub_deadline => continue,
+            other => panic!("WS did not subscribe in time before burst: {other:?}"),
+        }
+    }
     for idx in 0..300 {
         handle.broadcast_event("plan_updated", serde_json::json!({ "burst": idx }));
     }
