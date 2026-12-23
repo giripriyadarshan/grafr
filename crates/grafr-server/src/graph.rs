@@ -54,6 +54,8 @@ pub struct HierarchyQueryParams {
     pub include_heuristic: bool,
     #[serde(default)]
     pub include_utilities: bool,
+    #[serde(default)]
+    pub include_tests: bool,
     #[serde(default = "default_true")]
     pub include_neighbors: bool,
     #[serde(default)]
@@ -205,11 +207,15 @@ pub struct HierarchyResponse {
     pub focus: Option<String>,
     pub include_heuristic: bool,
     pub include_utilities: bool,
+    #[serde(default)]
+    pub include_tests: bool,
     pub total_visible_items: usize,
     pub truncated: bool,
     pub hidden_node_count: usize,
     pub hidden_edge_count: usize,
     pub filtered_utility_count: usize,
+    #[serde(default)]
+    pub filtered_test_count: usize,
     #[serde(default)]
     pub behavioral_failed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1230,36 +1236,40 @@ fn build_hierarchy_slice(
     let mut unwrapped_root_id = None;
     let mut unwrapped_root_label = None;
 
-    let (candidate_nodes, candidate_edges, filtered_utility_count, pinned_ids) = match level {
-        C4Level::Level1 => {
-            let (nodes, edges, filtered, pinned, unwrapped) = build_level1_slice(
+    let (candidate_nodes, candidate_edges, filtered_utility_count, filtered_test_count, pinned_ids) =
+        match level {
+            C4Level::Level1 => {
+                let (nodes, edges, filtered_u, filtered_t, pinned, unwrapped) = build_level1_slice(
+                    snap,
+                    lens,
+                    parent_norm.as_deref(),
+                    params.include_utilities,
+                    params.include_tests,
+                    params.auto_unwrap_single_root,
+                );
+                if let Some((rid, rlabel)) = unwrapped {
+                    unwrapped_root_id = Some(rid);
+                    unwrapped_root_label = Some(rlabel);
+                }
+                (nodes, edges, filtered_u, filtered_t, pinned)
+            }
+            C4Level::Level2 => build_level2_slice(
                 snap,
                 lens,
                 parent_norm.as_deref(),
                 params.include_utilities,
-                params.auto_unwrap_single_root,
-            );
-            if let Some((rid, rlabel)) = unwrapped {
-                unwrapped_root_id = Some(rid);
-                unwrapped_root_label = Some(rlabel);
-            }
-            (nodes, edges, filtered, pinned)
-        }
-        C4Level::Level2 => build_level2_slice(
-            snap,
-            lens,
-            parent_norm.as_deref(),
-            params.include_utilities,
-            params.include_neighbors,
-        ),
-        C4Level::Level3 => build_level3_slice(
-            snap,
-            lens,
-            parent_norm.as_deref(),
-            focus_norm.as_deref(),
-            params.include_utilities,
-        ),
-    };
+                params.include_tests,
+                params.include_neighbors,
+            ),
+            C4Level::Level3 => build_level3_slice(
+                snap,
+                lens,
+                parent_norm.as_deref(),
+                focus_norm.as_deref(),
+                params.include_utilities,
+                params.include_tests,
+            ),
+        };
 
     let (nodes, edges, truncated, hidden_node_count, hidden_edge_count) =
         enforce_under_150_cap(candidate_nodes, candidate_edges, &pinned_ids);
@@ -1272,17 +1282,71 @@ fn build_hierarchy_slice(
         focus: focus_norm,
         include_heuristic: params.include_heuristic,
         include_utilities: params.include_utilities,
+        include_tests: params.include_tests,
         total_visible_items,
         truncated,
         hidden_node_count,
         hidden_edge_count,
         filtered_utility_count,
+        filtered_test_count,
         behavioral_failed: snap.behavioral_failed,
         unwrapped_root_id,
         unwrapped_root_label,
         nodes,
         edges,
     }
+}
+
+pub(crate) fn is_excluded_test_entity(
+    snap: &WorkspaceGraphSnapshot,
+    ent_iri: &str,
+    ent: &EntityRecord,
+) -> bool {
+    if !grafr_semantic::enrich::is_test_or_fixture_path(&ent.repo_path) {
+        return false;
+    }
+    if snap
+        .bindings_by_entity
+        .get(ent_iri)
+        .is_some_and(|b| !b.is_empty())
+    {
+        return false;
+    }
+    if let Some(ref mod_iri) = ent.enclosing_module
+        && snap
+            .bindings_by_entity
+            .get(mod_iri)
+            .is_some_and(|b| !b.is_empty())
+    {
+        return false;
+    }
+    true
+}
+
+fn is_excluded_test_module(snap: &WorkspaceGraphSnapshot, mod_iri: &str) -> bool {
+    let Some(mod_ent) = snap.entities.get(mod_iri) else {
+        return false;
+    };
+    if !grafr_semantic::enrich::is_test_or_fixture_path(&mod_ent.repo_path) {
+        return false;
+    }
+    if snap
+        .bindings_by_entity
+        .get(mod_iri)
+        .is_some_and(|b| !b.is_empty())
+    {
+        return false;
+    }
+    if snap.module_children.get(mod_iri).is_some_and(|kids| {
+        kids.iter().any(|k| {
+            snap.bindings_by_entity
+                .get(k)
+                .is_some_and(|b| !b.is_empty())
+        })
+    }) {
+        return false;
+    }
+    true
 }
 
 fn entity_clusters_for_lens(
@@ -1872,10 +1936,12 @@ fn build_level1_slice(
     lens: HierarchyLens,
     parent: Option<&str>,
     include_utilities: bool,
+    include_tests: bool,
     auto_unwrap_single_root: bool,
 ) -> (
     Vec<HierarchyNode>,
     Vec<HierarchyEdge>,
+    usize,
     usize,
     BTreeSet<String>,
     Option<(String, String)>,
@@ -1896,6 +1962,7 @@ fn build_level1_slice(
 
     let mut clusters: BTreeMap<String, ClusterAcc> = BTreeMap::new();
     let mut filtered_utilities = 0usize;
+    let mut filtered_tests = 0usize;
     let mut concept_to_visible: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut keep_unmapped = true;
     let mut unwrapped_root: Option<(String, String)> = None;
@@ -1996,6 +2063,11 @@ fn build_level1_slice(
                 .get(ent_iri)
                 .is_some_and(|kids| !kids.is_empty())
         {
+            continue;
+        }
+
+        if !include_tests && is_excluded_test_entity(snap, ent_iri, ent) {
+            filtered_tests += 1;
             continue;
         }
 
@@ -2210,6 +2282,7 @@ fn build_level1_slice(
         nodes,
         edges,
         filtered_utilities,
+        filtered_tests,
         BTreeSet::new(),
         unwrapped_root,
     )
@@ -2220,6 +2293,7 @@ fn module_matches_parent_cluster(
     mod_iri: &str,
     parent: &str,
     include_utilities: bool,
+    include_tests: bool,
 ) -> bool {
     if mod_iri == parent {
         return true;
@@ -2256,6 +2330,11 @@ fn module_matches_parent_cluster(
             match snap.module_children.get(mod_iri) {
                 Some(kids) if !kids.is_empty() => kids.iter().any(|k| {
                     (include_utilities || !snap.utility_entities.contains(k))
+                        && (include_tests
+                            || snap
+                                .entities
+                                .get(k)
+                                .is_none_or(|e| !is_excluded_test_entity(snap, k, e)))
                         && !snap.bindings_by_entity.contains_key(k)
                 }),
                 _ => true,
@@ -2276,7 +2355,13 @@ fn module_matches_parent_cluster(
     // Fallback: treat `parent` as a repository directory prefix or concept slug.
     let slug_concept = domain_concept_iri(parent).as_str().to_string();
     if snap.concepts.contains_key(&slug_concept) {
-        return module_matches_parent_cluster(snap, mod_iri, &slug_concept, include_utilities);
+        return module_matches_parent_cluster(
+            snap,
+            mod_iri,
+            &slug_concept,
+            include_utilities,
+            include_tests,
+        );
     }
     let norm_prefix = normalize_repo_path(parent);
     snap.entities.get(mod_iri).is_some_and(|m| {
@@ -2393,14 +2478,17 @@ fn build_level2_slice(
     lens: HierarchyLens,
     parent: Option<&str>,
     include_utilities: bool,
+    include_tests: bool,
     include_neighbors: bool,
 ) -> (
     Vec<HierarchyNode>,
     Vec<HierarchyEdge>,
     usize,
+    usize,
     BTreeSet<String>,
 ) {
     let mut filtered_utilities = 0usize;
+    let mut filtered_tests = 0usize;
     let mut allowed_modules = BTreeSet::new();
 
     for mod_iri in &snap.modules {
@@ -2409,6 +2497,13 @@ fn build_level2_slice(
             && parent != Some(mod_iri.as_str())
         {
             filtered_utilities += 1;
+            continue;
+        }
+        if !include_tests
+            && is_excluded_test_module(snap, mod_iri)
+            && parent != Some(mod_iri.as_str())
+        {
+            filtered_tests += 1;
             continue;
         }
         allowed_modules.insert(mod_iri.clone());
@@ -2538,7 +2633,7 @@ fn build_level2_slice(
     let mut primary_scope: BTreeSet<String> = if let Some(p) = parent {
         allowed_modules
             .iter()
-            .filter(|m| module_matches_parent_cluster(snap, m, p, include_utilities))
+            .filter(|m| module_matches_parent_cluster(snap, m, p, include_utilities, include_tests))
             .cloned()
             .collect()
     } else {
@@ -2761,7 +2856,13 @@ fn build_level2_slice(
         }
     }
 
-    (nodes, edges, filtered_utilities, primary_scope)
+    (
+        nodes,
+        edges,
+        filtered_utilities,
+        filtered_tests,
+        primary_scope,
+    )
 }
 
 fn resolve_module_param(snap: &WorkspaceGraphSnapshot, raw_parent: &str) -> Option<String> {
@@ -2811,13 +2912,16 @@ fn build_level3_slice(
     parent: Option<&str>,
     focus: Option<&str>,
     include_utilities: bool,
+    include_tests: bool,
 ) -> (
     Vec<HierarchyNode>,
     Vec<HierarchyEdge>,
     usize,
+    usize,
     BTreeSet<String>,
 ) {
     let mut filtered_utilities = 0usize;
+    let mut filtered_tests = 0usize;
     let resolved_mod = parent.and_then(|p| resolve_module_param(snap, p));
     let resolved_focus = focus.and_then(|f| resolve_entity_param(snap, f));
 
@@ -2898,6 +3002,10 @@ fn build_level3_slice(
                 filtered_utilities += 1;
                 continue;
             }
+            if !include_tests && is_excluded_test_entity(snap, ent_iri, ent) {
+                filtered_tests += 1;
+                continue;
+            }
             if lens == HierarchyLens::Contract && ent.contract_keys.is_empty() {
                 continue;
             }
@@ -2920,6 +3028,20 @@ fn build_level3_slice(
         {
             continue;
         }
+        if !include_tests
+            && ((!seeds.contains(&rel.source_iri)
+                && snap
+                    .entities
+                    .get(&rel.source_iri)
+                    .is_some_and(|e| is_excluded_test_entity(snap, &rel.source_iri, e)))
+                || (!seeds.contains(&rel.target_iri)
+                    && snap
+                        .entities
+                        .get(&rel.target_iri)
+                        .is_some_and(|e| is_excluded_test_entity(snap, &rel.target_iri, e))))
+        {
+            continue;
+        }
         adj.entry(rel.source_iri.clone())
             .or_default()
             .insert(rel.target_iri.clone());
@@ -2928,6 +3050,20 @@ fn build_level3_slice(
             .insert(rel.source_iri.clone());
     }
     for ce in &snap.contract_edges {
+        if !include_tests
+            && ((!seeds.contains(&ce.source_iri)
+                && snap
+                    .entities
+                    .get(&ce.source_iri)
+                    .is_some_and(|e| is_excluded_test_entity(snap, &ce.source_iri, e)))
+                || (!seeds.contains(&ce.target_iri)
+                    && snap
+                        .entities
+                        .get(&ce.target_iri)
+                        .is_some_and(|e| is_excluded_test_entity(snap, &ce.target_iri, e))))
+        {
+            continue;
+        }
         adj.entry(ce.source_iri.clone())
             .or_default()
             .insert(ce.target_iri.clone());
@@ -3123,7 +3259,7 @@ fn build_level3_slice(
     if pinned.is_empty() {
         pinned = seeds;
     }
-    (nodes, edges, filtered_utilities, pinned)
+    (nodes, edges, filtered_utilities, filtered_tests, pinned)
 }
 
 fn enforce_under_150_cap(

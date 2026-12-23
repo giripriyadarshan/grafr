@@ -3597,4 +3597,66 @@ describe('Explorer (PM) Mode & Dual-Audience Studio', () => {
       ).toBe(true);
     });
   });
+
+  it('toggles Show Tests & Fixtures in both Explorer and Architect modes', async () => {
+    const user = userEvent.setup();
+    const hierarchyUrls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/tests-toggle' }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        hierarchyUrls.push(url);
+        return new Response(
+          JSON.stringify({
+            ...sampleLevel1Hierarchy(),
+            include_tests: url.includes('include_tests=true'),
+            filtered_test_count: url.includes('include_tests=true') ? 0 : 2,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+    });
+
+    render(<StudioApp />);
+
+    const explorerToggle = await screen.findByRole('checkbox', {
+      name: /show tests & fixtures/i,
+    });
+    expect(explorerToggle).not.toBeChecked();
+    await waitFor(() => {
+      expect(hierarchyUrls.length).toBeGreaterThan(0);
+    });
+    expect(hierarchyUrls.every((u) => !u.includes('include_tests=true'))).toBe(true);
+
+    await user.click(explorerToggle);
+    await waitFor(() => {
+      expect(hierarchyUrls.some((u) => u.includes('include_tests=true'))).toBe(true);
+    });
+
+    await user.click(screen.getByTestId('mode-toggle-architect'));
+    const architectToggle = await screen.findByRole('checkbox', {
+      name: /show tests & fixtures/i,
+    });
+    expect(architectToggle).toBeChecked();
+
+    hierarchyUrls.length = 0;
+    await user.click(architectToggle);
+    await waitFor(() => {
+      expect(hierarchyUrls.length).toBeGreaterThan(0);
+    });
+    expect(hierarchyUrls.every((u) => !u.includes('include_tests=true'))).toBe(true);
+  });
 });

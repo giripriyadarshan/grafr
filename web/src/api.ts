@@ -118,6 +118,7 @@ export const studioApi = {
     focus?: string;
     include_heuristic: boolean;
     include_utilities: boolean;
+    include_tests?: boolean;
     include_neighbors?: boolean;
     auto_unwrap_single_root?: boolean;
   }): Promise<HierarchyResponse> {
@@ -135,6 +136,9 @@ export const studioApi = {
     }
     if (params.include_utilities) {
       qs.set('include_utilities', 'true');
+    }
+    if (params.include_tests) {
+      qs.set('include_tests', 'true');
     }
     if (params.include_neighbors === false) {
       qs.set('include_neighbors', 'false');
@@ -250,11 +254,15 @@ export const studioApi = {
     q: string;
     scope?: SearchScope;
     limit?: number;
+    include_tests?: boolean;
   }): Promise<GraphSearchResponse> {
     const qs = new URLSearchParams();
     qs.set('q', params.q);
     qs.set('scope', params.scope ?? 'all');
     qs.set('limit', String(params.limit ?? 25));
+    if (params.include_tests) {
+      qs.set('include_tests', 'true');
+    }
     return requestJson<GraphSearchResponse>(`/api/v1/graph/search?${qs.toString()}`);
   },
 

@@ -89,6 +89,7 @@ export function StudioApp() {
   const [lens, setLens] = useState<HierarchyLens>('domain');
   const [includeHeuristic, setIncludeHeuristic] = useState(false);
   const [includeUtilities, setIncludeUtilities] = useState(false);
+  const [includeTests, setIncludeTests] = useState(false);
   const [showNeighbors, setShowNeighbors] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
@@ -678,6 +679,7 @@ export function StudioApp() {
           focus: nav.level === 3 ? nav.focusEntity?.id : undefined,
           include_heuristic: includeHeuristic,
           include_utilities: includeUtilities,
+          include_tests: includeTests,
           include_neighbors: effectiveIncludeNeighbors,
           auto_unwrap_single_root: effectiveAutoUnwrap,
         });
@@ -703,6 +705,7 @@ export function StudioApp() {
     effectiveLens,
     includeHeuristic,
     includeUtilities,
+    includeTests,
     effectiveIncludeNeighbors,
     effectiveAutoUnwrap,
     refreshTick,
@@ -1081,7 +1084,7 @@ export function StudioApp() {
 
         {isExplorer ? (
           <div className="explorer-header-actions" role="navigation" aria-label="Explorer tools">
-            <GlobalSearchBar onSelectResult={handleSearchSelect} />
+            <GlobalSearchBar onSelectResult={handleSearchSelect} includeTests={includeTests} />
             <button
               type="button"
               className={activeDrawer === 'semantic' ? 'c4-btn-primary' : 'c4-btn-secondary'}
@@ -1298,15 +1301,25 @@ export function StudioApp() {
             )}
         </nav>
 
-        {isExplorer && nav.level === 2 && canvasView === 'hierarchy' && (
-          <div className="lens-toolbar" role="toolbar" aria-label="Component scope filters">
+        {isExplorer && canvasView === 'hierarchy' && (
+          <div className="lens-toolbar" role="toolbar" aria-label="Explorer scope filters">
+            {nav.level === 2 && (
+              <label className="filter-toggle">
+                <input
+                  type="checkbox"
+                  checked={showNeighbors}
+                  onChange={(e) => setShowNeighbors(e.target.checked)}
+                />
+                <span>Show Connected Neighbors</span>
+              </label>
+            )}
             <label className="filter-toggle">
               <input
                 type="checkbox"
-                checked={showNeighbors}
-                onChange={(e) => setShowNeighbors(e.target.checked)}
+                checked={includeTests}
+                onChange={(e) => setIncludeTests(e.target.checked)}
               />
-              <span>Show Connected Neighbors</span>
+              <span>Show Tests &amp; Fixtures</span>
             </label>
           </div>
         )}
@@ -1356,6 +1369,15 @@ export function StudioApp() {
                 onChange={(e) => setIncludeUtilities(e.target.checked)}
               />
               <span>Include Utilities</span>
+            </label>
+
+            <label className="filter-toggle">
+              <input
+                type="checkbox"
+                checked={includeTests}
+                onChange={(e) => setIncludeTests(e.target.checked)}
+              />
+              <span>Show Tests &amp; Fixtures</span>
             </label>
           </div>
         )}

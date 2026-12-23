@@ -5,6 +5,7 @@ import type { SearchResultItem } from '../types';
 
 interface GlobalSearchBarProps {
   onSelectResult: (item: SearchResultItem) => void;
+  includeTests?: boolean;
 }
 
 interface SearchGroup {
@@ -13,7 +14,10 @@ interface SearchGroup {
   items: SearchResultItem[];
 }
 
-export function GlobalSearchBar({ onSelectResult }: GlobalSearchBarProps) {
+export function GlobalSearchBar({
+  onSelectResult,
+  includeTests = false,
+}: GlobalSearchBarProps) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResultItem[]>([]);
   const [totalMatches, setTotalMatches] = useState(0);
@@ -54,7 +58,7 @@ export function GlobalSearchBar({ onSelectResult }: GlobalSearchBarProps) {
 
     const timer = setTimeout(() => {
       studioApi
-        .searchGraph({ q: trimmed, scope: 'all', limit: 25 })
+        .searchGraph({ q: trimmed, scope: 'all', limit: 25, include_tests: includeTests })
         .then((res) => {
           if (cancelled) return;
           setResults(res.results);
@@ -74,7 +78,7 @@ export function GlobalSearchBar({ onSelectResult }: GlobalSearchBarProps) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query]);
+  }, [query, includeTests]);
 
   const groups = useMemo<SearchGroup[]>(() => {
     const capabilities: SearchResultItem[] = [];

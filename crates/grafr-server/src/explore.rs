@@ -27,8 +27,8 @@ use crate::ServerState;
 use crate::graph::{
     HierarchyEdge, HierarchyNode, MAX_VISIBLE_ITEMS, WorkspaceGraphSnapshot, bad_request,
     build_concept_children_map, build_entity_hierarchy_node, build_external_symbol_hierarchy_node,
-    collect_concept_descendants_inclusive, humanize_display_name, internal_error, ordered_badges,
-    resolve_concept_summary, resolve_entity_summary,
+    collect_concept_descendants_inclusive, humanize_display_name, internal_error,
+    is_excluded_test_entity, ordered_badges, resolve_concept_summary, resolve_entity_summary,
 };
 
 const MAX_FLOW_VISIBLE_NODES: usize = 70;
@@ -42,6 +42,8 @@ pub struct SearchQueryParams {
     pub scope: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub include_tests: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,10 +259,17 @@ pub async fn search_graph(
             .into_response();
     }
 
+    let include_tests = params.include_tests;
     let handle = state.handle.clone();
     let res = tokio::task::spawn_blocking(move || {
         let snap = WorkspaceGraphSnapshot::load(&handle, false)?;
-        Ok::<GraphSearchResponse, String>(compute_graph_search(&snap, &query, &scope, limit))
+        Ok::<GraphSearchResponse, String>(compute_graph_search(
+            &snap,
+            &query,
+            &scope,
+            limit,
+            include_tests,
+        ))
     })
     .await;
 
@@ -501,6 +510,7 @@ fn compute_graph_search(
     query: &str,
     scope: &str,
     limit: usize,
+    include_tests: bool,
 ) -> GraphSearchResponse {
     let full_lower = query.to_ascii_lowercase();
     let tokens = tokenize_query(query);
@@ -602,6 +612,9 @@ fn compute_graph_search(
             continue;
         }
         if scope == "symbol" && is_module {
+            continue;
+        }
+        if !include_tests && is_excluded_test_entity(snap, ent_iri, ent) {
             continue;
         }
 

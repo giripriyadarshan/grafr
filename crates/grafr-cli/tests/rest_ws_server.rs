@@ -3691,3 +3691,164 @@ async fn async_semantic_enrich_returns_202_and_status_endpoint_completes() {
     .await;
     let _ = tokio::time::timeout(Duration::from_secs(3), daemon_task).await;
 }
+
+#[tokio::test]
+async fn hierarchy_and_search_hide_unbound_test_and_fixture_files_by_default_until_include_tests_enabled()
+ {
+    let ws = TestWorkspace::new().expect("create workspace");
+    let repo = ws.repo();
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"hide-tests-api\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file("src/billing.rs", "pub fn charge() -> i32 { 1 }\n");
+    repo.write_file(
+        "tests/billing_test.rs",
+        "pub fn billing_test_helper() -> i32 { 2 }\n",
+    );
+    repo.write_file(
+        "tests/fixtures/sample.rs",
+        "pub fn sample_fixture() -> i32 { 3 }\n",
+    );
+    repo.write_file(
+        "tests/bound_test.rs",
+        "pub fn bound_test_fn() -> i32 { 4 }\n",
+    );
+    repo.run_grafr(&["init"]).assert_success();
+
+    let serve_json = repo
+        .run_grafr(&["serve", "--no-open", "--json"])
+        .assert_success()
+        .stdout_json();
+    let port = serve_json["port"].as_u64().expect("port") as u16;
+    let meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("daemon.json");
+    let token = meta["token"].as_str().expect("token");
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::new();
+    let cookie = format!("grafr_session={token}");
+
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:vocabulary> {
+                <urn:grafr:concept:billing> a skos:Concept ;
+                    skos:prefLabel "Billing" ;
+                    gr:curationState "inferred" .
+                <urn:grafr:concept:qa> a skos:Concept ;
+                    skos:prefLabel "Quality Assurance" ;
+                    gr:curationState "inferred" .
+            }
+            GRAPH <urn:grafr:graph:semantic> {
+                <urn:grafr:binding:charge> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:src/billing.rs#charge> ;
+                    gr:boundConcept <urn:grafr:concept:billing> ;
+                    gr:curationState "inferred" ;
+                    gr:driftState "verified" .
+                <urn:grafr:binding:manifest> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:Cargo.toml> ;
+                    gr:boundConcept <urn:grafr:concept:billing> ;
+                    gr:curationState "inferred" ;
+                    gr:driftState "verified" .
+                <urn:grafr:binding:bound-test> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:tests/bound_test.rs#bound_test_fn> ;
+                    gr:boundConcept <urn:grafr:concept:qa> ;
+                    gr:curationState "curated" ;
+                    gr:driftState "verified" .
+            }
+        }
+        "#,
+    ])
+    .assert_success();
+
+    // 1. Default Level 1 hides unbound test/fixture files while keeping explicitly bound test visible.
+    let l1_default: serde_json::Value = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=1&lens=domain"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(l1_default["include_tests"], false);
+    assert!(
+        l1_default["filtered_test_count"].as_u64().unwrap() >= 2,
+        "expected unbound test/fixture entities to be filtered: {l1_default}"
+    );
+    let default_nodes = l1_default["nodes"].as_array().unwrap();
+    assert!(
+        default_nodes
+            .iter()
+            .all(|n| n["kind"] != "unmapped_cluster"),
+        "expected no unmapped_cluster when only tests/fixtures are unbound: {l1_default}"
+    );
+    assert!(
+        default_nodes
+            .iter()
+            .any(|n| n["id"] == "urn:grafr:concept:qa"),
+        "explicitly bound test file must remain visible even when include_tests=false: {l1_default}"
+    );
+
+    // 2. Opting into `include_tests=true` exposes `urn:grafr:cluster:unmapped:tests`.
+    let l1_with_tests: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/graph/hierarchy?level=1&lens=domain&include_tests=true"
+        ))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(l1_with_tests["include_tests"], true);
+    assert_eq!(l1_with_tests["filtered_test_count"], 0);
+    assert!(
+        l1_with_tests["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["id"] == "urn:grafr:cluster:unmapped:tests"),
+        "expected unmapped tests cluster when include_tests=true: {l1_with_tests}"
+    );
+
+    // 3. Search hides unbound test file by default and returns it with `include_tests=true`.
+    let search_default: serde_json::Value = client
+        .get(format!("{base}/api/v1/graph/search?q=billing_test"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(search_default["total_matches"], 0, "{search_default}");
+
+    let search_with_tests: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/graph/search?q=billing_test&include_tests=true"
+        ))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        search_with_tests["total_matches"].as_u64().unwrap() >= 1,
+        "{search_with_tests}"
+    );
+
+    let stop_root = repo.path().to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        grafr_core::daemon::client::DaemonClient::for_worktree(&stop_root).stop_no_spawn()
+    })
+    .await;
+}

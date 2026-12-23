@@ -65,11 +65,13 @@ export interface HierarchyResponse {
   focus?: string;
   include_heuristic: boolean;
   include_utilities: boolean;
+  include_tests?: boolean;
   total_visible_items: number;
   truncated: boolean;
   hidden_node_count: number;
   hidden_edge_count: number;
   filtered_utility_count: number;
+  filtered_test_count?: number;
   behavioral_failed?: boolean;
   unwrapped_root_id?: string;
   unwrapped_root_label?: string;
