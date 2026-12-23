@@ -399,28 +399,81 @@ impl GrafrStore {
         })
     }
 
+    /// Flushes all RocksDB memtables and write-ahead logs to SST files on disk.
+    pub fn flush(&self) -> Result<(), StoreError> {
+        self.store.flush()?;
+        Ok(())
+    }
+
+    fn actual_digest_path(&self) -> PathBuf {
+        self.grafr_dir.join("db").join("actual_quads.blake3")
+    }
+
+    /// Removes the cached `urn:grafr:graph:actual` BLAKE3 digest file inside `.grafr/db/`.
+    pub fn clear_actual_quads_digest(&self) {
+        let _ = fs::remove_file(self.actual_digest_path());
+    }
+
+    /// Atomically persists the BLAKE3 digest and quad count of `urn:grafr:graph:actual` inside
+    /// `.grafr/db/` (best-effort) and updates the in-memory actual quad count cache.
+    pub fn record_actual_quads_digest(&self, digest: &[u8; 32], count: usize) {
+        let content = format!("{} {count}\n", blake3::Hash::from_bytes(*digest).to_hex());
+        let _ = atomic_write_str(&self.actual_digest_path(), &content);
+        *self
+            .cached_actual_quad_count
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(count);
+    }
+
+    /// Returns `true` when `.grafr/db/actual_quads.blake3` matches `(expected_digest, expected_count)`
+    /// AND the actual quad count currently persisted in Oxigraph equals `expected_count`.
+    pub fn actual_quads_digest_matches(
+        &self,
+        expected_digest: &[u8; 32],
+        expected_count: usize,
+    ) -> Result<bool, StoreError> {
+        let Ok(raw) = fs::read_to_string(self.actual_digest_path()) else {
+            return Ok(false);
+        };
+        let mut parts = raw.split_whitespace();
+        let (Some(hex), Some(count_str), None) = (parts.next(), parts.next(), parts.next()) else {
+            return Ok(false);
+        };
+        let expected_hex = blake3::Hash::from_bytes(*expected_digest).to_hex();
+        if hex != expected_hex.as_str() {
+            return Ok(false);
+        }
+        let Ok(recorded_count) = count_str.parse::<usize>() else {
+            return Ok(false);
+        };
+        if recorded_count != expected_count {
+            return Ok(false);
+        }
+        Ok(self.count_graph_quads(GraphKind::Actual)? == expected_count)
+    }
+
     pub fn replace_named_graph(&self, kind: GraphKind, quads: &[Quad]) -> Result<(), StoreError> {
+        for q in quads {
+            validate_quad_no_blank_nodes(q, kind.iri())?;
+        }
+        let normalized = normalize_quads_into_graph(quads, kind);
+        if self.collect_graph_quads(kind)? == normalized {
+            return Ok(());
+        }
         if kind == GraphKind::Actual {
             *self
                 .cached_actual_quad_count
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()) = None;
-        }
-        for q in quads {
-            validate_quad_no_blank_nodes(q, kind.iri())?;
+            self.clear_actual_quads_digest();
         }
         let graph_ref = GraphNameRef::NamedNode(NamedNodeRef::new_unchecked(kind.iri()));
-        self.store.clear_graph(graph_ref)?;
-        let target_graph = kind.named_node();
-        for q in quads {
-            let normalized = Quad::new(
-                q.subject.clone(),
-                q.predicate.clone(),
-                q.object.clone(),
-                target_graph.clone(),
-            );
-            self.store.insert(&normalized)?;
+        let mut tx = self.store.start_transaction()?;
+        tx.clear_graph(graph_ref)?;
+        for q in &normalized {
+            tx.insert(q.as_ref());
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -463,6 +516,7 @@ impl GrafrStore {
         self.invalidate_actual_quad_count();
 
         if !to_remove.is_empty() || !to_insert.is_empty() {
+            self.clear_actual_quads_digest();
             let mut tx = self.store.start_transaction()?;
             for q in to_remove {
                 match &q.graph_name {
@@ -518,14 +572,15 @@ impl GrafrStore {
         for q in quads {
             validate_quad_no_blank_nodes(q, GraphKind::Actual.iri())?;
         }
+        self.clear_actual_quads_digest();
         let graph_ref =
             GraphNameRef::NamedNode(NamedNodeRef::new_unchecked(GraphKind::Actual.iri()));
-        if self
+        let cleared_existing = self
             .store
             .quads_for_pattern(None, None, None, Some(graph_ref))
             .next()
-            .is_some()
-        {
+            .is_some();
+        if cleared_existing {
             self.store.clear_graph(graph_ref)?;
         }
         if !quads.is_empty() {
@@ -542,6 +597,9 @@ impl GrafrStore {
                 ),
             }))?;
             loader.commit()?;
+        }
+        if cleared_existing {
+            let _ = self.store.flush();
         }
         if known_unique_in_actual || quads.is_empty() {
             *self
@@ -562,6 +620,7 @@ impl GrafrStore {
             .cached_actual_quad_count
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = None;
+        self.clear_actual_quads_digest();
         let snap_ontology = self.collect_graph_quads(GraphKind::Ontology)?;
         let snap_vocabulary = self.collect_graph_quads(GraphKind::Vocabulary)?;
         let snap_actual = self.collect_graph_quads(GraphKind::Actual)?;

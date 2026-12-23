@@ -91,6 +91,25 @@ pub enum PlanAction {
         #[arg(long)]
         json: bool,
     },
+
+    /// Generate a stakeholder Markdown spec or coding-agent handoff prompt from `.grafr/desired.trig`
+    Brief {
+        /// Output format (`markdown` or `prompt`)
+        #[arg(long, default_value = "markdown")]
+        format: String,
+
+        /// Include Heuristic Structural Relations when evaluating the Change Plan
+        #[arg(long)]
+        include_heuristic: bool,
+
+        /// Optional repository/worktree directory (defaults to current working directory)
+        #[arg(long)]
+        path: Option<PathBuf>,
+
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -451,6 +470,37 @@ pub fn run(args: PlanArgs) -> anyhow::Result<()> {
                     "Completed Change Plan (cleared {} operation(s); .grafr/desired.trig is now empty at rest)",
                     report.cleared_operations
                 );
+            }
+            Ok(())
+        }
+        PlanAction::Brief {
+            format,
+            include_heuristic,
+            path,
+            json,
+        } => {
+            let norm_format = format.trim().to_ascii_lowercase();
+            if norm_format != "markdown" && norm_format != "prompt" {
+                anyhow::bail!("invalid --format '{format}'; expected 'markdown' or 'prompt'");
+            }
+            let worktree_root = resolve_worktree(path)?;
+            let client = DaemonClient::for_worktree(&worktree_root);
+            let backend = PlanBackend::Daemon {
+                client: &client,
+                daemon_exe: &exe,
+            };
+            let brief = grafr_server::brief::build_plan_brief_for_backend(
+                &worktree_root,
+                &backend,
+                include_heuristic,
+            )
+            .map_err(anyhow::Error::msg)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&brief)?);
+            } else if norm_format == "prompt" {
+                println!("{}", brief.agent_prompt);
+            } else {
+                println!("{}", brief.markdown_spec);
             }
             Ok(())
         }

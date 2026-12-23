@@ -258,8 +258,14 @@ pub fn enrichment_system_prompt() -> &'static str {
      Map repository Code Entities to business SKOS Domain Concepts. \
      CRITICAL RULES: \
      1. Never invent structural OWL/RDFS metamodel classes; only induce business SKOS Domain Concepts and Semantic Bindings. \
-     2. Always reuse slugs from `existing_concepts` (the suffix after `urn:grafr:concept:`) whenever an existing Domain Concept fits, before proposing any new concept. \
-     3. Return strictly valid JSON matching the requested structured output schema with `proposed_concepts` and `proposed_bindings`."
+     2. Never wrap the entire repository under one single umbrella root concept; induce 4–10 distinct top-level business capability areas (with focused Level-2 sub-capabilities via `broader_slugs`). \
+     3. Always reuse slugs from `existing_concepts` (the suffix after `urn:grafr:concept:`) whenever an existing Domain Concept fits, before proposing any new concept; do not rename or reparent existing concepts. \
+     4. Prefer file/module coherence: assign all symbols in the same file to a single primary `DomainConcept` unless the file genuinely hosts multiple distinct user-facing endpoints or workflows (do not split shared type or config files across many concepts). \
+     5. Write crisp, jargon-free plain-English `definition`s for each `DomainConcept` that a non-technical project manager can immediately understand. \
+     6. Write plain-English `rationale`s on each `SemanticBinding` describing the concrete business responsibility of that specific entity (do not merely repeat the concept label). \
+     7. Ground your definitions and rationales in each entity's `doc_summary` (when present) together with its signature and resolved relations. \
+     8. Emit a `SemanticBinding` for every `CodeEntity` in `entities`; do not skip or omit any entity. \
+     9. Return strictly valid JSON matching the requested structured output schema with `proposed_concepts` and `proposed_bindings`."
 }
 
 pub fn enrichment_user_prompt(request: &EnrichmentRequest) -> String {
@@ -560,7 +566,7 @@ impl LlmProvider for AnthropicProvider {
             let url = format!("{root}/v1/messages");
             let body = serde_json::json!({
                 "model": self.model,
-                "max_tokens": 4096,
+                "max_tokens": 8192,
                 "system": enrichment_system_prompt(),
                 "messages": [
                     { "role": "user", "content": enrichment_user_prompt(request) }

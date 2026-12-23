@@ -323,7 +323,7 @@ describe('Grafr Visual Graph Studio (Live Daemon Secondary Seam)', () => {
         cookieJar,
       ) as unknown as typeof WebSocket;
 
-      window.history.replaceState(null, '', `/#token=${daemonMeta.token}`);
+      window.history.replaceState(null, '', `/?mode=architect#token=${daemonMeta.token}`);
 
       const user = userEvent.setup();
       render(
@@ -427,6 +427,185 @@ describe('Grafr Visual Graph Studio (Live Daemon Secondary Seam)', () => {
         );
         expect(submitNode.getAttribute('data-sparql-highlighted')).toBe('true');
       });
+    },
+    30_000,
+  );
+
+  it(
+    'launches in default Explorer Mode against a live daemon for global search, plain-English inspector, flow/impact/code peek, micro change request, and agent handoff brief',
+    async () => {
+      const binPath = grafrBinPath ?? resolveGrafrBinary();
+      grafrBinPath = binPath;
+      tempRepoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'grafr-live-explorer-'));
+
+      fs.mkdirSync(path.join(tempRepoDir, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(tempRepoDir, 'migrations'), { recursive: true });
+
+      fs.writeFileSync(
+        path.join(tempRepoDir, 'Cargo.toml'),
+        '[package]\nname = "live-explorer-demo"\nversion = "0.1.0"\nedition = "2024"\n',
+      );
+      fs.writeFileSync(path.join(tempRepoDir, 'src/lib.rs'), 'pub mod orders;\n');
+      fs.writeFileSync(
+        path.join(tempRepoDir, 'src/orders.rs'),
+        [
+          'pub fn validate_order(total_cents: u64) -> bool {',
+          '    total_cents > 0',
+          '}',
+          '',
+          '/// Submits a validated order to the orders table.',
+          'pub fn submit_order(total_cents: u64) -> bool {',
+          '    let _sql = "INSERT INTO orders (id) VALUES (1)";',
+          '    validate_order(total_cents)',
+          '}',
+          '',
+        ].join('\n'),
+      );
+      fs.writeFileSync(
+        path.join(tempRepoDir, 'migrations/001.sql'),
+        'CREATE TABLE orders (\n    id BIGINT PRIMARY KEY\n);\n',
+      );
+
+      execFileSync('git', ['init', '-b', 'main'], { cwd: tempRepoDir, stdio: 'pipe' });
+      execFileSync('git', ['config', 'user.name', 'Grafr Test'], {
+        cwd: tempRepoDir,
+        stdio: 'pipe',
+      });
+      execFileSync('git', ['config', 'user.email', 'test@localhost'], {
+        cwd: tempRepoDir,
+        stdio: 'pipe',
+      });
+      execFileSync('git', ['add', '.'], { cwd: tempRepoDir, stdio: 'pipe' });
+      execFileSync('git', ['commit', '-m', 'chore: initial repo'], {
+        cwd: tempRepoDir,
+        stdio: 'pipe',
+      });
+
+      execFileSync(binPath, ['init'], {
+        cwd: tempRepoDir,
+        env: { ...process.env, GRAFR_PREFERRED_PORT: '0' },
+        stdio: 'pipe',
+      });
+
+      const daemonMeta = JSON.parse(
+        fs.readFileSync(path.join(tempRepoDir, '.grafr/daemon.json'), 'utf8'),
+      ) as { port: number; token: string };
+
+      const cookieJar = new Map<string, string>();
+      const realFetch = originalFetch.bind(globalThis);
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const raw =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const parsed = new URL(raw, `http://127.0.0.1:${daemonMeta.port}`);
+        const target = `http://127.0.0.1:${daemonMeta.port}${parsed.pathname}${parsed.search}`;
+        const headers = new Headers(init?.headers);
+        headers.set('Origin', `http://127.0.0.1:${daemonMeta.port}`);
+        if (cookieJar.size > 0) {
+          headers.set(
+            'Cookie',
+            Array.from(cookieJar.entries())
+              .map(([k, v]) => `${k}=${v}`)
+              .join('; '),
+          );
+        }
+        const response = await realFetch(target, { ...init, headers });
+        const setCookies = response.headers.getSetCookie?.() ?? [];
+        for (const sc of setCookies) {
+          const nv = sc.split(';', 1)[0] ?? '';
+          const eq = nv.indexOf('=');
+          if (eq > 0) {
+            const name = nv.slice(0, eq).trim();
+            const val = nv.slice(eq + 1).trim();
+            if (!val || sc.toLowerCase().includes('max-age=0')) {
+              cookieJar.delete(name);
+            } else {
+              cookieJar.set(name, val);
+            }
+          }
+        }
+        return response;
+      }) as typeof fetch;
+
+      globalThis.WebSocket = makeLiveWebSocketClass(
+        daemonMeta.port,
+        cookieJar,
+      ) as unknown as typeof WebSocket;
+
+      window.history.replaceState(null, '', `/#token=${daemonMeta.token}`);
+
+      const user = userEvent.setup();
+      render(
+        <div style={{ width: 1280, height: 800 }}>
+          <StudioApp />
+        </div>,
+      );
+
+      // 1. Boots into Explorer Mode by default.
+      await screen.findByTestId('studio-authenticated', {}, { timeout: 10_000 });
+      expect(screen.getByTestId('mode-toggle-explorer').getAttribute('aria-pressed')).toBe('true');
+
+      // 2. Search for `submit_order` via GlobalSearchBar.
+      const searchInput = await screen.findByTestId('global-search-input');
+      await user.type(searchInput, 'submit_order');
+      const dropdown = await screen.findByTestId('global-search-results', {}, { timeout: 10_000 });
+      const option = await within(dropdown).findByRole('option', { name: /Submit Order/i });
+      await user.click(option);
+
+      // 3. Plain-English summary in ExplorerInspector.
+      const inspector = await screen.findByTestId('explorer-inspector', {}, { timeout: 10_000 });
+      expect(
+        await within(inspector).findByText(/Submits a validated order to the orders table\./),
+      ).toBeInTheDocument();
+
+      // 4. Open Flow Trace & Blast Radius tabs.
+      await user.click(within(inspector).getByRole('tab', { name: 'Flow Trace' }));
+      expect(
+        await within(inspector).findByText(/What This Calls \(Downstream\)/, {}, { timeout: 10_000 }),
+      ).toBeInTheDocument();
+
+      await user.click(within(inspector).getByRole('tab', { name: 'Blast Radius' }));
+      expect(
+        await within(inspector).findByText(/Risk/i, {}, { timeout: 10_000 }),
+      ).toBeInTheDocument();
+
+      // 5. Expand Code Peek and verify real Rust lines from `src/orders.rs`.
+      await user.click(within(inspector).getByRole('tab', { name: 'Code Peek' }));
+      const snippet = await within(inspector).findByTestId(
+        'code-peek-snippet',
+        {},
+        { timeout: 10_000 },
+      );
+      expect(snippet.textContent).toContain('pub fn submit_order');
+      expect(snippet.textContent).toContain('validate_order(total_cents)');
+
+      // 6. Author a micro function-scoped Change Request without typing any IRI.
+      await user.click(within(inspector).getByRole('tab', { name: 'Overview' }));
+      await user.click(within(inspector).getByRole('button', { name: 'Request Change Here' }));
+      const composer = await screen.findByTestId('change-request-composer', {}, { timeout: 10_000 });
+      expect(composer.textContent).toContain('Micro Scope');
+
+      const promptText = 'Reject orders when total cents exceeds the maximum allowed limit.';
+      await user.type(within(composer).getByLabelText('What should change?'), promptText);
+      await user.click(within(composer).getByRole('button', { name: 'Add Behavior Change' }));
+
+      await waitFor(() => {
+        const desiredPath = path.join(tempRepoDir!, '.grafr/desired.trig');
+        expect(fs.existsSync(desiredPath)).toBe(true);
+        const desiredTrig = fs.readFileSync(desiredPath, 'utf8');
+        expect(desiredTrig).toContain(promptText);
+        expect(desiredTrig).not.toContain('_:');
+      });
+
+      // 7. Verify live Agent Reconciliation Brief loads in the composer.
+      const briefSection = await within(composer).findByTestId(
+        'agent-handoff-section',
+        {},
+        { timeout: 10_000 },
+      );
+      const briefPre = within(briefSection).getByTestId('plan-brief-agent-prompt');
+      expect(briefPre.textContent).toContain('get_reconciliation_plan');
+      expect(briefPre.textContent).toContain('verify_changes');
+      expect(briefPre.textContent).toContain(promptText);
     },
     30_000,
   );

@@ -373,6 +373,7 @@ pub fn base_ontology_triples() -> Vec<Triple> {
     let skos_concept = NamedNode::new(format!("{SKOS_NAMESPACE}Concept")).expect("skos:Concept");
     let xsd_string = NamedNode::new(format!("{XSD_NAMESPACE}string")).expect("xsd:string");
     let xsd_boolean = NamedNode::new(format!("{XSD_NAMESPACE}boolean")).expect("xsd:boolean");
+    let xsd_integer = NamedNode::new(format!("{XSD_NAMESPACE}integer")).expect("xsd:integer");
 
     let mut t = Vec::new();
     let mut push_node = |s: NamedNode, p: &NamedNode, o: NamedNode| {
@@ -416,10 +417,17 @@ pub fn base_ontology_triples() -> Vec<Triple> {
         "contractKey",
         "ecosystem",
         "packageName",
+        "docSummary",
     ] {
         let prop = gr_node(prop_name);
         push_node(prop.clone(), &rdf_type, owl_data_prop.clone());
         push_node(prop, &rdfs_range, xsd_string.clone());
+    }
+
+    for prop_name in ["startLine", "endLine"] {
+        let prop = gr_node(prop_name);
+        push_node(prop.clone(), &rdf_type, owl_data_prop.clone());
+        push_node(prop, &rdfs_range, xsd_integer.clone());
     }
 
     // Tier 2: Materialized Architectural Roles

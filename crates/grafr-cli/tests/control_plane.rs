@@ -705,6 +705,7 @@ fn test_harness_drop_cleans_up_all_worktree_daemons_and_exposes_external_adapter
                 qualified_name: "issue".to_string(),
                 signature: "pub fn issue(amount_cents: u64) -> Invoice".to_string(),
                 interface_fingerprint: "blake3:aaaa".to_string(),
+                doc_summary: None,
                 outbound_resolved_relations: vec![],
             },
             EnrichmentEntityInput {
@@ -714,6 +715,7 @@ fn test_harness_drop_cleans_up_all_worktree_daemons_and_exposes_external_adapter
                 qualified_name: "ship".to_string(),
                 signature: "pub fn ship(order_id: &str)".to_string(),
                 interface_fingerprint: "blake3:bbbb".to_string(),
+                doc_summary: None,
                 outbound_resolved_relations: vec![],
             },
         ],
@@ -1419,4 +1421,232 @@ fn full_toml_secret_validation_secret_cli_status_mcp_eof_and_store_update_safety
             base_count
         );
     }
+}
+
+#[test]
+fn daemon_stop_flushes_rocksdb_wal_and_waits_for_in_flight_indexing_without_lock_contention() {
+    use std::path::Path;
+    use std::sync::{Arc, mpsc};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use grafr_core::daemon::client::DaemonClient;
+    use grafr_core::daemon::protocol::{IndexSummary, IpcRequest};
+    use grafr_core::daemon::server::{
+        DaemonServerOptions, WorktreeIndexer, run_worktree_daemon_with_options,
+    };
+    use grafr_core::store::GrafrStore;
+
+    struct SlowIndexer {
+        entered_tx: mpsc::Sender<()>,
+        sleep_dur: Duration,
+    }
+
+    impl WorktreeIndexer for SlowIndexer {
+        fn index_worktree(
+            &self,
+            _worktree_root: &Path,
+            store: &GrafrStore,
+        ) -> Result<IndexSummary, String> {
+            let _ = self.entered_tx.send(());
+            thread::sleep(self.sleep_dur);
+            Ok(IndexSummary {
+                graphs: store.quad_counts().map_err(|e| e.to_string())?,
+                ..IndexSummary::default()
+            })
+        }
+    }
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    // 1. Verify `grafr init` + `grafr index` + `grafr daemon stop` flushes RocksDB WAL (< 1 MiB)
+    // and records `actual_quads.blake3` so cold reopen skips rewriting unchanged `actual`.
+    repo.run_grafr(&["init"]).assert_success();
+    repo.run_grafr(&["index"]).assert_success();
+    assert!(
+        repo.grafr_dir().join("db/actual_quads.blake3").is_file(),
+        "index must persist actual_quads.blake3 inside .grafr/db/"
+    );
+    repo.run_grafr(&["daemon", "stop"]).assert_success();
+
+    let mut total_wal_bytes = 0u64;
+    for entry in std::fs::read_dir(repo.grafr_dir().join("db")).expect("read .grafr/db") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|s| s.to_str()) == Some("log") {
+            total_wal_bytes += std::fs::metadata(&path).expect("stat wal").len();
+        }
+    }
+    assert!(
+        total_wal_bytes < 1024 * 1024,
+        "expected flushed WAL (< 1 MiB) after graceful daemon stop, got {total_wal_bytes} bytes"
+    );
+
+    let cold_ask = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            "ASK { GRAPH <urn:grafr:graph:ontology> { ?s ?p ?o } }",
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(cold_ask["boolean"], true);
+    repo.run_grafr(&["daemon", "stop"]).assert_success();
+
+    // 2. Start an in-process daemon whose `IndexWorktree` sleeps past the 2s drain timeout (2.5s),
+    // call `stop_no_spawn()` while it holds `state.store.lock()`, and verify `stop_no_spawn()`
+    // waits until RocksDB closes so an immediate `grafr query` hits zero `db/LOCK` contention.
+    let wt_slow = ws.add_worktree("slow-stop");
+    wt_slow.run_grafr(&["init"]).assert_success();
+    wt_slow.run_grafr(&["daemon", "stop"]).assert_success();
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let wt_path = wt_slow.path().to_path_buf();
+    let daemon_thread = thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("build tokio runtime");
+        let opts = DaemonServerOptions {
+            indexer: Arc::new(SlowIndexer {
+                entered_tx,
+                sleep_dur: Duration::from_millis(2500),
+            }),
+            http_router_factory: None,
+            mcp_stdio_handler: None,
+        };
+        rt.block_on(run_worktree_daemon_with_options(&wt_path, opts))
+    });
+
+    let client = DaemonClient::for_worktree(wt_slow.path());
+    let ready_deadline = Instant::now() + Duration::from_secs(10);
+    while !client.metadata_path().is_file() || !client.socket_path().exists() {
+        assert!(
+            Instant::now() < ready_deadline,
+            "timed out waiting for in-process slow daemon to start"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let exe = ws.grafr_bin().to_path_buf();
+    let wt_idx_path = wt_slow.path().to_path_buf();
+    let idx_thread = thread::spawn(move || {
+        let c = DaemonClient::for_worktree(&wt_idx_path);
+        let _ = c.send_or_spawn(&exe, IpcRequest::IndexWorktree);
+    });
+
+    entered_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("slow indexer must enter index_worktree");
+
+    let stop_start = Instant::now();
+    let stopped = client
+        .stop_no_spawn()
+        .expect("stop_no_spawn must wait cleanly for slow indexer and RocksDB close");
+    let stop_elapsed = stop_start.elapsed();
+    assert!(stopped, "stop_no_spawn must report running daemon stopped");
+    assert!(
+        stop_elapsed >= Duration::from_millis(2000),
+        "stop_no_spawn must wait for in-flight indexer/store close, returned in {stop_elapsed:?}"
+    );
+
+    let daemon_res = daemon_thread.join().expect("join in-process daemon thread");
+    assert!(
+        daemon_res.is_ok(),
+        "in-process daemon should exit cleanly: {daemon_res:?}"
+    );
+    let _ = idx_thread.join();
+
+    // Immediately launch a brand-new daemon via `grafr query` right after `stop_no_spawn()` returned.
+    let after_stop_ask = wt_slow
+        .run_grafr(&[
+            "query",
+            "--json",
+            "ASK { GRAPH <urn:grafr:graph:ontology> { ?s ?p ?o } }",
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(after_stop_ask["boolean"], true);
+}
+
+#[test]
+fn daemon_startup_failure_surfaces_actual_error_fast_instead_of_socket_timeout() {
+    use std::time::{Duration, Instant};
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+    repo.run_grafr(&["init"]).assert_success();
+    repo.run_grafr(&["daemon", "stop"]).assert_success();
+
+    repo.write_file(".grafr/config.toml", "[daemon\nthis is not valid toml =");
+
+    let start = Instant::now();
+    let out = repo.run_grafr(&["query", "ASK { ?s ?p ?o }"]);
+    let elapsed = start.elapsed();
+
+    out.assert_failure();
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "startup failure must fail fast instead of waiting for socket timeout (took {elapsed:?})"
+    );
+    assert!(
+        !out.stderr
+            .contains("timed out waiting for per-worktree background daemon"),
+        "stderr should surface actual startup error, not socket timeout:\n{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("failed to start") && out.stderr.to_lowercase().contains("toml"),
+        "stderr should include daemon StartupFailed and TOML parse detail:\n{}",
+        out.stderr
+    );
+}
+
+#[tokio::test]
+async fn daemon_stop_closes_active_websocket_promptly() {
+    use std::time::{Duration, Instant};
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+    repo.run_grafr(&["init"]).assert_success();
+
+    let meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("parse daemon.json");
+    let pid = meta["pid"].as_u64().expect("pid") as u32;
+    let port = meta["port"].as_u64().expect("port") as u16;
+    let token = meta["token"].as_str().expect("token");
+
+    let ws_url = format!("ws://127.0.0.1:{port}/api/v1/events");
+    let mut ws_req = ws_url.into_client_request().expect("build ws request");
+    ws_req
+        .headers_mut()
+        .insert("Host", format!("127.0.0.1:{port}").parse().unwrap());
+    ws_req.headers_mut().insert(
+        "Origin",
+        format!("http://127.0.0.1:{port}").parse().unwrap(),
+    );
+    ws_req
+        .headers_mut()
+        .insert("Authorization", format!("Bearer {token}").parse().unwrap());
+
+    let (_ws_stream, upgrade_resp) = tokio_tungstenite::connect_async(ws_req)
+        .await
+        .expect("connect authenticated WS /api/v1/events");
+    assert_eq!(upgrade_resp.status().as_u16(), 101);
+
+    let start = Instant::now();
+    repo.run_grafr(&["daemon", "stop"]).assert_success();
+    let elapsed = start.elapsed();
+
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "daemon stop must close active WebSocket promptly (took {elapsed:?})"
+    );
+    assert!(
+        !grafr_test_support::is_grafr_process_alive(pid),
+        "daemon pid={pid} must have exited after daemon stop"
+    );
+    assert!(!repo.grafr_dir().join("daemon.sock").exists());
+    assert!(!repo.grafr_dir().join("daemon.json").exists());
 }

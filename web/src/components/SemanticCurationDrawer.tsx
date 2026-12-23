@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type {
+  EnrichJobStatus,
   EnrichReport,
   HierarchyNode,
   NeighborhoodResponse,
@@ -11,7 +12,8 @@ import type {
 interface SemanticCurationDrawerProps {
   visibleNodes: HierarchyNode[];
   neighborhood: NeighborhoodResponse | null;
-  onEnrich: (req: SemanticEnrichRequest) => Promise<EnrichReport>;
+  enrichProgress?: EnrichJobStatus | null;
+  onEnrich: (req: SemanticEnrichRequest) => Promise<EnrichReport | null>;
   onCurate: (req: SemanticCurateRequest) => Promise<SemanticCurateResponse>;
   onClose: () => void;
 }
@@ -27,12 +29,15 @@ const BUILTIN_CLI_PROVIDERS = new Set([
 export function SemanticCurationDrawer({
   visibleNodes,
   neighborhood,
+  enrichProgress = null,
   onEnrich,
   onCurate,
   onClose,
 }: SemanticCurationDrawerProps) {
   const [modulePrefix, setModulePrefix] = useState('');
   const [driftedOnly, setDriftedOnly] = useState(false);
+  const [unmappedOnly, setUnmappedOnly] = useState(false);
+  const [includeTests, setIncludeTests] = useState(false);
   const [provider, setProvider] = useState('');
   const [model, setModel] = useState('');
 
@@ -66,10 +71,14 @@ export function SemanticCurationDrawer({
         dry_run: dryRun,
         module_prefix: modulePrefix.trim() || undefined,
         drifted_only: driftedOnly || undefined,
+        unmapped_only: unmappedOnly || undefined,
+        include_tests: includeTests || undefined,
         provider: provider.trim() || undefined,
         model: model.trim() || undefined,
       });
-      setLastEnrich(report);
+      if (report) {
+        setLastEnrich(report);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Semantic enrichment failed');
     } finally {
@@ -191,9 +200,35 @@ export function SemanticCurationDrawer({
           <input
             type="checkbox"
             checked={driftedOnly}
-            onChange={(e) => setDriftedOnly(e.target.checked)}
+            onChange={(e) => {
+              setDriftedOnly(e.target.checked);
+              if (e.target.checked) {
+                setUnmappedOnly(false);
+              }
+            }}
           />
           <span>Enrich drifted entities only</span>
+        </label>
+        <label className="filter-toggle">
+          <input
+            type="checkbox"
+            checked={unmappedOnly}
+            onChange={(e) => {
+              setUnmappedOnly(e.target.checked);
+              if (e.target.checked) {
+                setDriftedOnly(false);
+              }
+            }}
+          />
+          <span>Enrich unmapped entities only</span>
+        </label>
+        <label className="filter-toggle">
+          <input
+            type="checkbox"
+            checked={includeTests}
+            onChange={(e) => setIncludeTests(e.target.checked)}
+          />
+          <span>Include test &amp; fixture files</span>
         </label>
 
         {isCliOnlySelection && (
@@ -217,7 +252,7 @@ export function SemanticCurationDrawer({
           <button
             type="button"
             className="c4-btn-secondary"
-            disabled={busy || isTypedCustomCli}
+            disabled={busy || isTypedCustomCli || Boolean(enrichProgress?.running)}
             onClick={() => void runEnrichAction(true)}
           >
             Estimate Tokens &amp; Cost
@@ -225,12 +260,38 @@ export function SemanticCurationDrawer({
           <button
             type="button"
             className="c4-btn-primary"
-            disabled={busy || isCliOnlySelection}
+            disabled={busy || isCliOnlySelection || Boolean(enrichProgress?.running)}
             onClick={() => void runEnrichAction(false)}
           >
-            Run Live Enrichment
+            {enrichProgress?.running ? 'Enrichment Running…' : 'Run Live Enrichment'}
           </button>
         </div>
+
+        {enrichProgress && (enrichProgress.running || enrichProgress.phase === 'failed') && (
+          <div
+            className={enrichProgress.phase === 'failed' ? 'drawer-error' : 'op-card'}
+            data-testid="enrich-progress-banner"
+          >
+            <div>
+              <strong>
+                {enrichProgress.phase === 'failed'
+                  ? 'Background Enrichment Failed'
+                  : enrichProgress.phase === 'taxonomy'
+                    ? 'Pass 1/2: Inducing Global Capability Map…'
+                    : enrichProgress.phase === 'classifying'
+                      ? `Pass 2/2: Batch ${enrichProgress.current_batch} / ${enrichProgress.total_batches}`
+                      : 'Starting Background Enrichment…'}
+              </strong>
+            </div>
+            {enrichProgress.running && (
+              <div className="drawer-muted">
+                {enrichProgress.entities_count} entities queued ·{' '}
+                {enrichProgress.bindings_written_so_far} bindings written so far
+              </div>
+            )}
+            {enrichProgress.error && <div>{enrichProgress.error}</div>}
+          </div>
+        )}
 
         {lastEnrich && (
           <div className="op-card">
@@ -239,8 +300,14 @@ export function SemanticCurationDrawer({
               ({lastEnrich.provider} / {lastEnrich.model})
             </div>
             <div>
-              Entities: {lastEnrich.entities_count} · Existing Concepts:{' '}
-              {lastEnrich.existing_concepts_count}
+              Entities: {lastEnrich.entities_count}
+              {lastEnrich.batches_count && lastEnrich.batches_count > 1
+                ? ` (${lastEnrich.batches_count} batches)`
+                : ''}{' '}
+              · Existing Concepts: {lastEnrich.existing_concepts_count}
+              {lastEnrich.skipped_test_entities && lastEnrich.skipped_test_entities > 0
+                ? ` · ${lastEnrich.skipped_test_entities} tests skipped`
+                : ''}
             </div>
             <div>
               Tokens: <strong>{lastEnrich.usage.total_tokens}</strong> (
@@ -253,6 +320,12 @@ export function SemanticCurationDrawer({
                 {lastEnrich.proposed_bindings_written} bindings written (Curated protected:{' '}
                 {lastEnrich.skipped_curated_concepts} concepts,{' '}
                 {lastEnrich.skipped_curated_bindings} bindings)
+                {lastEnrich.dropped_invalid_bindings && lastEnrich.dropped_invalid_bindings > 0
+                  ? ` · ${lastEnrich.dropped_invalid_bindings} invalid skipped`
+                  : ''}
+                {lastEnrich.unbound_entities_remaining && lastEnrich.unbound_entities_remaining > 0
+                  ? ` · ${lastEnrich.unbound_entities_remaining} unbound remaining`
+                  : ''}
               </div>
             )}
           </div>

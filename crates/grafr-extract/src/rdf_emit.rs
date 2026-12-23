@@ -50,6 +50,9 @@ pub fn emit_actual_quads(files: &[ExtractedFile], pass2: &Pass2Output) -> EmitAc
     let p_visibility = gr_node("visibility");
     let p_signature = gr_node("signature");
     let p_body_digest = gr_node("bodyDigest");
+    let p_start_line = gr_node("startLine");
+    let p_end_line = gr_node("endLine");
+    let p_doc_summary = gr_node("docSummary");
     let p_interface_fp = gr_node("interfaceFingerprint");
     let p_contract_key = gr_node("contractKey");
     let p_has_parse_error = gr_node("hasParseError");
@@ -130,6 +133,25 @@ pub fn emit_actual_quads(files: &[ExtractedFile], pass2: &Pass2Output) -> EmitAc
             &p_body_digest,
             Literal::new_simple_literal(&file.module_body_digest),
         );
+        let mod_end_line = file
+            .line_count
+            .max(file.entities.iter().map(|e| e.end_line).max().unwrap_or(1))
+            .max(1);
+        push_lit(&mut quads, &mod_iri, &p_start_line, Literal::from(1i64));
+        push_lit(
+            &mut quads,
+            &mod_iri,
+            &p_end_line,
+            Literal::from(i64::from(mod_end_line)),
+        );
+        if let Some(ref doc) = file.module_doc_summary {
+            push_lit(
+                &mut quads,
+                &mod_iri,
+                &p_doc_summary,
+                Literal::new_simple_literal(doc),
+            );
+        }
         let mod_resolved = outbound_resolved_by_source
             .get(mod_iri.as_str())
             .cloned()
@@ -225,6 +247,28 @@ pub fn emit_actual_quads(files: &[ExtractedFile], pass2: &Pass2Output) -> EmitAc
                 &p_body_digest,
                 Literal::new_simple_literal(&entity.body_digest),
             );
+            let ent_start_line = entity.start_line.max(1);
+            let ent_end_line = entity.end_line.max(ent_start_line);
+            push_lit(
+                &mut quads,
+                &ent_iri,
+                &p_start_line,
+                Literal::from(i64::from(ent_start_line)),
+            );
+            push_lit(
+                &mut quads,
+                &ent_iri,
+                &p_end_line,
+                Literal::from(i64::from(ent_end_line)),
+            );
+            if let Some(ref doc) = entity.doc_summary {
+                push_lit(
+                    &mut quads,
+                    &ent_iri,
+                    &p_doc_summary,
+                    Literal::new_simple_literal(doc),
+                );
+            }
             let ent_resolved = outbound_resolved_by_source
                 .get(ent_iri.as_str())
                 .cloned()

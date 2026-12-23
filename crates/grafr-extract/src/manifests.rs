@@ -1,4 +1,4 @@
-use crate::languages::blake3_digest;
+use crate::languages::{blake3_digest, source_line_count};
 use crate::model::{ExtractedFile, FileKind, ManifestInfo, RawImport};
 
 pub fn extract_manifest(repo_rel_path: &str, kind: FileKind, source: &str) -> ExtractedFile {
@@ -21,6 +21,8 @@ pub fn extract_manifest(repo_rel_path: &str, kind: FileKind, source: &str) -> Ex
         has_parse_error,
         module_signature: format!("manifest {repo_rel_path}"),
         module_body_digest: blake3_digest(source.trim()),
+        module_doc_summary: None,
+        line_count: source_line_count(source),
         imports,
         entities: Vec::new(),
         manifest,

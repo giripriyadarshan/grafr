@@ -5,7 +5,11 @@
 //! - `GET /api/v1/shapes` & `POST /api/v1/shapes/template`
 //! - `POST /api/v1/verify/run`
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::{
     Json,
@@ -19,7 +23,10 @@ use grafr_mcp::context::{ReconciliationPlanReport, get_reconciliation_plan_in_st
 use grafr_semantic::SemanticError;
 use grafr_semantic::backend::SemanticBackend;
 use grafr_semantic::curate::{curate_merge, curate_promote, curate_reject};
-use grafr_semantic::enrich::{EnrichOptions, run_enrichment};
+use grafr_semantic::enrich::{
+    EnrichOptions, EnrichProgressCallback, EnrichReport, run_enrichment,
+    run_enrichment_with_progress,
+};
 use grafr_verify::behavioral::evaluate_behavioral_gate;
 use grafr_verify::governance::evaluate_governance_integrity;
 use grafr_verify::plan::{
@@ -43,6 +50,8 @@ use crate::graph::{bad_request, internal_error};
 pub struct GetPlanQueryParams {
     #[serde(default)]
     pub include_heuristic: bool,
+    #[serde(default)]
+    pub sync: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -189,12 +198,18 @@ pub async fn get_plan(
     let handle = state.handle.clone();
     let res = tokio::task::spawn_blocking(move || {
         let root = handle.worktree_root().to_path_buf();
-        let indexer = Arc::clone(handle.indexer());
-        handle.with_store(false, |store| {
-            store.reload_canonical_graphs().map_err(|e| e.to_string())?;
-            indexer.index_worktree(&root, store)?;
-            get_reconciliation_plan_in_store(&root, store, params.include_heuristic)
-        })
+        if params.sync {
+            let indexer = Arc::clone(handle.indexer());
+            handle.with_store(false, |store| {
+                store.reload_canonical_graphs().map_err(|e| e.to_string())?;
+                indexer.index_worktree(&root, store)?;
+                get_reconciliation_plan_in_store(&root, store, params.include_heuristic)
+            })
+        } else {
+            handle.with_store(true, |store| {
+                get_reconciliation_plan_in_store(&root, store, params.include_heuristic)
+            })
+        }
     })
     .await;
 
@@ -273,6 +288,58 @@ pub struct SemanticEnrichRequest {
     pub module_prefix: Option<String>,
     #[serde(default)]
     pub drifted_only: bool,
+    #[serde(default)]
+    pub unmapped_only: bool,
+    #[serde(default)]
+    pub include_tests: bool,
+    #[serde(default)]
+    pub batch_size: Option<usize>,
+    #[serde(default)]
+    pub async_job: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EnrichJobStatus {
+    pub running: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub phase: String,
+    pub current_batch: usize,
+    pub total_batches: usize,
+    pub entities_count: usize,
+    pub bindings_written_so_far: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<EnrichReport>,
+}
+
+static ENRICH_JOBS: OnceLock<Mutex<BTreeMap<PathBuf, EnrichJobStatus>>> = OnceLock::new();
+static ENRICH_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn enrich_jobs_map() -> &'static Mutex<BTreeMap<PathBuf, EnrichJobStatus>> {
+    ENRICH_JOBS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn canonical_worktree_key(root: &std::path::Path) -> PathBuf {
+    fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+}
+
+pub async fn get_enrich_status(State(state): State<ServerState>) -> Response {
+    let key = canonical_worktree_key(state.handle.worktree_root());
+    let status = {
+        let guard = enrich_jobs_map().lock().unwrap_or_else(|p| p.into_inner());
+        guard.get(&key).cloned().unwrap_or_else(|| EnrichJobStatus {
+            running: false,
+            phase: "idle".to_string(),
+            ..EnrichJobStatus::default()
+        })
+    };
+    (StatusCode::OK, Json(status)).into_response()
 }
 
 pub async fn enrich_semantics(
@@ -280,6 +347,7 @@ pub async fn enrich_semantics(
     body: Option<Json<SemanticEnrichRequest>>,
 ) -> Response {
     let req = body.map(|Json(b)| b).unwrap_or_default();
+    let async_job = req.async_job && !req.dry_run;
     let options = EnrichOptions {
         provider_override: req.provider,
         model_override: req.model,
@@ -288,15 +356,160 @@ pub async fn enrich_semantics(
         surface: EnrichmentSurface::HttpApi,
         module_prefix: req.module_prefix,
         drifted_only: req.drifted_only,
+        unmapped_only: req.unmapped_only,
+        include_tests: req.include_tests,
+        two_pass: None,
+        batch_size: req.batch_size,
         dry_run: req.dry_run,
     };
 
     let root = state.handle.worktree_root().to_path_buf();
-    let backend = SemanticBackend::DaemonHandle(&state.handle);
-    let injected = state.adapters.llm_provider.as_deref();
-    let secret_store = state.adapters.secret_store.as_ref();
+    let injected = state.adapters.llm_provider.clone();
+    let secret_store = state.adapters.secret_store.clone();
 
-    match run_enrichment(&root, &backend, &options, secret_store, injected).await {
+    if async_job {
+        let preflight_opts = EnrichOptions {
+            dry_run: true,
+            ..options.clone()
+        };
+        let backend = SemanticBackend::DaemonHandle(&state.handle);
+        let preflight = match run_enrichment(
+            &root,
+            &backend,
+            &preflight_opts,
+            secret_store.as_ref(),
+            injected.as_deref(),
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(err) => return semantic_error_to_response(err),
+        };
+        if !preflight.credential_configured {
+            return semantic_error_to_response(
+                LlmProviderError::MissingCredentials {
+                    provider: preflight.provider,
+                }
+                .into(),
+            );
+        }
+
+        let key = canonical_worktree_key(&root);
+        let job_id = format!("enrich-{}", ENRICH_JOB_SEQ.fetch_add(1, Ordering::Relaxed));
+        let initial_status = EnrichJobStatus {
+            running: true,
+            job_id: Some(job_id.clone()),
+            provider: Some(preflight.provider),
+            model: Some(preflight.model),
+            phase: "starting".to_string(),
+            current_batch: 0,
+            total_batches: preflight.batches_count,
+            entities_count: preflight.entities_count,
+            bindings_written_so_far: 0,
+            error: None,
+            report: None,
+        };
+        {
+            let mut guard = enrich_jobs_map().lock().unwrap_or_else(|p| p.into_inner());
+            if guard.get(&key).is_some_and(|s| s.running) {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "error": "an enrichment job is already running for this worktree"
+                    })),
+                )
+                    .into_response();
+            }
+            guard.insert(key.clone(), initial_status.clone());
+        }
+
+        let handle = state.handle.clone();
+        let cb_handle = handle.clone();
+        let cb_key = key.clone();
+        let cb_job_id = job_id.clone();
+        let progress_cb: EnrichProgressCallback = Arc::new(move |ev| {
+            let snapshot = {
+                let mut guard = enrich_jobs_map().lock().unwrap_or_else(|p| p.into_inner());
+                let entry = guard.entry(cb_key.clone()).or_default();
+                entry.running = true;
+                entry.job_id = Some(cb_job_id.clone());
+                entry.phase = ev.phase.clone();
+                entry.current_batch = ev.current_batch;
+                entry.total_batches = ev.total_batches;
+                entry.bindings_written_so_far = ev.bindings_written_so_far;
+                entry.clone()
+            };
+            cb_handle.broadcast_event(
+                "enrichment_progress",
+                serde_json::to_value(&snapshot).unwrap_or_default(),
+            );
+        });
+
+        tokio::spawn(async move {
+            let job_backend = SemanticBackend::DaemonHandle(&handle);
+            match run_enrichment_with_progress(
+                &root,
+                &job_backend,
+                &options,
+                secret_store.as_ref(),
+                injected.as_deref(),
+                Some(progress_cb),
+            )
+            .await
+            {
+                Ok(report) => {
+                    {
+                        let mut guard = enrich_jobs_map().lock().unwrap_or_else(|p| p.into_inner());
+                        let entry = guard.entry(key).or_default();
+                        entry.running = false;
+                        entry.job_id = Some(job_id);
+                        entry.phase = "completed".to_string();
+                        entry.current_batch = report.batches_count;
+                        entry.total_batches = report.batches_count;
+                        entry.bindings_written_so_far = report.proposed_bindings_written;
+                        entry.error = None;
+                        entry.report = Some(report.clone());
+                    }
+                    handle.broadcast_event(
+                        "semantic_updated",
+                        serde_json::json!({
+                            "action": "enrich",
+                            "proposed_concepts_written": report.proposed_concepts_written,
+                            "proposed_bindings_written": report.proposed_bindings_written,
+                        }),
+                    );
+                }
+                Err(err) => {
+                    let err_msg = err.to_string();
+                    {
+                        let mut guard = enrich_jobs_map().lock().unwrap_or_else(|p| p.into_inner());
+                        let entry = guard.entry(key).or_default();
+                        entry.running = false;
+                        entry.job_id = Some(job_id);
+                        entry.phase = "failed".to_string();
+                        entry.error = Some(err_msg.clone());
+                    }
+                    handle.broadcast_event(
+                        "enrichment_failed",
+                        serde_json::json!({ "error": err_msg }),
+                    );
+                }
+            }
+        });
+
+        return (StatusCode::ACCEPTED, Json(initial_status)).into_response();
+    }
+
+    let backend = SemanticBackend::DaemonHandle(&state.handle);
+    match run_enrichment(
+        &root,
+        &backend,
+        &options,
+        secret_store.as_ref(),
+        injected.as_deref(),
+    )
+    .await
+    {
         Ok(report) => {
             if !report.dry_run {
                 state.handle.broadcast_event(

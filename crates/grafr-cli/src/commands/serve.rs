@@ -82,7 +82,7 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
         let json_mode = args.json;
         let no_open = args.no_open;
         thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(90);
             while Instant::now() < deadline {
                 if let Ok(raw) = fs::read_to_string(&metadata_path)
                     && let Ok(meta) = serde_json::from_str::<DaemonMetadata>(&raw)

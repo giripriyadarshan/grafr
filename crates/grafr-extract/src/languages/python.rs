@@ -11,7 +11,9 @@ use crate::languages::queries::{
     BundledQueryIndex, apply_custom_scm_queries, bundled_python_query, collect_bundled_query_index,
 };
 use crate::languages::{
-    blake3_digest, find_next_top_level_decl_offset, node_text, normalize_code_fragment,
+    blake3_digest, byte_span_to_lines, clean_python_docstring, extract_leading_doc_comment,
+    extract_module_doc_comment, find_next_top_level_decl_offset, node_text,
+    normalize_code_fragment, source_line_count,
 };
 use crate::model::{
     ContractPolarity, ContractRecord, EntityKind, ExtractedEntity, ExtractedFile, FileKind,
@@ -44,6 +46,8 @@ pub fn extract_python_with_queries(
             has_parse_error: true,
             module_signature: format!("module {repo_rel_path}"),
             module_body_digest: blake3_digest(""),
+            module_doc_summary: extract_module_doc_comment(source, FileKind::Python),
+            line_count: source_line_count(source),
             imports: Vec::new(),
             entities: Vec::new(),
             manifest: None,
@@ -68,6 +72,14 @@ pub fn extract_python_with_queries(
         resync_python_errored_siblings(root, source, 0, &lang, &mut imports, &mut items);
     }
     let (mut entities, spans) = finalize_python_entities(items);
+    for (ent, span) in entities.iter_mut().zip(spans.iter().copied()) {
+        let (start_line, end_line) = byte_span_to_lines(source, span);
+        ent.start_line = start_line;
+        ent.end_line = end_line;
+        if ent.doc_summary.is_none() {
+            ent.doc_summary = extract_leading_doc_comment(source, span.0, FileKind::Python);
+        }
+    }
     apply_custom_scm_queries(custom_queries, root, source, &spans, &mut entities);
 
     ExtractedFile {
@@ -76,6 +88,8 @@ pub fn extract_python_with_queries(
         has_parse_error,
         module_signature: format!("module {repo_rel_path}"),
         module_body_digest: blake3_digest(&normalize_code_fragment(source, FileKind::Python)),
+        module_doc_summary: extract_module_doc_comment(source, FileKind::Python),
+        line_count: source_line_count(source),
         imports,
         entities,
         manifest: None,
@@ -313,6 +327,7 @@ fn extract_python_definition<'tree>(
                 }
             }
 
+            let docstring = extract_python_body_docstring(body_node, source);
             out.push(PyEntityItem {
                 entity: ExtractedEntity {
                     qualified_name: qualified.clone(),
@@ -322,6 +337,9 @@ fn extract_python_definition<'tree>(
                     kind: EntityKind::TypeDefinition,
                     signature: sig,
                     body_digest: blake3_digest(&body_norm),
+                    start_line: 1,
+                    end_line: 1,
+                    doc_summary: docstring,
                     references: class_refs,
                     local_var_types: Vec::new(),
                     role_signals: Vec::new(),
@@ -462,6 +480,7 @@ fn extract_python_definition<'tree>(
             contracts.sort();
             contracts.dedup();
 
+            let docstring = extract_python_body_docstring(body_node, source);
             out.push(PyEntityItem {
                 entity: ExtractedEntity {
                     qualified_name: qualified,
@@ -475,6 +494,9 @@ fn extract_python_definition<'tree>(
                     },
                     signature: sig,
                     body_digest: blake3_digest(&body_norm),
+                    start_line: 1,
+                    end_line: 1,
+                    doc_summary: docstring,
                     references,
                     local_var_types,
                     role_signals,
@@ -652,6 +674,22 @@ fn collect_python_expr_refs(
             references,
         );
     }
+}
+
+fn extract_python_body_docstring(body_node: Option<Node<'_>>, source: &str) -> Option<String> {
+    let body = body_node?;
+    let mut cursor = body.walk();
+    let first = body.named_children(&mut cursor).next()?;
+    if first.kind() != "expression_statement" {
+        return None;
+    }
+    let mut stmt_cursor = first.walk();
+    let mut children = first.named_children(&mut stmt_cursor);
+    let str_node = children.next()?;
+    if str_node.kind() != "string" || children.next().is_some() {
+        return None;
+    }
+    clean_python_docstring(node_text(str_node, source))
 }
 
 fn is_python_overload_decorator(dec: &str) -> bool {

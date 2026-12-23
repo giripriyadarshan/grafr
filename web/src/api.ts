@@ -1,14 +1,22 @@
 import type {
   C4Level,
+  EnrichJobStatus,
   EnrichReport,
+  EntitySourceResponse,
+  FlowDirection,
+  FlowGraphResponse,
+  GraphSearchResponse,
   HierarchyLens,
   HierarchyResponse,
+  ImpactAnalysisResponse,
   InstalledShapeReport,
   InstallShapeTemplateRequest,
   NeighborhoodResponse,
+  PlanBriefResponse,
   PlanMutateRequest,
   PlanMutateResponse,
   ReconciliationPlanReport,
+  SearchScope,
   SemanticCurateRequest,
   SemanticCurateResponse,
   SemanticEnrichRequest,
@@ -110,6 +118,9 @@ export const studioApi = {
     focus?: string;
     include_heuristic: boolean;
     include_utilities: boolean;
+    include_tests?: boolean;
+    include_neighbors?: boolean;
+    auto_unwrap_single_root?: boolean;
   }): Promise<HierarchyResponse> {
     const qs = new URLSearchParams();
     qs.set('level', String(params.level));
@@ -125,6 +136,15 @@ export const studioApi = {
     }
     if (params.include_utilities) {
       qs.set('include_utilities', 'true');
+    }
+    if (params.include_tests) {
+      qs.set('include_tests', 'true');
+    }
+    if (params.include_neighbors === false) {
+      qs.set('include_neighbors', 'false');
+    }
+    if (params.auto_unwrap_single_root) {
+      qs.set('auto_unwrap_single_root', 'true');
     }
     return requestJson<HierarchyResponse>(`/api/v1/graph/hierarchy?${qs.toString()}`);
   },
@@ -162,6 +182,39 @@ export const studioApi = {
     });
   },
 
+  async startOrRunEnrichment(
+    req: SemanticEnrichRequest,
+  ): Promise<{ kind: 'sync'; report: EnrichReport } | { kind: 'async'; job: EnrichJobStatus }> {
+    const res = await fetch('/api/v1/semantic/enrich', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+    if (!res.ok) {
+      let errMessage = `HTTP ${res.status}`;
+      try {
+        const data = (await res.json()) as { error?: string };
+        if (data?.error) {
+          errMessage = data.error;
+        }
+      } catch {
+        if (res.statusText) {
+          errMessage = `${errMessage}: ${res.statusText}`;
+        }
+      }
+      throw new ApiError(res.status, errMessage);
+    }
+    if (res.status === 202) {
+      return { kind: 'async', job: (await res.json()) as EnrichJobStatus };
+    }
+    return { kind: 'sync', report: (await res.json()) as EnrichReport };
+  },
+
+  getEnrichStatus(): Promise<EnrichJobStatus> {
+    return requestJson<EnrichJobStatus>('/api/v1/semantic/enrich/status');
+  },
+
   curateSemantics(req: SemanticCurateRequest): Promise<SemanticCurateResponse> {
     return requestJson<SemanticCurateResponse>('/api/v1/semantic/curate', {
       method: 'POST',
@@ -195,5 +248,63 @@ export const studioApi = {
       method: 'POST',
       body: JSON.stringify(params),
     });
+  },
+
+  searchGraph(params: {
+    q: string;
+    scope?: SearchScope;
+    limit?: number;
+    include_tests?: boolean;
+  }): Promise<GraphSearchResponse> {
+    const qs = new URLSearchParams();
+    qs.set('q', params.q);
+    qs.set('scope', params.scope ?? 'all');
+    qs.set('limit', String(params.limit ?? 25));
+    if (params.include_tests) {
+      qs.set('include_tests', 'true');
+    }
+    return requestJson<GraphSearchResponse>(`/api/v1/graph/search?${qs.toString()}`);
+  },
+
+  getFlow(params: {
+    iri: string;
+    direction?: FlowDirection;
+    depth?: number;
+    include_heuristic?: boolean;
+  }): Promise<FlowGraphResponse> {
+    const qs = new URLSearchParams();
+    qs.set('iri', params.iri);
+    qs.set('direction', params.direction ?? 'both');
+    qs.set('depth', String(params.depth ?? 3));
+    qs.set('include_heuristic', params.include_heuristic ? 'true' : 'false');
+    return requestJson<FlowGraphResponse>(`/api/v1/graph/flow?${qs.toString()}`);
+  },
+
+  getImpact(params: {
+    iri: string;
+    depth?: number;
+    include_heuristic?: boolean;
+  }): Promise<ImpactAnalysisResponse> {
+    const qs = new URLSearchParams();
+    qs.set('iri', params.iri);
+    qs.set('depth', String(params.depth ?? 3));
+    qs.set('include_heuristic', params.include_heuristic ? 'true' : 'false');
+    return requestJson<ImpactAnalysisResponse>(`/api/v1/graph/impact?${qs.toString()}`);
+  },
+
+  getEntitySource(params: {
+    iri: string;
+    context_lines?: number;
+  }): Promise<EntitySourceResponse> {
+    const qs = new URLSearchParams();
+    qs.set('iri', params.iri);
+    qs.set('context_lines', String(params.context_lines ?? 3));
+    return requestJson<EntitySourceResponse>(`/api/v1/entity/source?${qs.toString()}`);
+  },
+
+  getPlanBrief(include_heuristic = false): Promise<PlanBriefResponse> {
+    const qs = new URLSearchParams();
+    qs.set('include_heuristic', include_heuristic ? 'true' : 'false');
+    return requestJson<PlanBriefResponse>(`/api/v1/plan/brief?${qs.toString()}`);
   },
 };

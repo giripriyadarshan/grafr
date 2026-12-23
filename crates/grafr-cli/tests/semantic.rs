@@ -2664,3 +2664,466 @@ printf '%s\n' '{}'
     assert_eq!(secret_status["providers"][0]["source"], "none");
     repo.run_grafr(&["secret", "set", "agy"]).assert_failure();
 }
+
+#[test]
+fn doc_summary_flows_into_enrichment_request_and_binding_rationale_surfaces_in_semantic_context() {
+    use grafr_core::daemon::client::DaemonClient;
+    use grafr_core::store::GrafrStore;
+    use grafr_mcp::context::get_semantic_context_in_store;
+    use grafr_semantic::backend::SemanticBackend;
+    use grafr_semantic::enrich::{EnrichOptions, run_enrichment};
+    use grafr_test_support::{FakeLlmProvider, InMemorySecretStore};
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"payments-doc-flow\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file(
+        "src/payments/hold.rs",
+        "//! Card authorization hold helpers.\n\
+         \n\
+         /// Authorizes a temporary card hold before settlement.\n\
+         pub fn authorize_hold(amount_cents: i64) -> bool {\n\
+             amount_cents > 0\n\
+         }\n",
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    let client = DaemonClient::for_worktree(repo.path());
+    let backend = SemanticBackend::Daemon {
+        client: &client,
+        daemon_exe: ws.grafr_bin(),
+    };
+    let fake_llm = FakeLlmProvider::default();
+    let secrets = InMemorySecretStore::new();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+
+    rt.block_on(run_enrichment(
+        repo.path(),
+        &backend,
+        &EnrichOptions::default(),
+        &secrets,
+        Some(&fake_llm),
+    ))
+    .expect("enrichment via FakeLlmProvider");
+
+    let recorded = fake_llm.recorded_requests();
+    assert_eq!(recorded.len(), 1);
+    let hold_iri = "urn:grafr:entity:src/payments/hold.rs#authorize_hold";
+    let hold_input = recorded[0]
+        .entities
+        .iter()
+        .find(|e| e.entity_iri == hold_iri)
+        .expect("authorize_hold included in EnrichmentRequest");
+    assert_eq!(
+        hold_input.doc_summary.as_deref(),
+        Some("Authorizes a temporary card hold before settlement.")
+    );
+
+    // Stop daemon so we can inspect the Oxigraph store directly through `grafr_mcp::context`.
+    repo.run_grafr(&["daemon", "stop"]).assert_success();
+    let store = GrafrStore::open_worktree(repo.path()).expect("open worktree store");
+    let ctx =
+        get_semantic_context_in_store(&store, hold_iri, 1, false).expect("get semantic context");
+
+    let hold_summary = ctx
+        .entities
+        .iter()
+        .find(|e| e.entity_iri == hold_iri)
+        .expect("authorize_hold present in semantic context");
+    assert_eq!(
+        hold_summary.doc_summary.as_deref(),
+        Some("Authorizes a temporary card hold before settlement.")
+    );
+    assert_eq!(hold_summary.start_line, Some(4));
+    assert_eq!(hold_summary.end_line, Some(6));
+    assert_eq!(hold_summary.semantic_bindings.len(), 1);
+    assert_eq!(
+        hold_summary.semantic_bindings[0].rationale.as_deref(),
+        Some("Deterministic binding for authorize_hold")
+    );
+}
+
+#[test]
+fn batched_enrichment_carries_forward_concepts_and_unmapped_only_resumes_remaining_entities() {
+    use grafr_core::adapters::{
+        BoxFuture, DomainConceptProposal, EnrichmentRequest, EnrichmentResponse, LlmProvider,
+        LlmProviderError, SemanticBindingProposal, TokenUsage,
+    };
+    use grafr_core::daemon::client::DaemonClient;
+    use grafr_semantic::backend::SemanticBackend;
+    use grafr_semantic::enrich::{EnrichOptions, run_enrichment};
+    use grafr_test_support::InMemorySecretStore;
+    use std::sync::Mutex;
+
+    struct BatchRecordingLlm {
+        requests: Mutex<Vec<EnrichmentRequest>>,
+    }
+
+    impl LlmProvider for BatchRecordingLlm {
+        fn provider_name(&self) -> &str {
+            "fake-offline"
+        }
+
+        fn model_name(&self) -> &str {
+            "batch-recorder-v1"
+        }
+
+        fn estimate_tokens(&self, request: &EnrichmentRequest) -> TokenUsage {
+            TokenUsage {
+                input_tokens: 10 + request.entities.len() as u64 * 5,
+                output_tokens: request.entities.len() as u64 * 10,
+            }
+        }
+
+        fn induce_domain_semantics<'a>(
+            &'a self,
+            request: &'a EnrichmentRequest,
+        ) -> BoxFuture<'a, Result<EnrichmentResponse, LlmProviderError>> {
+            self.requests.lock().unwrap().push(request.clone());
+            let batch_num = self.requests.lock().unwrap().len();
+            let slug = if batch_num == 1 {
+                "billing-core"
+            } else {
+                "orders-core"
+            };
+            let label = if batch_num == 1 {
+                "Billing Core"
+            } else {
+                "Orders Core"
+            };
+            let proposed_concepts = vec![DomainConceptProposal {
+                slug: slug.to_string(),
+                pref_label: label.to_string(),
+                alt_labels: vec![],
+                broader_slugs: vec![],
+                definition: Some(format!("Business capability for {label}.")),
+            }];
+            let proposed_bindings = request
+                .entities
+                .iter()
+                .map(|e| SemanticBindingProposal {
+                    subject_entity_iri: e.entity_iri.clone(),
+                    concept_slug: slug.to_string(),
+                    rationale: Some(format!("Handles {}", e.qualified_name)),
+                })
+                .collect();
+            let usage = self.estimate_tokens(request);
+            Box::pin(async move {
+                Ok(EnrichmentResponse {
+                    proposed_concepts,
+                    proposed_bindings,
+                    usage,
+                })
+            })
+        }
+    }
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"batch-enrich-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file(
+        "src/a_billing.rs",
+        "pub fn bill_one() -> i32 { 1 }\npub fn bill_two() -> i32 { 2 }\n",
+    );
+    repo.write_file(
+        "src/b_orders.rs",
+        "pub fn order_one() -> i32 { 1 }\npub fn order_two() -> i32 { 2 }\n",
+    );
+    repo.run_grafr(&["init"]).assert_success();
+
+    let client = DaemonClient::for_worktree(repo.path());
+    let backend = SemanticBackend::Daemon {
+        client: &client,
+        daemon_exe: ws.grafr_bin(),
+    };
+    let secrets = InMemorySecretStore::new();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+
+    // 1. Combining `drifted_only` and `unmapped_only` is rejected explicitly.
+    let conflict_llm = BatchRecordingLlm {
+        requests: Mutex::new(Vec::new()),
+    };
+    let conflict = rt.block_on(run_enrichment(
+        repo.path(),
+        &backend,
+        &EnrichOptions {
+            drifted_only: true,
+            unmapped_only: true,
+            ..EnrichOptions::default()
+        },
+        &secrets,
+        Some(&conflict_llm),
+    ));
+    assert!(
+        conflict.is_err(),
+        "drifted_only + unmapped_only must be rejected"
+    );
+
+    // 2. Module-aligned batching with batch_size=2 runs 3 batches (Cargo.toml, a_billing.rs, b_orders.rs)
+    // and carries concepts induced in batch 1 into `existing_concepts` of batch 2+.
+    let llm = BatchRecordingLlm {
+        requests: Mutex::new(Vec::new()),
+    };
+    let report = rt
+        .block_on(run_enrichment(
+            repo.path(),
+            &backend,
+            &EnrichOptions {
+                batch_size: Some(2),
+                ..EnrichOptions::default()
+            },
+            &secrets,
+            Some(&llm),
+        ))
+        .expect("batched enrichment");
+    assert_eq!(report.batches_count, 3);
+    assert_eq!(report.entities_count, 5);
+    assert_eq!(report.proposed_bindings_written, 5);
+    assert_eq!(report.unbound_entities_remaining, 0);
+
+    let recorded = llm.requests.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[0].entities.len(), 1); // Cargo.toml
+    assert_eq!(recorded[1].entities.len(), 2); // src/a_billing.rs kept together
+    assert_eq!(recorded[2].entities.len(), 2); // src/b_orders.rs kept together
+    assert!(
+        recorded[1]
+            .existing_concepts
+            .iter()
+            .any(|c| c.concept_iri == "urn:grafr:concept:billing-core"),
+        "batch 2 must receive concepts induced by batch 1"
+    );
+
+    // 3. Add one new file and verify `--unmapped-only` sends ONLY the newly added entity.
+    repo.write_file("src/c_refunds.rs", "pub fn refund_one() -> i32 { 1 }\n");
+    let resume_llm = BatchRecordingLlm {
+        requests: Mutex::new(Vec::new()),
+    };
+    let resume_report = rt
+        .block_on(run_enrichment(
+            repo.path(),
+            &backend,
+            &EnrichOptions {
+                unmapped_only: true,
+                batch_size: Some(10),
+                ..EnrichOptions::default()
+            },
+            &secrets,
+            Some(&resume_llm),
+        ))
+        .expect("unmapped_only enrichment");
+    assert_eq!(resume_report.entities_count, 1);
+    assert_eq!(resume_report.batches_count, 1);
+    assert_eq!(resume_report.proposed_bindings_written, 1);
+    assert_eq!(resume_report.unbound_entities_remaining, 0);
+
+    let resume_recorded = resume_llm.requests.lock().unwrap().clone();
+    assert_eq!(resume_recorded.len(), 1);
+    assert_eq!(
+        resume_recorded[0].entities[0].entity_iri,
+        "urn:grafr:entity:src/c_refunds.rs#refund_one"
+    );
+}
+
+#[test]
+fn default_enrichment_excludes_tests_and_two_pass_locks_taxonomy_and_drops_invalid_binding() {
+    use grafr_core::adapters::{
+        BoxFuture, DomainConceptProposal, EnrichmentRequest, EnrichmentResponse, LlmProvider,
+        LlmProviderError, SemanticBindingProposal, TokenUsage,
+    };
+    use grafr_core::daemon::client::DaemonClient;
+    use grafr_semantic::backend::SemanticBackend;
+    use grafr_semantic::enrich::{EnrichOptions, run_enrichment};
+    use grafr_test_support::InMemorySecretStore;
+    use std::sync::Mutex;
+
+    struct TwoPassFakeLlm {
+        requests: Mutex<Vec<EnrichmentRequest>>,
+    }
+
+    impl LlmProvider for TwoPassFakeLlm {
+        fn provider_name(&self) -> &str {
+            "fake-offline"
+        }
+
+        fn model_name(&self) -> &str {
+            "two-pass-v1"
+        }
+
+        fn estimate_tokens(&self, request: &EnrichmentRequest) -> TokenUsage {
+            TokenUsage {
+                input_tokens: 20 + request.entities.len() as u64 * 4,
+                output_tokens: 15 + request.entities.len() as u64 * 6,
+            }
+        }
+
+        fn induce_domain_semantics<'a>(
+            &'a self,
+            request: &'a EnrichmentRequest,
+        ) -> BoxFuture<'a, Result<EnrichmentResponse, LlmProviderError>> {
+            let mut guard = self.requests.lock().unwrap();
+            let call_idx = guard.len();
+            guard.push(request.clone());
+            drop(guard);
+
+            let usage = self.estimate_tokens(request);
+            let resp = if call_idx == 0 {
+                // Pass 1: global module overview induces locked taxonomy.
+                EnrichmentResponse {
+                    proposed_concepts: vec![
+                        DomainConceptProposal {
+                            slug: "billing".to_string(),
+                            pref_label: "Billing".to_string(),
+                            alt_labels: vec![],
+                            broader_slugs: vec![],
+                            definition: Some("Handles customer charges and receipts.".to_string()),
+                        },
+                        DomainConceptProposal {
+                            slug: "orders".to_string(),
+                            pref_label: "Orders".to_string(),
+                            alt_labels: vec![],
+                            broader_slugs: vec![],
+                            definition: Some("Tracks customer orders end-to-end.".to_string()),
+                        },
+                    ],
+                    proposed_bindings: vec![],
+                    usage,
+                }
+            } else {
+                // Pass 2: attempts to overwrite `billing` definition (must be ignored!) and
+                // injects one bogus binding in batch 1 (must be dropped, not abort the whole run).
+                let mut bindings: Vec<SemanticBindingProposal> = request
+                    .entities
+                    .iter()
+                    .map(|e| SemanticBindingProposal {
+                        subject_entity_iri: e.entity_iri.clone(),
+                        concept_slug: if e.repo_path.contains("orders") {
+                            "orders".to_string()
+                        } else {
+                            "billing".to_string()
+                        },
+                        rationale: Some(format!("Supports {}", e.qualified_name)),
+                    })
+                    .collect();
+                if call_idx == 1 {
+                    bindings.push(SemanticBindingProposal {
+                        subject_entity_iri: "urn:grafr:entity:src/does_not_exist.rs#ghost"
+                            .to_string(),
+                        concept_slug: "billing".to_string(),
+                        rationale: Some("Invalid phantom symbol".to_string()),
+                    });
+                }
+                EnrichmentResponse {
+                    proposed_concepts: vec![DomainConceptProposal {
+                        slug: "billing".to_string(),
+                        pref_label: "Renamed Billing".to_string(),
+                        alt_labels: vec![],
+                        broader_slugs: vec![],
+                        definition: Some("OVERWRITTEN DEFINITION".to_string()),
+                    }],
+                    proposed_bindings: bindings,
+                    usage,
+                }
+            };
+            Box::pin(async move { Ok(resp) })
+        }
+    }
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"two-pass-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file(
+        "src/billing.rs",
+        "pub fn charge() -> i32 { 1 }\npub fn refund() -> i32 { 2 }\n",
+    );
+    repo.write_file(
+        "src/orders.rs",
+        "pub fn create_order() -> i32 { 3 }\npub fn cancel_order() -> i32 { 4 }\n",
+    );
+    repo.write_file(
+        "tests/fixtures/sample.rs",
+        "pub fn fake_fixture_fn() -> i32 { 99 }\n",
+    );
+    repo.write_file(
+        "web/app.test.ts",
+        "export function helperTest() { return 1; }\n",
+    );
+    repo.run_grafr(&["init"]).assert_success();
+
+    let client = DaemonClient::for_worktree(repo.path());
+    let backend = SemanticBackend::Daemon {
+        client: &client,
+        daemon_exe: ws.grafr_bin(),
+    };
+    let secrets = InMemorySecretStore::new();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+
+    let llm = TwoPassFakeLlm {
+        requests: Mutex::new(Vec::new()),
+    };
+    let report = rt
+        .block_on(run_enrichment(
+            repo.path(),
+            &backend,
+            &EnrichOptions {
+                two_pass: Some(true),
+                batch_size: Some(2),
+                ..EnrichOptions::default()
+            },
+            &secrets,
+            Some(&llm),
+        ))
+        .expect("two-pass enrichment succeeds while dropping stray invalid binding");
+
+    assert!(report.two_pass_taxonomy_used);
+    assert_eq!(report.skipped_test_entities, 2);
+    assert_eq!(report.entities_count, 5); // Cargo.toml + 2 billing + 2 orders
+    assert_eq!(report.dropped_invalid_bindings, 1);
+    assert_eq!(report.proposed_bindings_written, 5);
+    assert_eq!(report.unbound_entities_remaining, 0);
+
+    let vocab = repo.read_file(".grafr/vocabulary.ttl");
+    assert!(vocab.contains("Handles customer charges and receipts."));
+    assert!(!vocab.contains("OVERWRITTEN DEFINITION"));
+    assert!(!vocab.contains("Renamed Billing"));
+
+    assert!(!repo.path().join(".grafr/semantic/tests.trig").exists());
+    assert!(!repo.path().join(".grafr/semantic/web.trig").exists());
+
+    // Opting in with `include_tests: true` surfaces the excluded fixture & test entities.
+    let dry_with_tests = rt
+        .block_on(run_enrichment(
+            repo.path(),
+            &backend,
+            &EnrichOptions {
+                include_tests: true,
+                dry_run: true,
+                ..EnrichOptions::default()
+            },
+            &secrets,
+            Some(&llm),
+        ))
+        .expect("dry run with include_tests");
+    assert_eq!(dry_with_tests.skipped_test_entities, 0);
+    assert_eq!(dry_with_tests.entities_count, 7);
+}

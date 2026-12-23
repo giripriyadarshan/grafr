@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -180,7 +180,7 @@ struct SharedDaemonState {
     port: u16,
     token: String,
     started_at: Instant,
-    store: Mutex<GrafrStore>,
+    store: Mutex<Option<GrafrStore>>,
     indexer: Arc<dyn WorktreeIndexer>,
     mcp_stdio_handler: Option<McpStdioHandler>,
     needs_initial_index: AtomicBool,
@@ -243,6 +243,10 @@ impl DaemonHandle {
         self.state.events_tx.subscribe()
     }
 
+    pub fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
+        self.state.shutdown_tx.subscribe()
+    }
+
     pub fn broadcast_event(
         &self,
         event: impl Into<String>,
@@ -276,15 +280,18 @@ impl DaemonHandle {
         f: impl FnOnce(&GrafrStore) -> Result<R, E>,
     ) -> Result<R, E> {
         self.state.activity.touch();
-        let store = self.state.store.lock().expect("lock GrafrStore");
+        let guard = self.state.store.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(store) = guard.as_ref() else {
+            return Err(map_daemon_err("daemon is shutting down".to_string()));
+        };
         if ensure_indexed {
-            ensure_initial_index(&self.state, &store).map_err(map_daemon_err)?;
+            ensure_initial_index(&self.state, store).map_err(map_daemon_err)?;
         } else if store.canonical_files_changed_on_disk() {
             store
                 .reload_canonical_graphs()
                 .map_err(|err| map_daemon_err(err.to_string()))?;
         }
-        f(&store)
+        f(store)
     }
 
     /// Acquires exclusive in-process access to the daemon's `GrafrStore`, optionally running
@@ -377,9 +384,11 @@ async fn run_worktree_daemon_inner(
 
     // 1. Acquire exclusive per-worktree OS advisory lock before opening RocksDB or sockets.
     let lock_path = grafr_dir.join("daemon.lock");
-    let lock_file = open_0600_lock_file(&lock_path)?;
+    let mut lock_file = open_0600_lock_file(&lock_path)?;
     match lock_file.try_lock() {
-        Ok(()) => {}
+        Ok(()) => {
+            write_lock_metadata(&mut lock_file, std::process::id(), "starting");
+        }
         Err(std::fs::TryLockError::WouldBlock) => {
             // Another daemon won the startup race for this worktree.
             return Ok(());
@@ -423,6 +432,7 @@ async fn run_worktree_daemon_inner(
     };
     let daemon_json_path = grafr_dir.join("daemon.json");
     write_0600_daemon_json(&daemon_json_path, &metadata)?;
+    write_lock_metadata(&mut lock_file, pid, "running");
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let (events_tx, _) = broadcast::channel(256);
@@ -436,7 +446,7 @@ async fn run_worktree_daemon_inner(
         port: bound_port,
         token,
         started_at: Instant::now(),
-        store: Mutex::new(store),
+        store: Mutex::new(Some(store)),
         indexer,
         mcp_stdio_handler,
         needs_initial_index: AtomicBool::new(true),
@@ -455,7 +465,7 @@ async fn run_worktree_daemon_inner(
     };
     let app = build_loopback_http_router(daemon_handle, http_router_factory);
     let (http_stop_tx, http_stop_rx) = oneshot::channel::<()>();
-    let http_server_task = tokio::spawn(async move {
+    let mut http_server_task = tokio::spawn(async move {
         let _ = axum::serve(tcp_listener, app)
             .with_graceful_shutdown(async move {
                 let _ = http_stop_rx.await;
@@ -472,6 +482,25 @@ async fn run_worktree_daemon_inner(
     };
     tokio::pin!(ctrl_c_fut);
 
+    #[cfg(unix)]
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    let sigterm_fut = async {
+        #[cfg(unix)]
+        {
+            if let Some(ref mut sig) = sigterm {
+                let _ = sig.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(sigterm_fut);
+
     // 7. Accept IPC clients, debounced filesystem/Git events, shutdown notifications,
     // and idle expiration while `axum` serves loopback HTTP (`/health`, `/mcp`, `/api/v1`).
     // Note: filesystem watcher notifications intentionally do NOT enter or touch `activity`,
@@ -487,6 +516,11 @@ async fn run_worktree_daemon_inner(
                 if changed.is_err() || *shutdown_rx.borrow() {
                     break;
                 }
+            }
+
+            _ = &mut sigterm_fut => {
+                let _ = state.shutdown_tx.send(true);
+                break;
             }
 
             _ = &mut ctrl_c_fut, if foreground => {
@@ -531,21 +565,41 @@ async fn run_worktree_daemon_inner(
     }
 
     drop(_fs_watcher);
+    write_lock_metadata(&mut lock_file, pid, "stopping");
+    let _ = state.shutdown_tx.send(true);
 
-    // Drain in-flight responses, close HTTP & IPC listeners, close RocksDB completely,
-    // then unlink socket/metadata and release lock.
+    // Stop accepting new IPC/HTTP clients and remove socket/metadata immediately while still
+    // holding `daemon.lock` so no new client connects to the dying daemon.
     drop(ipc_listener);
+    #[cfg(unix)]
+    let _ = fs::remove_file(&socket_path);
+    let _ = fs::remove_file(&daemon_json_path);
+
     let _ = http_stop_tx.send(());
-    let _ = tokio::time::timeout(Duration::from_secs(2), async {
-        let _ = http_server_task.await;
+    let drain_res = tokio::time::timeout(Duration::from_secs(2), async {
+        let _ = (&mut http_server_task).await;
         while active_tasks.join_next().await.is_some() {}
+    })
+    .await;
+    if drain_res.is_err() {
+        http_server_task.abort();
+        active_tasks.abort_all();
+    }
+
+    // Wait for any in-flight `spawn_blocking` store user to finish, flush RocksDB memtables/WAL
+    // to SSTs, and drop `GrafrStore` (releasing `.grafr/db/LOCK`) strictly BEFORE dropping
+    // `lock_file` (releasing `.grafr/daemon.lock`).
+    let close_state = Arc::clone(&state);
+    let _ = tokio::task::spawn_blocking(move || {
+        let mut guard = close_state.store.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(store) = guard.take() {
+            let _ = store.flush();
+            drop(store);
+        }
     })
     .await;
 
     drop(state);
-    #[cfg(unix)]
-    let _ = fs::remove_file(&socket_path);
-    let _ = fs::remove_file(&daemon_json_path);
     drop(lock_file);
     Ok(())
 }
@@ -616,8 +670,27 @@ where
                         },
                         false,
                     )
+                } else if matches!(envelope.request, IpcRequest::Shutdown) {
+                    (
+                        IpcResponse::Ok {
+                            payload: IpcPayload::ShuttingDown,
+                        },
+                        true,
+                    )
                 } else {
-                    dispatch_ipc_request(&state, envelope.request)
+                    let st = Arc::clone(&state);
+                    let req = envelope.request;
+                    match tokio::task::spawn_blocking(move || dispatch_ipc_request(&st, req)).await
+                    {
+                        Ok(res) => res,
+                        Err(err) => (
+                            IpcResponse::Error {
+                                code: "internal".to_string(),
+                                message: format!("IPC task failed: {err}"),
+                            },
+                            false,
+                        ),
+                    }
                 }
             }
             Err(err) => (
@@ -896,7 +969,10 @@ fn handle_watched_filesystem_batch(state: &SharedDaemonState, changed_paths: &[P
         return;
     }
 
-    let store = state.store.lock().expect("lock GrafrStore");
+    let guard = state.store.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(store) = guard.as_ref() else {
+        return;
+    };
     let canonical_changed = store.canonical_files_changed_on_disk();
     if !canonical_changed && !touches_source_or_queries {
         return;
@@ -906,25 +982,37 @@ fn handle_watched_filesystem_batch(state: &SharedDaemonState, changed_paths: &[P
         if store.reload_canonical_graphs().is_err() {
             return;
         }
-        reset_local_branch_digest_cache(&state.worktree_root, &store);
+        reset_local_branch_digest_cache(&state.worktree_root, store);
     }
 
     state.needs_initial_index.store(false, Ordering::SeqCst);
-    if let Ok(summary) = state.indexer.index_worktree(&state.worktree_root, &store) {
-        drop(store);
+    if let Ok(summary) = state.indexer.index_worktree(&state.worktree_root, store) {
+        drop(guard);
         emit_index_lifecycle_events(state, &summary);
+    }
+}
+
+fn shutting_down_ipc_response() -> IpcResponse {
+    IpcResponse::Error {
+        code: "shutting_down".to_string(),
+        message: "daemon is shutting down".to_string(),
     }
 }
 
 fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcResponse, bool) {
     match request {
         IpcRequest::Status => {
-            let store = state.store.lock().expect("lock GrafrStore");
-            if let Err(err) = ensure_initial_index(state, &store) {
+            let guard = state.store.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(store) = guard.as_ref() else {
+                return (shutting_down_ipc_response(), false);
+            };
+            if store.canonical_files_changed_on_disk()
+                && let Err(err) = store.reload_canonical_graphs()
+            {
                 return (
                     IpcResponse::Error {
-                        code: "index_failed".to_string(),
-                        message: err,
+                        code: "reload_failed".to_string(),
+                        message: err.to_string(),
                     },
                     false,
                 );
@@ -963,10 +1051,13 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
                     false,
                 );
             }
-            let store = state.store.lock().expect("lock GrafrStore");
+            let guard = state.store.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(store) = guard.as_ref() else {
+                return (shutting_down_ipc_response(), false);
+            };
             match store.reload_canonical_graphs() {
                 Ok(graphs) => {
-                    drop(store);
+                    drop(guard);
                     emit_daemon_event(
                         state,
                         "graph_updated".to_string(),
@@ -998,7 +1089,10 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
                     false,
                 );
             }
-            let store = state.store.lock().expect("lock GrafrStore");
+            let guard = state.store.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(store) = guard.as_ref() else {
+                return (shutting_down_ipc_response(), false);
+            };
             if let Err(err) = store.reload_canonical_graphs() {
                 return (
                     IpcResponse::Error {
@@ -1009,9 +1103,9 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
                 );
             }
             state.needs_initial_index.store(false, Ordering::SeqCst);
-            match state.indexer.index_worktree(&state.worktree_root, &store) {
+            match state.indexer.index_worktree(&state.worktree_root, store) {
                 Ok(summary) => {
-                    drop(store);
+                    drop(guard);
                     emit_index_lifecycle_events(state, &summary);
                     (
                         IpcResponse::Ok {
@@ -1030,8 +1124,11 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
             }
         }
         IpcRequest::QuerySparql { query, format } => {
-            let store = state.store.lock().expect("lock GrafrStore");
-            if let Err(err) = ensure_initial_index(state, &store) {
+            let guard = state.store.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(store) = guard.as_ref() else {
+                return (shutting_down_ipc_response(), false);
+            };
+            if let Err(err) = ensure_initial_index(state, store) {
                 return (
                     IpcResponse::Error {
                         code: "index_failed".to_string(),
@@ -1057,8 +1154,11 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
             }
         }
         IpcRequest::UpdateSparql { update } => {
-            let store = state.store.lock().expect("lock GrafrStore");
-            if let Err(err) = ensure_initial_index(state, &store) {
+            let guard = state.store.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(store) = guard.as_ref() else {
+                return (shutting_down_ipc_response(), false);
+            };
+            if let Err(err) = ensure_initial_index(state, store) {
                 return (
                     IpcResponse::Error {
                         code: "index_failed".to_string(),
@@ -1069,7 +1169,7 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
             }
             match store.execute_confirmed_update(&update) {
                 Ok(graphs) => {
-                    drop(store);
+                    drop(guard);
                     emit_daemon_event(
                         state,
                         "graph_updated".to_string(),
@@ -1258,9 +1358,7 @@ fn bind_ipc_listener(
     worktree_root: &Path,
     socket_path: &Path,
 ) -> Result<PlatformIpcListener, std::io::Error> {
-    if socket_path.exists() {
-        let _ = fs::remove_file(socket_path);
-    }
+    let _ = fs::remove_file(socket_path);
     let listener = if socket_path.as_os_str().len() < 100 {
         UnixListener::bind(socket_path)?
     } else {
@@ -1314,6 +1412,13 @@ fn open_0600_lock_file(path: &Path) -> Result<File, std::io::Error> {
     #[cfg(unix)]
     opts.mode(0o600);
     opts.open(path)
+}
+
+fn write_lock_metadata(lock_file: &mut File, pid: u32, state: &str) {
+    let _ = lock_file.seek(SeekFrom::Start(0));
+    let _ = lock_file.set_len(0);
+    let _ = write!(lock_file, "pid={pid}\nstate={state}\n");
+    let _ = lock_file.flush();
 }
 
 fn write_0600_daemon_json(path: &Path, metadata: &DaemonMetadata) -> Result<(), DaemonServerError> {
