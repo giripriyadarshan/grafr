@@ -1,20 +1,16 @@
 import {
-  Background,
-  Controls,
-  MiniMap,
-  ReactFlow,
   useNodesState,
   type Connection,
   type Edge,
   type Node,
-  type NodeTypes,
   type ReactFlowInstance,
 } from '@xyflow/react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
   buildEventsWebSocketUrl,
   extractAndScrubLaunchToken,
+  isAbortError,
   studioApi,
 } from './api';
 import {
@@ -23,18 +19,16 @@ import {
   resolveInitialStudioMode,
   type StudioMode,
 } from './audience';
-import { C4NodeCard } from './components/C4NodeCard';
-import { ChangePlanDrawer } from './components/ChangePlanDrawer';
-import { ChangeRequestComposer } from './components/ChangeRequestComposer';
 import { ExplorerInspector } from './components/ExplorerInspector';
 import { GlobalSearchBar } from './components/GlobalSearchBar';
 import { NeighborhoodInspector } from './components/NeighborhoodInspector';
-import { SemanticCurationDrawer } from './components/SemanticCurationDrawer';
-import { ShaclShapesDrawer } from './components/ShaclShapesDrawer';
-import { SparqlWorkbenchDrawer } from './components/SparqlWorkbenchDrawer';
+import { StudioCanvas } from './components/StudioCanvas';
 import {
+  applySparqlHighlightsToNodes,
   computeDeterministicC4Layout,
   computeDeterministicFlowLayout,
+  decorateC4Edges,
+  decorateFlowEdges,
   type C4EdgeData,
   type C4NodeData,
 } from './layout';
@@ -43,6 +37,7 @@ import type {
   ControlPlaneEvent,
   EnrichJobStatus,
   FlowDirection,
+  FlowEdge,
   FlowGraphResponse,
   HierarchyEdge,
   HierarchyLens,
@@ -60,9 +55,28 @@ import type {
   VerificationReport,
 } from './types';
 
-const NODE_TYPES: NodeTypes = {
-  c4Node: C4NodeCard,
-};
+const ChangePlanDrawer = lazy(() =>
+  import('./components/ChangePlanDrawer').then((m) => ({ default: m.ChangePlanDrawer })),
+);
+const ChangeRequestComposer = lazy(() =>
+  import('./components/ChangeRequestComposer').then((m) => ({ default: m.ChangeRequestComposer })),
+);
+const SemanticCurationDrawer = lazy(() =>
+  import('./components/SemanticCurationDrawer').then((m) => ({
+    default: m.SemanticCurationDrawer,
+  })),
+);
+const ShaclShapesDrawer = lazy(() =>
+  import('./components/ShaclShapesDrawer').then((m) => ({ default: m.ShaclShapesDrawer })),
+);
+const SparqlWorkbenchDrawer = lazy(() =>
+  import('./components/SparqlWorkbenchDrawer').then((m) => ({
+    default: m.SparqlWorkbenchDrawer,
+  })),
+);
+
+const EMPTY_HIGHLIGHTED_IRIS = new Set<string>();
+const REFRESH_COALESCE_MS = 50;
 
 interface NavScope {
   level: C4Level;
@@ -91,15 +105,73 @@ export function StudioApp() {
   const [includeUtilities, setIncludeUtilities] = useState(false);
   const [includeTests, setIncludeTests] = useState(false);
   const [showNeighbors, setShowNeighbors] = useState(false);
-  const [refreshTick, setRefreshTick] = useState(0);
+  const [graphTick, setGraphTick] = useState(0);
+  const [planTick, setPlanTick] = useState(0);
+  const [shapesTick, setShapesTick] = useState(0);
+  const pendingRefreshRef = useRef({ graph: false, plan: false, shapes: false });
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   const [enrichProgress, setEnrichProgress] = useState<EnrichJobStatus | null>(null);
-  const [layoutVersion, setLayoutVersion] = useState(0);
+  const [fitViewVersion, setFitViewVersion] = useState(0);
+  const lastFitScopeKeyRef = useRef<string | null>(null);
+  const hierarchyCacheRef = useRef<Map<string, HierarchyResponse>>(new Map());
+  const lastGraphTickForCacheRef = useRef(0);
+  const laidOutEdgesRef = useRef<{
+    view: 'hierarchy' | 'flow';
+    edges: HierarchyEdge[] | FlowEdge[];
+  } | null>(null);
+  const [hierarchyLoading, setHierarchyLoading] = useState(false);
+  const [flowLoading, setFlowLoading] = useState(false);
+  const [layoutLoading, setLayoutLoading] = useState(false);
   const rfInstanceRef = useRef<ReactFlowInstance<
     Node<C4NodeData, 'c4Node'>,
     Edge<C4EdgeData>
   > | null>(null);
   const selectedNodeIdRef = useRef<string | null>(null);
+
+  const scheduleRefresh = useCallback(
+    (targets: { graph?: boolean; plan?: boolean; shapes?: boolean } = {}) => {
+      const wantGraph = targets.graph ?? false;
+      const wantPlan = targets.plan ?? false;
+      const wantShapes = targets.shapes ?? false;
+      if (!wantGraph && !wantPlan && !wantShapes) {
+        pendingRefreshRef.current.graph = true;
+        pendingRefreshRef.current.plan = true;
+        pendingRefreshRef.current.shapes = true;
+      } else {
+        if (wantGraph) pendingRefreshRef.current.graph = true;
+        if (wantPlan) pendingRefreshRef.current.plan = true;
+        if (wantShapes) pendingRefreshRef.current.shapes = true;
+      }
+      if (refreshTimerRef.current !== null) {
+        return;
+      }
+      refreshTimerRef.current = setTimeout(() => {
+        refreshTimerRef.current = null;
+        const pending = pendingRefreshRef.current;
+        pendingRefreshRef.current = { graph: false, plan: false, shapes: false };
+        if (pending.graph) {
+          setGraphTick((t) => t + 1);
+        }
+        if (pending.plan) {
+          setPlanTick((t) => t + 1);
+        }
+        if (pending.shapes) {
+          setShapesTick((t) => t + 1);
+        }
+      }, REFRESH_COALESCE_MS);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current !== null) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const [canvasView, setCanvasView] = useState<'hierarchy' | 'flow'>('hierarchy');
   const [flowTarget, setFlowTarget] = useState<{ id: string; label: string } | null>(null);
@@ -152,7 +224,14 @@ export function StudioApp() {
   const effectiveAutoUnwrap =
     mode === 'explorer' && nav.level === 1 && nav.conceptStack.length === 0;
 
-  selectedNodeIdRef.current = selectedNode?.id ?? null;
+  const selectedNodeId = selectedNode?.id ?? null;
+  const selectedNodeKind = selectedNode?.kind ?? null;
+  selectedNodeIdRef.current = selectedNodeId;
+
+  const planRef = useRef<ReconciliationPlanReport | null>(plan);
+  planRef.current = plan;
+  const highlightedIrisRef = useRef<Set<string>>(highlightedIris);
+  highlightedIrisRef.current = highlightedIris;
 
   const activeParent = useMemo(() => {
     if (nav.level === 1 && nav.conceptStack.length > 0) {
@@ -166,6 +245,26 @@ export function StudioApp() {
     }
     return undefined;
   }, [nav]);
+
+  const navScopeKey = useMemo(
+    () =>
+      JSON.stringify({
+        canvasView,
+        level: nav.level,
+        conceptStack: nav.conceptStack.map((c) => c.id),
+        l1Parent: nav.l1Parent?.id ?? '',
+        l2Parent: nav.l2Parent?.id ?? '',
+        focusEntity: nav.focusEntity?.id ?? '',
+        lens: effectiveLens,
+        flowTargetId: flowTarget?.id ?? '',
+        flowDirection,
+        flowDepth,
+        mode,
+      }),
+    [canvasView, nav, effectiveLens, flowTarget?.id, flowDirection, flowDepth, mode],
+  );
+  const navScopeKeyRef = useRef(navScopeKey);
+  navScopeKeyRef.current = navScopeKey;
 
   const handleSetMode = useCallback((nextMode: StudioMode) => {
     setMode(nextMode);
@@ -233,17 +332,6 @@ export function StudioApp() {
       setWsConnected(false);
       return;
     }
-    const REFRESH_EVENTS = new Set([
-      'index_updated',
-      'bindings_relocated',
-      'drift_detected',
-      'plan_updated',
-      'semantic_updated',
-      'shapes_updated',
-      'graph_updated',
-      'verification_completed',
-      'resync_required',
-    ]);
     const BACKOFF_MS = [500, 1000, 2000, 5000];
 
     let closedByEffect = false;
@@ -386,11 +474,25 @@ export function StudioApp() {
             });
           }
 
-          if (REFRESH_EVENTS.has(ev.event)) {
-            setRefreshTick((t) => t + 1);
+          if (
+            ev.event === 'index_updated' ||
+            ev.event === 'bindings_relocated' ||
+            ev.event === 'drift_detected' ||
+            ev.event === 'graph_updated'
+          ) {
+            scheduleRefresh({ graph: true });
+          } else if (ev.event === 'plan_updated' || ev.event === 'semantic_updated') {
+            scheduleRefresh({ graph: true, plan: true });
+          } else if (ev.event === 'shapes_updated') {
+            scheduleRefresh({ graph: true, shapes: true });
+          } else if (
+            ev.event === 'verification_completed' ||
+            ev.event === 'resync_required'
+          ) {
+            scheduleRefresh({ graph: true, plan: true, shapes: true });
           }
         } catch {
-          setRefreshTick((t) => t + 1);
+          scheduleRefresh({ graph: true, plan: true, shapes: true });
         }
       };
     };
@@ -413,7 +515,7 @@ export function StudioApp() {
         ws = null;
       }
     };
-  }, [authState]);
+  }, [authState, scheduleRefresh]);
 
   const handleDrillDown = useCallback(
     (node: HierarchyNode) => {
@@ -459,6 +561,17 @@ export function StudioApp() {
   const handleInspect = useCallback((node: HierarchyNode) => {
     setSelectedEdge(null);
     setSelectedNode(node);
+  }, []);
+
+  const onDrillDownRef = useRef(handleDrillDown);
+  onDrillDownRef.current = handleDrillDown;
+  const onInspectRef = useRef(handleInspect);
+  onInspectRef.current = handleInspect;
+  const stableDrillDown = useCallback((node: HierarchyNode) => {
+    onDrillDownRef.current(node);
+  }, []);
+  const stableInspect = useCallback((node: HierarchyNode) => {
+    onInspectRef.current(node);
   }, []);
 
   const handleSearchSelect = useCallback((item: SearchResultItem) => {
@@ -560,16 +673,24 @@ export function StudioApp() {
   );
 
   const handleOpenFlowCanvas = useCallback((target: { id: string; label: string }) => {
-    setFlowTarget(target);
+    setFlowTarget((prev) => {
+      if (prev?.id !== target.id) {
+        setFlowData(null);
+      }
+      return target;
+    });
     setCanvasView('flow');
     setSelectedEdge(null);
   }, []);
 
-  const handlePlanMutate = useCallback(async (req: PlanMutateRequest) => {
-    const res = await studioApi.mutatePlan(req);
-    setPlan(res.plan);
-    setRefreshTick((t) => t + 1);
-  }, []);
+  const handlePlanMutate = useCallback(
+    async (req: PlanMutateRequest) => {
+      const res = await studioApi.mutatePlan(req);
+      setPlan(res.plan);
+      scheduleRefresh({ graph: true, plan: true });
+    },
+    [scheduleRefresh],
+  );
 
   const handleRunVerify = useCallback(
     async (allowGovernanceEdits: boolean) => {
@@ -586,9 +707,9 @@ export function StudioApp() {
         shaclViolationCount: report.semantic_gate.violations.length,
         unsatisfiedPlanCount: report.semantic_gate.unsatisfied_plan_operations.length,
       });
-      setRefreshTick((t) => t + 1);
+      scheduleRefresh({ graph: true, plan: true, shapes: true });
     },
-    [includeHeuristic],
+    [includeHeuristic, scheduleRefresh],
   );
 
   const runWithErrorBanner = useCallback(
@@ -625,77 +746,142 @@ export function StudioApp() {
     [mode, canvasConnectionMode, handlePlanMutate, runWithErrorBanner],
   );
 
-  const handleEnrichSemantics = useCallback(async (req: SemanticEnrichRequest) => {
-    const result = await studioApi.startOrRunEnrichment({
-      ...req,
-      async_job: !req.dry_run ? true : undefined,
-    });
-    if (result.kind === 'async') {
-      setEnrichProgress(result.job);
-      return null;
-    }
-    if (!req.dry_run) {
-      setRefreshTick((t) => t + 1);
-    }
-    return result.report;
-  }, []);
+  const handleCanvasInit = useCallback(
+    (instance: ReactFlowInstance<Node<C4NodeData, 'c4Node'>, Edge<C4EdgeData>>) => {
+      rfInstanceRef.current = instance;
+    },
+    [],
+  );
 
-  const handleCurateSemantics = useCallback(async (req: SemanticCurateRequest) => {
-    const res = await studioApi.curateSemantics(req);
-    setRefreshTick((t) => t + 1);
-    return res;
-  }, []);
+  const handleCanvasNodeClick = useCallback(
+    (_e: React.MouseEvent, node: Node<C4NodeData, 'c4Node'>) => {
+      handleInspect(node.data.node);
+    },
+    [handleInspect],
+  );
 
-  const handleInstallShapeTemplate = useCallback(async (req: InstallShapeTemplateRequest) => {
-    await studioApi.installShapeTemplate(req);
-    setRefreshTick((t) => t + 1);
-  }, []);
+  const handleCanvasEdgeClick = useCallback(
+    (_e: React.MouseEvent, edge: Edge<C4EdgeData>) => {
+      if (edge.data?.edge) {
+        setSelectedNode(null);
+        setSelectedEdge(edge.data.edge);
+      }
+    },
+    [],
+  );
+
+  const handleEnrichSemantics = useCallback(
+    async (req: SemanticEnrichRequest) => {
+      const result = await studioApi.startOrRunEnrichment({
+        ...req,
+        async_job: !req.dry_run ? true : undefined,
+      });
+      if (result.kind === 'async') {
+        setEnrichProgress(result.job);
+        return null;
+      }
+      if (!req.dry_run) {
+        scheduleRefresh({ graph: true, plan: true });
+      }
+      return result.report;
+    },
+    [scheduleRefresh],
+  );
+
+  const handleCurateSemantics = useCallback(
+    async (req: SemanticCurateRequest) => {
+      const res = await studioApi.curateSemantics(req);
+      scheduleRefresh({ graph: true, plan: true });
+      return res;
+    },
+    [scheduleRefresh],
+  );
+
+  const handleInstallShapeTemplate = useCallback(
+    async (req: InstallShapeTemplateRequest) => {
+      await studioApi.installShapeTemplate(req);
+      scheduleRefresh({ graph: true, shapes: true, plan: true });
+    },
+    [scheduleRefresh],
+  );
 
   const handleExecuteSparql = useCallback(
     async (params: { query: string; confirm_update: boolean }) => {
       const res = await studioApi.executeSparql(params);
       setHighlightedIris(new Set(res.matched_iris ?? []));
       if (res.kind === 'update') {
-        setRefreshTick((t) => t + 1);
+        scheduleRefresh({ graph: true, plan: true, shapes: true });
       }
       return res;
     },
-    [],
+    [scheduleRefresh],
   );
 
-  // Load hierarchy slice whenever navigation, lens, filters, or live refresh changes
+  // Load hierarchy slice whenever navigation, lens, filters, or live refresh changes (with client cache)
   useEffect(() => {
     if (authState !== 'authenticated') {
       return;
     }
-    let cancelled = false;
+    if (lastGraphTickForCacheRef.current !== graphTick) {
+      hierarchyCacheRef.current.clear();
+      lastGraphTickForCacheRef.current = graphTick;
+    }
+
+    const focusParam = nav.level === 3 ? nav.focusEntity?.id : undefined;
+    const cacheKey = JSON.stringify({
+      level: nav.level,
+      lens: effectiveLens,
+      parent: activeParent ?? '',
+      focus: focusParam ?? '',
+      include_heuristic: includeHeuristic,
+      include_utilities: includeUtilities,
+      include_tests: includeTests,
+      include_neighbors: effectiveIncludeNeighbors,
+      auto_unwrap_single_root: effectiveAutoUnwrap,
+    });
+    const cached = hierarchyCacheRef.current.get(cacheKey);
+    if (cached) {
+      setHierarchy(cached);
+      setGraphError(null);
+      setHierarchyLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setHierarchyLoading(true);
 
     async function loadHierarchy() {
       try {
-        const hierRes = await studioApi.getHierarchy({
-          level: nav.level,
-          lens: effectiveLens,
-          parent: activeParent,
-          focus: nav.level === 3 ? nav.focusEntity?.id : undefined,
-          include_heuristic: includeHeuristic,
-          include_utilities: includeUtilities,
-          include_tests: includeTests,
-          include_neighbors: effectiveIncludeNeighbors,
-          auto_unwrap_single_root: effectiveAutoUnwrap,
-        });
-        if (cancelled) return;
+        const hierRes = await studioApi.getHierarchy(
+          {
+            level: nav.level,
+            lens: effectiveLens,
+            parent: activeParent,
+            focus: focusParam,
+            include_heuristic: includeHeuristic,
+            include_utilities: includeUtilities,
+            include_tests: includeTests,
+            include_neighbors: effectiveIncludeNeighbors,
+            auto_unwrap_single_root: effectiveAutoUnwrap,
+          },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        hierarchyCacheRef.current.set(cacheKey, hierRes);
         setHierarchy(hierRes);
         setGraphError(null);
+        setHierarchyLoading(false);
       } catch (err) {
-        if (!cancelled) {
+        if (!controller.signal.aborted && !isAbortError(err)) {
           setGraphError(err instanceof Error ? err.message : 'Failed to load hierarchy');
+          setHierarchyLoading(false);
         }
       }
     }
 
     void loadHierarchy();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [
     authState,
@@ -708,75 +894,108 @@ export function StudioApp() {
     includeTests,
     effectiveIncludeNeighbors,
     effectiveAutoUnwrap,
-    refreshTick,
+    graphTick,
   ]);
 
-  // Load Change Plan & SHACL shapes independently so navigation clicks never block on them
+  // Load Change Plan independently so navigation clicks never block on it
   useEffect(() => {
     if (authState !== 'authenticated') {
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
 
-    async function loadPlanAndShapes() {
+    async function loadPlan() {
       try {
-        const [planRes, shapesRes] = await Promise.all([
-          studioApi.getPlan(includeHeuristic),
-          studioApi.getShapes(),
-        ]);
-        if (cancelled) return;
+        const planRes = await studioApi.getPlan(includeHeuristic, controller.signal);
+        if (controller.signal.aborted) return;
         setPlan(planRes);
-        setShapes(shapesRes);
-      } catch {
-        // Keep last loaded plan/shapes on transient errors
+      } catch (err) {
+        if (controller.signal.aborted || isAbortError(err)) return;
+        // Keep last loaded plan on transient errors
       }
     }
 
-    void loadPlanAndShapes();
+    void loadPlan();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [authState, includeHeuristic, refreshTick]);
+  }, [authState, includeHeuristic, planTick]);
 
-  // Fetch Flow Graph when Flow Canvas View is active
+  // Load SHACL shapes only in Architect mode or when the shapes drawer is opened
   useEffect(() => {
-    if (authState !== 'authenticated' || canvasView !== 'flow' || !flowTarget) {
+    if (authState !== 'authenticated') {
       return;
     }
-    let cancelled = false;
+    if (mode !== 'architect' && activeDrawer !== 'shapes') {
+      return;
+    }
+    const controller = new AbortController();
+
+    async function loadShapes() {
+      try {
+        const shapesRes = await studioApi.getShapes(controller.signal);
+        if (controller.signal.aborted) return;
+        setShapes(shapesRes);
+      } catch (err) {
+        if (controller.signal.aborted || isAbortError(err)) return;
+        // Keep last loaded shapes on transient errors
+      }
+    }
+
+    void loadShapes();
+    return () => {
+      controller.abort();
+    };
+  }, [authState, mode, activeDrawer, shapesTick]);
+
+  // Fetch Flow Graph when Flow Canvas View is active
+  const flowTargetId = flowTarget?.id ?? null;
+  useEffect(() => {
+    if (authState !== 'authenticated' || canvasView !== 'flow' || !flowTargetId) {
+      setFlowLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setFlowLoading(true);
 
     async function loadFlow() {
-      if (!flowTarget) return;
+      if (!flowTargetId) return;
       try {
-        const res = await studioApi.getFlow({
-          iri: flowTarget.id,
-          direction: flowDirection,
-          depth: flowDepth,
-          include_heuristic: includeHeuristic,
-        });
-        if (cancelled) return;
+        const res = await studioApi.getFlow(
+          {
+            iri: flowTargetId,
+            direction: flowDirection,
+            depth: flowDepth,
+            include_heuristic: includeHeuristic,
+          },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
         setFlowData(res);
         setFlowError(null);
+        setFlowLoading(false);
       } catch (err) {
-        if (!cancelled) {
+        if (!controller.signal.aborted && !isAbortError(err)) {
           setFlowError(err instanceof Error ? err.message : 'Failed to load flow map');
+          setFlowLoading(false);
         }
       }
     }
 
     void loadFlow();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [authState, canvasView, flowTarget, flowDirection, flowDepth, includeHeuristic, refreshTick]);
+  }, [authState, canvasView, flowTargetId, flowDirection, flowDepth, includeHeuristic, graphTick]);
 
-  // Run deterministic ELK layered layout whenever active graph view, plan, mode, selection, or SPARQL highlights change
+  // Run deterministic ELK layered layout ONLY when active graph data or mode changes
   useEffect(() => {
     if (canvasView === 'flow') {
       if (!flowData) {
         return;
       }
       let cancelled = false;
+      setLayoutLoading(true);
 
       async function runFlowLayout() {
         if (!flowData) return;
@@ -789,22 +1008,29 @@ export function StudioApp() {
             serverTruncated: flowData.truncated,
             serverHiddenNodes: flowData.hidden_node_count,
             serverHiddenEdges: flowData.hidden_edge_count,
-            plan,
+            plan: planRef.current,
             selectedNodeId: selectedNodeIdRef.current,
-            onDrillDown: handleDrillDown,
-            onInspect: handleInspect,
+            onDrillDown: stableDrillDown,
+            onInspect: stableInspect,
           });
           if (cancelled) return;
-          setRfNodes(result.nodes);
-          setRfEdges(result.edges);
+          laidOutEdgesRef.current = { view: 'flow', edges: result.cappedEdges };
+          setRfNodes(applySparqlHighlightsToNodes(result.nodes, EMPTY_HIGHLIGHTED_IRIS, 3));
+          setRfEdges(decorateFlowEdges(result.cappedEdges as FlowEdge[], planRef.current, mode));
           setLayoutMeta({
             truncated: result.truncated,
             hiddenNodeCount: result.hiddenNodeCount,
             hiddenEdgeCount: result.hiddenEdgeCount,
           });
-          setLayoutVersion((v) => v + 1);
+          setLayoutLoading(false);
+          const scopeKey = navScopeKeyRef.current;
+          if (lastFitScopeKeyRef.current !== scopeKey) {
+            lastFitScopeKeyRef.current = scopeKey;
+            setFitViewVersion((v) => v + 1);
+          }
         } catch (err) {
           if (!cancelled) {
+            setLayoutLoading(false);
             setErrorMessage(err instanceof Error ? err.message : 'Failed to compute flow layout');
           }
         }
@@ -820,6 +1046,7 @@ export function StudioApp() {
       return;
     }
     let cancelled = false;
+    setLayoutLoading(true);
 
     async function runLayout() {
       if (!hierarchy) return;
@@ -832,23 +1059,32 @@ export function StudioApp() {
           serverTruncated: hierarchy.truncated,
           serverHiddenNodes: hierarchy.hidden_node_count,
           serverHiddenEdges: hierarchy.hidden_edge_count,
-          plan,
-          highlightedIris,
+          plan: planRef.current,
+          highlightedIris: highlightedIrisRef.current,
           selectedNodeId: selectedNodeIdRef.current,
-          onDrillDown: handleDrillDown,
-          onInspect: handleInspect,
+          onDrillDown: stableDrillDown,
+          onInspect: stableInspect,
         });
         if (cancelled) return;
-        setRfNodes(result.nodes);
-        setRfEdges(result.edges);
+        laidOutEdgesRef.current = { view: 'hierarchy', edges: result.cappedEdges };
+        setRfNodes(
+          applySparqlHighlightsToNodes(result.nodes, highlightedIrisRef.current, hierarchy.level),
+        );
+        setRfEdges(decorateC4Edges(result.cappedEdges, planRef.current, mode));
         setLayoutMeta({
           truncated: result.truncated,
           hiddenNodeCount: result.hiddenNodeCount,
           hiddenEdgeCount: result.hiddenEdgeCount,
         });
-        setLayoutVersion((v) => v + 1);
+        setLayoutLoading(false);
+        const scopeKey = navScopeKeyRef.current;
+        if (lastFitScopeKeyRef.current !== scopeKey) {
+          lastFitScopeKeyRef.current = scopeKey;
+          setFitViewVersion((v) => v + 1);
+        }
       } catch (err) {
         if (!cancelled) {
+          setLayoutLoading(false);
           setErrorMessage(err instanceof Error ? err.message : 'Failed to compute graph layout');
         }
       }
@@ -858,24 +1094,34 @@ export function StudioApp() {
     return () => {
       cancelled = true;
     };
-  }, [
-    canvasView,
-    flowData,
-    hierarchy,
-    mode,
-    plan,
-    highlightedIris,
-    handleDrillDown,
-    handleInspect,
-  ]);
+  }, [canvasView, flowData, hierarchy, mode]);
+
+  // Synchronously patch SPARQL highlight flags without re-running ELK layout or fitView
+  useEffect(() => {
+    const level: C4Level = hierarchy?.level ?? 1;
+    const iris = canvasView === 'flow' ? EMPTY_HIGHLIGHTED_IRIS : highlightedIris;
+    setRfNodes((prev) => applySparqlHighlightsToNodes(prev, iris, level));
+  }, [highlightedIris, canvasView, hierarchy?.level]);
+
+  // Synchronously re-decorate edges when Change Plan updates without re-running ELK layout or fitView
+  useEffect(() => {
+    const laidOut = laidOutEdgesRef.current;
+    if (!laidOut || laidOut.view !== canvasView) {
+      return;
+    }
+    if (laidOut.view === 'flow') {
+      setRfEdges(decorateFlowEdges(laidOut.edges as FlowEdge[], plan, mode));
+    } else {
+      setRfEdges(decorateC4Edges(laidOut.edges, plan, mode));
+    }
+  }, [plan, mode, canvasView]);
 
   // Synchronously update selection highlight without re-running ELK layout
   useEffect(() => {
-    const selId = selectedNode?.id ?? null;
     setRfNodes((prev) => {
       let changed = false;
       const next = prev.map((n) => {
-        const isSel = n.id === selId;
+        const isSel = n.id === selectedNodeId;
         if (n.data.selected === isSel) {
           return n;
         }
@@ -884,54 +1130,57 @@ export function StudioApp() {
       });
       return changed ? next : prev;
     });
-  }, [selectedNode?.id]);
+  }, [selectedNodeId]);
 
-  // Re-fit viewport whenever a new hierarchy or flow layout commits
+  // Re-fit viewport ONLY when navigation scope changed
   useEffect(() => {
-    if (layoutVersion === 0) {
+    if (fitViewVersion === 0) {
       return;
     }
     const raf = window.requestAnimationFrame(() => {
       void rfInstanceRef.current?.fitView({ padding: 0.16, maxZoom: 1.05, duration: 220 });
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [layoutVersion]);
+  }, [fitViewVersion]);
 
-  // Fetch 1-2 hop neighborhood when a concrete node is inspected
+  // Fetch 1-2 hop neighborhood when a concrete node is inspected (stabilized on id + kind)
   useEffect(() => {
-    if (authState !== 'authenticated' || !selectedNode) {
+    if (authState !== 'authenticated' || !selectedNodeId || !selectedNodeKind) {
       setNeighborhood(null);
       setNeighborhoodError(null);
       return;
     }
     if (
-      selectedNode.kind === 'planned_entity' ||
-      selectedNode.kind === 'planned_module' ||
-      selectedNode.id.startsWith('urn:grafr:cluster:')
+      selectedNodeKind === 'planned_entity' ||
+      selectedNodeKind === 'planned_module' ||
+      selectedNodeId.startsWith('urn:grafr:cluster:')
     ) {
       setNeighborhood(null);
       setNeighborhoodError(null);
       return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
     setNeighborhoodLoading(true);
     setNeighborhoodError(null);
 
     studioApi
-      .getNeighborhood({
-        iri: selectedNode.id,
-        hops: neighborhoodHops,
-        include_heuristic: includeHeuristic,
-      })
+      .getNeighborhood(
+        {
+          iri: selectedNodeId,
+          hops: neighborhoodHops,
+          include_heuristic: includeHeuristic,
+        },
+        controller.signal,
+      )
       .then((res) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setNeighborhood(res);
           setNeighborhoodLoading(false);
         }
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted && !isAbortError(err)) {
           setNeighborhoodError(
             err instanceof Error ? err.message : 'Failed to load neighborhood',
           );
@@ -940,9 +1189,9 @@ export function StudioApp() {
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [authState, selectedNode, neighborhoodHops, includeHeuristic, refreshTick]);
+  }, [authState, selectedNodeId, selectedNodeKind, neighborhoodHops, includeHeuristic, graphTick]);
 
   async function handleManualSignIn(e: React.FormEvent) {
     e.preventDefault();
@@ -966,6 +1215,9 @@ export function StudioApp() {
     try {
       await studioApi.deleteSession();
       setSession(null);
+      hierarchyCacheRef.current.clear();
+      laidOutEdgesRef.current = null;
+      lastFitScopeKeyRef.current = null;
       setHierarchy(null);
       setFlowData(null);
       setCanvasView('hierarchy');
@@ -1102,7 +1354,7 @@ export function StudioApp() {
             <button
               type="button"
               className="c4-btn-secondary"
-              onClick={() => setRefreshTick((t) => t + 1)}
+              onClick={() => scheduleRefresh({ graph: true, plan: true, shapes: true })}
             >
               Refresh
             </button>
@@ -1544,92 +1796,77 @@ export function StudioApp() {
       )}
 
       <div className="studio-workspace">
-        <div className="studio-canvas-pane" data-testid="c4-canvas-pane">
-          <ReactFlow
-            nodes={rfNodes}
-            edges={rfEdges}
-            nodeTypes={NODE_TYPES}
-            className="dark"
-            fitView
-            onlyRenderVisibleElements={false}
-            zoomOnDoubleClick={false}
-            onInit={(instance) => {
-              rfInstanceRef.current = instance;
-            }}
-            onNodesChange={onNodesChange}
-            onNodeClick={(_e, node) => handleInspect(node.data.node)}
-            onEdgeClick={(_e, edge) => {
-              if (edge.data?.edge) {
-                setSelectedNode(null);
-                setSelectedEdge(edge.data.edge);
-              }
-            }}
-            onConnect={handleCanvasConnect}
-          >
-            <Background />
-            <MiniMap pannable zoomable nodeColor="#334155" maskColor="rgba(11, 17, 32, 0.72)" />
-            <Controls />
-          </ReactFlow>
-        </div>
+        <StudioCanvas
+          nodes={rfNodes}
+          edges={rfEdges}
+          loading={hierarchyLoading || flowLoading || layoutLoading}
+          onInit={handleCanvasInit}
+          onNodesChange={onNodesChange}
+          onNodeClick={handleCanvasNodeClick}
+          onEdgeClick={handleCanvasEdgeClick}
+          onConnect={handleCanvasConnect}
+        />
 
-        {activeDrawer === 'composer' && isExplorer && (
-          <ChangeRequestComposer
-            plan={plan}
-            selectedNode={selectedNode}
-            navConcept={activeNavConcept}
-            navModule={nav.l2Parent}
-            includeHeuristic={includeHeuristic}
-            lastVerification={lastVerification}
-            refreshTick={refreshTick}
-            onMutate={handlePlanMutate}
-            onInstallTemplate={handleInstallShapeTemplate}
-            onRunVerify={handleRunVerify}
-            onClose={() => setActiveDrawer('none')}
-          />
-        )}
+        <Suspense fallback={null}>
+          {activeDrawer === 'composer' && isExplorer && (
+            <ChangeRequestComposer
+              plan={plan}
+              selectedNode={selectedNode}
+              navConcept={activeNavConcept}
+              navModule={nav.l2Parent}
+              includeHeuristic={includeHeuristic}
+              lastVerification={lastVerification}
+              refreshTick={graphTick + planTick}
+              onMutate={handlePlanMutate}
+              onInstallTemplate={handleInstallShapeTemplate}
+              onRunVerify={handleRunVerify}
+              onClose={() => setActiveDrawer('none')}
+            />
+          )}
 
-        {activeDrawer === 'plan' && !isExplorer && (
-          <ChangePlanDrawer
-            plan={plan}
-            includeHeuristic={includeHeuristic}
-            lastVerification={lastVerification}
-            canvasConnectionMode={canvasConnectionMode}
-            onChangeCanvasConnectionMode={setCanvasConnectionMode}
-            onMutate={handlePlanMutate}
-            onRunVerify={handleRunVerify}
-            onClose={() => setActiveDrawer('none')}
-          />
-        )}
+          {activeDrawer === 'plan' && !isExplorer && (
+            <ChangePlanDrawer
+              plan={plan}
+              includeHeuristic={includeHeuristic}
+              lastVerification={lastVerification}
+              canvasConnectionMode={canvasConnectionMode}
+              onChangeCanvasConnectionMode={setCanvasConnectionMode}
+              onMutate={handlePlanMutate}
+              onRunVerify={handleRunVerify}
+              onClose={() => setActiveDrawer('none')}
+            />
+          )}
 
-        {activeDrawer === 'semantic' && (
-          <SemanticCurationDrawer
-            visibleNodes={hierarchy?.nodes ?? []}
-            neighborhood={neighborhood}
-            enrichProgress={enrichProgress}
-            onEnrich={handleEnrichSemantics}
-            onCurate={handleCurateSemantics}
-            onClose={() => setActiveDrawer('none')}
-          />
-        )}
+          {activeDrawer === 'semantic' && (
+            <SemanticCurationDrawer
+              visibleNodes={hierarchy?.nodes ?? []}
+              neighborhood={neighborhood}
+              enrichProgress={enrichProgress}
+              onEnrich={handleEnrichSemantics}
+              onCurate={handleCurateSemantics}
+              onClose={() => setActiveDrawer('none')}
+            />
+          )}
 
-        {activeDrawer === 'shapes' && !isExplorer && (
-          <ShaclShapesDrawer
-            shapes={shapes}
-            lastVerification={lastVerification}
-            onInstallTemplate={handleInstallShapeTemplate}
-            onRunVerify={handleRunVerify}
-            onClose={() => setActiveDrawer('none')}
-          />
-        )}
+          {activeDrawer === 'shapes' && !isExplorer && (
+            <ShaclShapesDrawer
+              shapes={shapes}
+              lastVerification={lastVerification}
+              onInstallTemplate={handleInstallShapeTemplate}
+              onRunVerify={handleRunVerify}
+              onClose={() => setActiveDrawer('none')}
+            />
+          )}
 
-        {activeDrawer === 'sparql' && !isExplorer && (
-          <SparqlWorkbenchDrawer
-            highlightedCount={highlightedIris.size}
-            onExecute={handleExecuteSparql}
-            onClearHighlights={() => setHighlightedIris(new Set())}
-            onClose={() => setActiveDrawer('none')}
-          />
-        )}
+          {activeDrawer === 'sparql' && !isExplorer && (
+            <SparqlWorkbenchDrawer
+              highlightedCount={highlightedIris.size}
+              onExecute={handleExecuteSparql}
+              onClearHighlights={() => setHighlightedIris(new Set())}
+              onClose={() => setActiveDrawer('none')}
+            />
+          )}
+        </Suspense>
 
         {isExplorer ? (
           activeDrawer !== 'composer' && (
@@ -1638,7 +1875,7 @@ export function StudioApp() {
               selectedEdge={selectedEdge}
               neighborhood={neighborhood}
               includeHeuristic={includeHeuristic}
-              refreshTick={refreshTick}
+              refreshTick={graphTick}
               onSelectNodeByIri={handleSelectNodeByIri}
               onOpenFlowCanvas={handleOpenFlowCanvas}
               onRequestChangeHere={(target) => {

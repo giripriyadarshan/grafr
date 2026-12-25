@@ -44,6 +44,7 @@ impl Default for ServerAdapters {
 pub struct ServerState {
     pub handle: DaemonHandle,
     pub adapters: ServerAdapters,
+    pub snapshot_cache: Arc<graph::WorkspaceSnapshotCache>,
 }
 
 /// Builds the full `/api/v1`, `WS /api/v1/events`, `/mcp`, and Visual Graph Studio SPA router
@@ -56,7 +57,11 @@ pub fn build_server_router(handle: DaemonHandle) -> Router {
 /// with custom external-world adapters.
 pub fn build_server_router_with_adapters(handle: DaemonHandle, adapters: ServerAdapters) -> Router {
     let mcp_router = build_mcp_http_router(handle.clone());
-    let state = ServerState { handle, adapters };
+    let state = ServerState {
+        handle,
+        adapters,
+        snapshot_cache: Arc::new(graph::WorkspaceSnapshotCache::new()),
+    };
 
     Router::new()
         .route("/", get(spa::serve_root))

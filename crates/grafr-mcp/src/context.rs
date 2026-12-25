@@ -382,6 +382,26 @@ pub fn get_reconciliation_plan_in_store(
     store: &GrafrStore,
     include_heuristic: bool,
 ) -> Result<ReconciliationPlanReport, String> {
+    if store
+        .is_graph_empty(GraphKind::Desired)
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(ReconciliationPlanReport {
+            active: false,
+            all_satisfied: true,
+            include_heuristic,
+            total_operations: 0,
+            satisfied_count: 0,
+            unsatisfied_count: 0,
+            unsatisfied_operations: Vec::new(),
+            satisfied_operations: Vec::new(),
+            intent_specs: Vec::new(),
+            affected_callers: Vec::new(),
+            domain_concepts: Vec::new(),
+            architectural_invariants: load_architectural_invariants(worktree_root)?,
+        });
+    }
+
     let desired_triples = collect_triples(store, GraphKind::Desired)?;
     let actual_triples = collect_triples(store, GraphKind::Actual)?;
     let vocab_triples = collect_triples(store, GraphKind::Vocabulary)?;
@@ -523,13 +543,14 @@ pub fn get_reconciliation_plan_in_store(
 }
 
 fn collect_triples(store: &GrafrStore, kind: GraphKind) -> Result<Vec<Triple>, String> {
-    let quads = store
-        .collect_graph_quads(kind)
+    let mut triples = Vec::new();
+    store
+        .for_each_graph_quad(kind, |q| {
+            triples.push(Triple::new(q.subject, q.predicate, q.object));
+            Ok(())
+        })
         .map_err(|err| err.to_string())?;
-    Ok(quads
-        .into_iter()
-        .map(|q| Triple::new(q.subject, q.predicate, q.object))
-        .collect())
+    Ok(triples)
 }
 
 fn build_concept_details(

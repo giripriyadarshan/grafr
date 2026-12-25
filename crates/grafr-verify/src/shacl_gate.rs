@@ -610,25 +610,31 @@ fn format_shacl_path(path: &ShaclPath<'_>) -> String {
     format!("({})", rendered.join(" / "))
 }
 
-fn run_shacl_validation(
-    data_ttl: String,
-    shapes_ttl: String,
+/// Runs SHACL validation directly from pre-parsed `oxrdf::Triple` slices on a dedicated OS
+/// worker thread, avoiding Turtle serialization and re-parsing overhead.
+pub fn run_shacl_validation_triples(
+    data_triples: Vec<Triple>,
+    shape_triples: Vec<Triple>,
 ) -> Result<Vec<ShaclViolation>, VerifyError> {
-    let data_triples = parse_canonical_turtle(&data_ttl, "shacl data graph").map_err(|err| {
-        VerifyError::ShaclEngine(format!("failed loading data into SHACL engine: {err}"))
-    })?;
-    let mut data_graph = Graph::new();
-    for triple in &data_triples {
-        data_graph.insert(triple.as_ref());
-    }
+    std::thread::spawn(move || {
+        let mut data_graph = Graph::new();
+        for triple in &data_triples {
+            data_graph.insert(triple.as_ref());
+        }
+        let mut shapes_graph = Graph::new();
+        for triple in &shape_triples {
+            shapes_graph.insert(triple.as_ref());
+        }
+        validate_shacl_graphs(data_graph, shapes_graph)
+    })
+    .join()
+    .map_err(|_| VerifyError::ShaclEngine("SHACL validation worker thread panicked".to_string()))?
+}
 
-    let shape_triples = parse_canonical_turtle(&shapes_ttl, "shacl shapes graph")
-        .map_err(|err| VerifyError::ShaclEngine(format!("failed loading SHACL shapes: {err}")))?;
-    let mut shapes_graph = Graph::new();
-    for triple in &shape_triples {
-        shapes_graph.insert(triple.as_ref());
-    }
-
+fn validate_shacl_graphs(
+    data_graph: Graph,
+    shapes_graph: Graph,
+) -> Result<Vec<ShaclViolation>, VerifyError> {
     let dataset = ValidationDataset::from_graphs(data_graph, shapes_graph).map_err(|err| {
         VerifyError::ShaclEngine(format!("failed building SHACL validation dataset: {err}"))
     })?;
@@ -676,6 +682,28 @@ fn run_shacl_validation(
             .then_with(|| a.message.cmp(&b.message))
     });
     Ok(violations)
+}
+
+fn run_shacl_validation(
+    data_ttl: String,
+    shapes_ttl: String,
+) -> Result<Vec<ShaclViolation>, VerifyError> {
+    let data_triples = parse_canonical_turtle(&data_ttl, "shacl data graph").map_err(|err| {
+        VerifyError::ShaclEngine(format!("failed loading data into SHACL engine: {err}"))
+    })?;
+    let mut data_graph = Graph::new();
+    for triple in &data_triples {
+        data_graph.insert(triple.as_ref());
+    }
+
+    let shape_triples = parse_canonical_turtle(&shapes_ttl, "shacl shapes graph")
+        .map_err(|err| VerifyError::ShaclEngine(format!("failed loading SHACL shapes: {err}")))?;
+    let mut shapes_graph = Graph::new();
+    for triple in &shape_triples {
+        shapes_graph.insert(triple.as_ref());
+    }
+
+    validate_shacl_graphs(data_graph, shapes_graph)
 }
 
 #[cfg(test)]
@@ -873,5 +901,22 @@ gr:ErrorLabelProp a sh:PropertyShape ;
                 .expect("validate endpoint ok")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn run_shacl_validation_triples_matches_turtle_entrypoint() {
+        let shape_triples = starter_shacl_triples();
+        let shapes_ttl = serialize_shapes(&shape_triples);
+        let data_ttl = r#"@prefix gr: <https://grafr.dev/ontology/core#> .
+<urn:grafr:binding:missing_concept> a gr:SemanticBinding ;
+    gr:subjectEntity <urn:grafr:entity:src/lib.rs#fn_a> .
+"#
+        .to_string();
+        let data_triples = parse_canonical_turtle(&data_ttl, "data").expect("parse data triples");
+
+        let from_ttl = run_shacl_validation(data_ttl, shapes_ttl).expect("turtle SHACL validation");
+        let from_triples = run_shacl_validation_triples(data_triples, shape_triples)
+            .expect("triple SHACL validation");
+        assert_eq!(from_triples, from_ttl);
     }
 }

@@ -1,7 +1,13 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computeDeterministicC4Layout } from './layout';
+import {
+  clearLayoutPositionCache,
+  computeDeterministicC4Layout,
+  computeDeterministicFlowLayout,
+  estimateC4NodeHeight,
+  getLayoutRunCount,
+} from './layout';
 import { StudioApp } from './StudioApp';
 import type {
   EnrichReport,
@@ -3658,5 +3664,326 @@ describe('Explorer (PM) Mode & Dual-Audience Studio', () => {
       expect(hierarchyUrls.length).toBeGreaterThan(0);
     });
     expect(hierarchyUrls.every((u) => !u.includes('include_tests=true'))).toBe(true);
+  });
+
+  it('does not re-run ELK layout when applying or clearing SPARQL highlights', async () => {
+    const user = userEvent.setup();
+    clearLayoutPositionCache();
+    window.localStorage.setItem('grafr_studio_mode', 'architect');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/sparql-perf' }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        return new Response(JSON.stringify(sampleLevel1Hierarchy()), { status: 200 });
+      }
+      if (url === '/api/v1/sparql') {
+        const res: SparqlResponse = {
+          kind: 'select',
+          head: { vars: ['concept'] },
+          results: {
+            bindings: [
+              {
+                concept: { type: 'uri', value: 'urn:grafr:concept:orders' },
+              },
+            ],
+          },
+          matched_iris: ['urn:grafr:concept:orders'],
+        };
+        return new Response(JSON.stringify(res), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+    });
+
+    render(<StudioApp />);
+    const ordersNode = await screen.findByTestId('c4-node-urn:grafr:concept:orders');
+    expect(ordersNode).toHaveAttribute('data-sparql-highlighted', 'false');
+    const runsAfterLoad = getLayoutRunCount();
+    expect(runsAfterLoad).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole('button', { name: 'SPARQL Workbench' }));
+    const executeBtn = await screen.findByRole('button', { name: 'Execute SPARQL' });
+    await user.click(executeBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('c4-node-urn:grafr:concept:orders')).toHaveAttribute(
+        'data-sparql-highlighted',
+        'true',
+      );
+    });
+    expect(getLayoutRunCount()).toBe(runsAfterLoad);
+
+    const clearBtn = await screen.findByRole('button', { name: /Clear Highlights \(1\)/i });
+    await user.click(clearBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('c4-node-urn:grafr:concept:orders')).toHaveAttribute(
+        'data-sparql-highlighted',
+        'false',
+      );
+    });
+    expect(getLayoutRunCount()).toBe(runsAfterLoad);
+  });
+
+  it('coalesces a back-to-back WS burst (index_updated + bindings_relocated + drift_detected) into 1 hierarchy refetch', async () => {
+    window.localStorage.setItem('grafr_studio_mode', 'architect');
+    let hierarchyFetchCount = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/ws-coalesce' }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        hierarchyFetchCount += 1;
+        return new Response(JSON.stringify(sampleLevel1Hierarchy()), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+    });
+
+    render(<StudioApp />);
+    await screen.findByTestId('c4-node-urn:grafr:concept:orders');
+    await waitFor(() => {
+      expect(FakeWebSocket.instances.length).toBeGreaterThan(0);
+    });
+
+    const fetchesBeforeBurst = hierarchyFetchCount;
+    const ws = FakeWebSocket.instances[0]!;
+
+    act(() => {
+      ws.emitServerEvent('index_updated', 1, {});
+      ws.emitServerEvent('bindings_relocated', 2, { relocated_entities: {} });
+      ws.emitServerEvent('drift_detected', 3, { newly_drifted_bindings: [] });
+    });
+
+    await waitFor(() => {
+      expect(hierarchyFetchCount).toBe(fetchesBeforeBurst + 1);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    });
+    expect(hierarchyFetchCount).toBe(fetchesBeforeBurst + 1);
+  });
+
+  it('reuses client hierarchy and ELK layout caches across L1 -> L2 -> L1 breadcrumb navigation', async () => {
+    const user = userEvent.setup();
+    clearLayoutPositionCache();
+    window.localStorage.setItem('grafr_studio_mode', 'architect');
+
+    let l1Fetches = 0;
+    let l2Fetches = 0;
+    const l2Hierarchy: HierarchyResponse = {
+      level: 2,
+      lens: 'domain',
+      parent: 'urn:grafr:concept:orders',
+      include_heuristic: false,
+      include_utilities: false,
+      total_visible_items: 1,
+      truncated: false,
+      hidden_node_count: 0,
+      hidden_edge_count: 0,
+      filtered_utility_count: 0,
+      nodes: [
+        {
+          id: 'urn:grafr:entity:src/orders/mod.rs',
+          kind: 'module',
+          entity_kind: 'Module',
+          label: 'src/orders/mod.rs',
+          drilldown_parent: 'urn:grafr:entity:src/orders/mod.rs',
+          in_parent_scope: true,
+          repo_path: 'src/orders/mod.rs',
+          language: 'rust',
+          member_module_count: 1,
+          member_entity_count: 2,
+          badges: ['curated'],
+        },
+      ],
+      edges: [],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/nav-cache' }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        if (url.includes('level=2')) {
+          l2Fetches += 1;
+          return new Response(JSON.stringify(l2Hierarchy), { status: 200 });
+        }
+        l1Fetches += 1;
+        return new Response(JSON.stringify(sampleLevel1Hierarchy()), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+    });
+
+    render(<StudioApp />);
+    const ordersNode = await screen.findByTestId('c4-node-urn:grafr:concept:orders');
+    expect(l1Fetches).toBe(1);
+    const runsAfterL1 = getLayoutRunCount();
+
+    await user.click(within(ordersNode).getByRole('button', { name: 'Drill Down' }));
+    await screen.findByTestId('c4-node-urn:grafr:entity:src/orders/mod.rs');
+    expect(l2Fetches).toBe(1);
+    const runsAfterL2 = getLayoutRunCount();
+    expect(runsAfterL2).toBe(runsAfterL1 + 1);
+
+    // Navigate back to L1 via breadcrumb -> 0 extra fetches & 0 extra ELK runs
+    await user.click(screen.getByRole('button', { name: 'Level 1: Clusters' }));
+    const ordersAgain = await screen.findByTestId('c4-node-urn:grafr:concept:orders');
+    expect(l1Fetches).toBe(1);
+    expect(l2Fetches).toBe(1);
+    expect(getLayoutRunCount()).toBe(runsAfterL2);
+
+    // Re-enter L2 -> 0 extra fetches & 0 extra ELK runs
+    await user.click(within(ordersAgain).getByRole('button', { name: 'Drill Down' }));
+    await screen.findByTestId('c4-node-urn:grafr:entity:src/orders/mod.rs');
+    expect(l1Fetches).toBe(1);
+    expect(l2Fetches).toBe(1);
+    expect(getLayoutRunCount()).toBe(runsAfterL2);
+  });
+
+  it('expands dynamic card heights for multi-line titles, signatures, summaries, and wrapped badges without overlap', async () => {
+    clearLayoutPositionCache();
+
+    const compactNode = {
+      id: 'urn:grafr:entity:src/a.rs',
+      kind: 'module',
+      entity_kind: 'Module',
+      label: 'src/a.rs',
+      in_parent_scope: true,
+      member_module_count: 0,
+      member_entity_count: 0,
+      badges: [] as HealthBadge[],
+    };
+
+    const denseModuleNode = {
+      id: 'urn:grafr:entity:crates/grafr-core/src/daemon/client.rs',
+      kind: 'module',
+      entity_kind: 'Module',
+      label: 'crates/grafr-core/src/daemon/client.rs',
+      signature: 'module crates/grafr-core/src/daemon/client.rs',
+      in_parent_scope: true,
+      member_module_count: 1,
+      member_entity_count: 29,
+      badges: ['inferred'] as HealthBadge[],
+    };
+
+    const multiBadgeNode = {
+      ...denseModuleNode,
+      id: 'urn:grafr:entity:crates/grafr-core/src/daemon/server.rs',
+      label: 'crates/grafr-core/src/daemon/server.rs',
+      signature: 'module crates/grafr-core/src/daemon/server.rs',
+      summary:
+        'Coordinates authenticated loopback requests, watches files on disk, and fans out live graph invalidation events.',
+      badges: ['curated', 'pending_change', 'drifted', 'gate_failed'] as HealthBadge[],
+    };
+
+    const compactHeight = estimateC4NodeHeight({ node: compactNode, mode: 'architect' });
+    const denseHeight = estimateC4NodeHeight({ node: denseModuleNode, mode: 'architect' });
+    const multiBadgeHeight = estimateC4NodeHeight({ node: multiBadgeNode, mode: 'architect' });
+    const explorerMultiBadgeHeight = estimateC4NodeHeight({
+      node: multiBadgeNode,
+      mode: 'explorer',
+    });
+
+    expect(compactHeight).toBe(148);
+    expect(denseHeight).toBeGreaterThan(compactHeight);
+    expect(multiBadgeHeight).toBeGreaterThan(denseHeight);
+    expect(explorerMultiBadgeHeight).toBeGreaterThan(204);
+
+    const c4Res = await computeDeterministicC4Layout({
+      level: 2,
+      mode: 'architect',
+      nodes: [denseModuleNode, multiBadgeNode],
+      edges: [
+        {
+          id: 'edge:depends_on:client->server',
+          source: denseModuleNode.id,
+          target: multiBadgeNode.id,
+          kind: 'depends_on',
+          confidence: 'resolved',
+          weight: 1,
+        },
+      ],
+      serverTruncated: false,
+      serverHiddenNodes: 0,
+      serverHiddenEdges: 0,
+      plan: null,
+      highlightedIris: new Set(),
+      selectedNodeId: null,
+      onDrillDown: () => {},
+      onInspect: () => {},
+    });
+
+    const sourceNode = c4Res.nodes.find((n) => n.id === denseModuleNode.id)!;
+    const targetNode = c4Res.nodes.find((n) => n.id === multiBadgeNode.id)!;
+    expect(sourceNode.height).toBe(denseHeight);
+    expect(targetNode.height).toBe(multiBadgeHeight);
+    expect(sourceNode.handles?.find((h) => h.type === 'source')?.y).toBe(denseHeight - 8);
+    expect(targetNode.handles?.find((h) => h.type === 'source')?.y).toBe(multiBadgeHeight - 8);
+    expect(targetNode.position.y).toBeGreaterThanOrEqual(sourceNode.position.y + sourceNode.height!);
+
+    const flowRes = await computeDeterministicFlowLayout({
+      nodes: [
+        { ...denseModuleNode, step_distance: 0 },
+        { ...multiBadgeNode, step_distance: 1 },
+      ],
+      edges: [
+        {
+          id: 'edge:depends_on:client->server',
+          source: denseModuleNode.id,
+          target: multiBadgeNode.id,
+          kind: 'depends_on',
+          confidence: 'resolved',
+          weight: 1,
+          verb_label: 'uses',
+        },
+      ],
+      focalIri: denseModuleNode.id,
+      mode: 'explorer',
+      serverTruncated: false,
+      serverHiddenNodes: 0,
+      serverHiddenEdges: 0,
+      plan: null,
+      selectedNodeId: null,
+      onDrillDown: () => {},
+      onInspect: () => {},
+    });
+
+    const flowTarget = flowRes.nodes.find((n) => n.id === multiBadgeNode.id)!;
+    expect(flowTarget.height).toBe(explorerMultiBadgeHeight);
+    const expectedFlowHandleY = Math.round(flowTarget.height! / 2 - 4);
+    expect(flowTarget.handles?.find((h) => h.type === 'target')?.y).toBe(expectedFlowHandleY);
+    expect(flowTarget.handles?.find((h) => h.type === 'source')?.y).toBe(expectedFlowHandleY);
   });
 });

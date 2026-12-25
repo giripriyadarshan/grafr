@@ -22,12 +22,34 @@ export default defineConfig({
       },
     },
   },
+  worker: {
+    format: 'es',
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,
     chunkSizeWarningLimit: 2500,
     rolldownOptions: {
+      output: {
+        manualChunks(id) {
+          if (
+            id.includes('/node_modules/react/') ||
+            id.includes('/node_modules/react-dom/') ||
+            id.includes('/node_modules/scheduler/')
+          ) {
+            return 'vendor-react';
+          }
+          if (
+            id.includes('/node_modules/@xyflow/') ||
+            id.includes('/node_modules/d3-') ||
+            id.includes('/node_modules/zustand/')
+          ) {
+            return 'vendor-xyflow';
+          }
+          return undefined;
+        },
+      },
       onwarn(warning, warn) {
         if (warning.code === 'MODULE_LEVEL_DIRECTIVE') {
           return;

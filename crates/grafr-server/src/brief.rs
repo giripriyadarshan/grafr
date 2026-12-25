@@ -13,8 +13,8 @@ use axum::{
 };
 use grafr_core::iri::GraphKind;
 use grafr_mcp::context::{
-    AffectedCallerSummary, DomainConceptDetail, ReconciliationPlanReport,
-    get_reconciliation_plan_in_store,
+    AffectedCallerSummary, ArchitecturalInvariantSummary, DomainConceptDetail,
+    ReconciliationPlanReport,
 };
 use grafr_verify::plan::{EvaluatedPlanOperation, PlanBackend, PlanOperationKind};
 use serde::{Deserialize, Serialize};
@@ -42,21 +42,24 @@ pub async fn get_plan_brief(
     Query(params): Query<GetPlanQueryParams>,
 ) -> Response {
     let handle = state.handle.clone();
+    let cache = Arc::clone(&state.snapshot_cache);
     let res = tokio::task::spawn_blocking(move || {
         let root = handle.worktree_root().to_path_buf();
-        let plan = if params.sync {
+        if params.sync {
             let indexer = Arc::clone(handle.indexer());
             handle.with_store(false, |store| {
                 store.reload_canonical_graphs().map_err(|e| e.to_string())?;
                 indexer.index_worktree(&root, store)?;
-                get_reconciliation_plan_in_store(&root, store, params.include_heuristic)
-            })?
-        } else {
-            handle.with_store(true, |store| {
-                get_reconciliation_plan_in_store(&root, store, params.include_heuristic)
-            })?
-        };
-        let snap = WorkspaceGraphSnapshot::load(&handle, params.include_heuristic)?;
+                Ok(())
+            })?;
+        }
+        let snap = cache.get_or_load(&handle, params.include_heuristic)?;
+        let invariants = cache.get_or_load_invariants(&root)?;
+        let plan = build_reconciliation_report_from_snapshot(
+            &snap,
+            invariants.as_ref().clone(),
+            params.include_heuristic,
+        );
         Ok::<PlanBriefResponse, String>(build_plan_brief_with_snapshot(&plan, Some(&snap)))
     })
     .await;
@@ -106,21 +109,63 @@ pub fn build_plan_brief_for_backend(
         false,
     );
 
-    let report =
-        build_reconciliation_report_from_snapshot(worktree_root, &snap, include_heuristic)?;
+    let architectural_invariants = load_worktree_invariants(worktree_root)?;
+    let report = build_reconciliation_report_from_snapshot(
+        &snap,
+        architectural_invariants,
+        include_heuristic,
+    );
     Ok(build_plan_brief_with_snapshot(&report, Some(&snap)))
 }
 
-fn build_reconciliation_report_from_snapshot(
-    worktree_root: &Path,
+pub(crate) fn build_reconciliation_report_from_snapshot(
     snap: &WorkspaceGraphSnapshot,
+    architectural_invariants: Vec<ArchitecturalInvariantSummary>,
     include_heuristic: bool,
-) -> Result<ReconciliationPlanReport, String> {
+) -> ReconciliationPlanReport {
+    if !snap.plan_status.active {
+        return ReconciliationPlanReport {
+            active: false,
+            all_satisfied: true,
+            include_heuristic,
+            total_operations: 0,
+            satisfied_count: 0,
+            unsatisfied_count: 0,
+            unsatisfied_operations: Vec::new(),
+            satisfied_operations: Vec::new(),
+            intent_specs: Vec::new(),
+            affected_callers: Vec::new(),
+            domain_concepts: Vec::new(),
+            architectural_invariants,
+        };
+    }
+
     let mut unsatisfied_operations = Vec::new();
     let mut satisfied_operations = Vec::new();
     let mut intent_specs = Vec::new();
     let mut referenced_concepts = BTreeSet::new();
     let mut focal_entities = BTreeSet::new();
+
+    let insert_matching_pattern = |ep: &str, out: &mut BTreeSet<String>| {
+        if snap.entities.contains_key(ep) {
+            out.insert(ep.to_string());
+        } else if !ep.contains('#') && ep.starts_with("urn:grafr:entity:") {
+            let slash = format!("{ep}/");
+            for (ent_iri, _) in snap.entities.range(slash.clone()..) {
+                if !ent_iri.starts_with(&slash) {
+                    break;
+                }
+                out.insert(ent_iri.clone());
+            }
+            let hash = format!("{ep}#");
+            for (ent_iri, _) in snap.entities.range(hash.clone()..) {
+                if !ent_iri.starts_with(&hash) {
+                    break;
+                }
+                out.insert(ent_iri.clone());
+            }
+        }
+    };
 
     for op in &snap.plan_status.operations {
         if op.kind == PlanOperationKind::IntentSpec {
@@ -146,53 +191,92 @@ fn build_reconciliation_report_from_snapshot(
         .into_iter()
         .flatten()
         {
-            if snap.entities.contains_key(ep) {
-                focal_entities.insert(ep.to_string());
-            } else if !ep.contains('#') && ep.starts_with("urn:grafr:entity:") {
-                let slash = format!("{ep}/");
-                let hash = format!("{ep}#");
-                for ent_iri in snap.entities.keys() {
-                    if ent_iri.starts_with(&slash) || ent_iri.starts_with(&hash) {
-                        focal_entities.insert(ent_iri.clone());
-                    }
+            if ep.starts_with("urn:grafr:entity:") {
+                insert_matching_pattern(ep, &mut focal_entities);
+            }
+        }
+        for v in &op.violating_relations {
+            insert_matching_pattern(&v.source_iri, &mut focal_entities);
+            insert_matching_pattern(&v.target_iri, &mut focal_entities);
+        }
+    }
+
+    let mut callers_set: BTreeSet<AffectedCallerSummary> = BTreeSet::new();
+    for dst in &focal_entities {
+        if let Some(idxs) = snap.inbound_struct_adj.get(dst) {
+            for &i in idxs {
+                let edge = &snap.structural_edges[i];
+                if edge.source_iri != *dst
+                    && let Some(ent) = snap.entities.get(&edge.source_iri)
+                {
+                    callers_set.insert(AffectedCallerSummary {
+                        entity_iri: ent.iri.clone(),
+                        entity_kind: ent.entity_kind.clone(),
+                        repo_path: ent.repo_path.clone(),
+                        qualified_name: ent.qualified_name.clone(),
+                        signature: ent.signature.clone(),
+                        relation_kind: edge.kind.clone(),
+                        target_iri: dst.clone(),
+                    });
+                }
+            }
+        }
+        if let Some(idxs) = snap.inbound_contract_adj.get(dst) {
+            for &i in idxs {
+                let ce = &snap.contract_edges[i];
+                if ce.source_iri != *dst
+                    && let Some(ent) = snap.entities.get(&ce.source_iri)
+                {
+                    callers_set.insert(AffectedCallerSummary {
+                        entity_iri: ent.iri.clone(),
+                        entity_kind: ent.entity_kind.clone(),
+                        repo_path: ent.repo_path.clone(),
+                        qualified_name: ent.qualified_name.clone(),
+                        signature: ent.signature.clone(),
+                        relation_kind: "communicatesVia".to_string(),
+                        target_iri: dst.clone(),
+                    });
                 }
             }
         }
     }
 
-    let mut callers_set: BTreeSet<AffectedCallerSummary> = BTreeSet::new();
-    for edge in &snap.structural_edges {
-        if focal_entities.contains(&edge.target_iri)
-            && edge.source_iri != edge.target_iri
-            && let Some(ent) = snap.entities.get(&edge.source_iri)
-        {
-            callers_set.insert(AffectedCallerSummary {
-                entity_iri: ent.iri.clone(),
-                entity_kind: ent.entity_kind.clone(),
-                repo_path: ent.repo_path.clone(),
-                qualified_name: ent.qualified_name.clone(),
-                signature: ent.signature.clone(),
-                relation_kind: edge.kind.clone(),
-                target_iri: edge.target_iri.clone(),
-            });
+    // Also include direct relation_source entities participating in RequireRelation / ForbidRelation
+    // even when their target RequireEntity does not yet exist in `graph:actual`.
+    for op in &snap.plan_status.operations {
+        let src_candidate = op
+            .resolved_source_iri
+            .as_deref()
+            .or(op.relation_source.as_deref());
+        let dst_candidate = op
+            .resolved_target_iri
+            .as_deref()
+            .or(op.relation_target.as_deref())
+            .unwrap_or("");
+        if let Some(src_pat) = src_candidate {
+            let mut matched_sources = BTreeSet::new();
+            insert_matching_pattern(src_pat, &mut matched_sources);
+            for ent_iri in matched_sources {
+                if let Some(ent) = snap.entities.get(&ent_iri)
+                    && ent.entity_kind != "Module"
+                {
+                    callers_set.insert(AffectedCallerSummary {
+                        entity_iri: ent.iri.clone(),
+                        entity_kind: ent.entity_kind.clone(),
+                        repo_path: ent.repo_path.clone(),
+                        qualified_name: ent.qualified_name.clone(),
+                        signature: ent.signature.clone(),
+                        relation_kind: op
+                            .relation_kind
+                            .clone()
+                            .unwrap_or_else(|| "dependsOn".to_string()),
+                        target_iri: dst_candidate.to_string(),
+                    });
+                }
+            }
         }
     }
-    for ce in &snap.contract_edges {
-        if focal_entities.contains(&ce.target_iri)
-            && ce.source_iri != ce.target_iri
-            && let Some(ent) = snap.entities.get(&ce.source_iri)
-        {
-            callers_set.insert(AffectedCallerSummary {
-                entity_iri: ent.iri.clone(),
-                entity_kind: ent.entity_kind.clone(),
-                repo_path: ent.repo_path.clone(),
-                qualified_name: ent.qualified_name.clone(),
-                signature: ent.signature.clone(),
-                relation_kind: "communicatesVia".to_string(),
-                target_iri: ce.target_iri.clone(),
-            });
-        }
-    }
+
     let affected_callers: Vec<AffectedCallerSummary> = callers_set.into_iter().collect();
 
     for ent_iri in &focal_entities {
@@ -215,11 +299,10 @@ fn build_reconciliation_report_from_snapshot(
         .filter_map(|c_iri| {
             let rec = snap.concepts.get(&c_iri)?;
             let bound_entities: Vec<String> = snap
-                .bindings_by_entity
-                .iter()
-                .filter(|(_, bl)| bl.iter().any(|b| b.concept_iri == c_iri))
-                .map(|(e_iri, _)| e_iri.clone())
-                .collect();
+                .entities_by_concept
+                .get(&c_iri)
+                .map(|s| s.iter().cloned().collect())
+                .unwrap_or_default();
             Some(DomainConceptDetail {
                 concept_iri: c_iri,
                 pref_label: rec.pref_label.clone(),
@@ -233,9 +316,7 @@ fn build_reconciliation_report_from_snapshot(
         })
         .collect();
 
-    let architectural_invariants = load_worktree_invariants(worktree_root)?;
-
-    Ok(ReconciliationPlanReport {
+    ReconciliationPlanReport {
         active: snap.plan_status.active,
         all_satisfied: snap.plan_status.all_satisfied,
         include_heuristic,
@@ -248,7 +329,7 @@ fn build_reconciliation_report_from_snapshot(
         affected_callers,
         domain_concepts,
         architectural_invariants,
-    })
+    }
 }
 
 pub(crate) fn build_plan_brief_with_snapshot(
