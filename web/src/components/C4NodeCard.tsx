@@ -1,4 +1,5 @@
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
+import { memo } from 'react';
 import {
   displayNodeName,
   friendlyBadgeExplanation,
@@ -32,7 +33,28 @@ function formatKindLabel(kind: string, entityKind?: string): string {
     .join(' ');
 }
 
-export function C4NodeCard({ data }: NodeProps<Node<C4NodeData, 'c4Node'>>) {
+function areC4NodePropsEqual(
+  prev: NodeProps<Node<C4NodeData, 'c4Node'>>,
+  next: NodeProps<Node<C4NodeData, 'c4Node'>>,
+): boolean {
+  return (
+    prev.id === next.id &&
+    prev.type === next.type &&
+    prev.data.node === next.data.node &&
+    prev.data.mode === next.data.mode &&
+    prev.data.flowRole === next.data.flowRole &&
+    prev.data.inFlowView === next.data.inFlowView &&
+    prev.data.canDrillDown === next.data.canDrillDown &&
+    prev.data.sparqlHighlighted === next.data.sparqlHighlighted &&
+    prev.data.selected === next.data.selected &&
+    prev.data.stepDistance === next.data.stepDistance &&
+    prev.data.level === next.data.level
+  );
+}
+
+export const C4NodeCard = memo(function C4NodeCard({
+  data,
+}: NodeProps<Node<C4NodeData, 'c4Node'>>) {
   const {
     node,
     mode = 'architect',
@@ -185,4 +207,4 @@ export function C4NodeCard({ data }: NodeProps<Node<C4NodeData, 'c4Node'>>) {
       <Handle type="source" position={sourcePos} className="c4-handle" />
     </div>
   );
-}
+}, areC4NodePropsEqual);

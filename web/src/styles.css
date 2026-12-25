@@ -187,6 +187,36 @@ body,
   height: 100%;
 }
 
+.canvas-loading-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 20;
+  overflow: hidden;
+  background: rgba(37, 99, 235, 0.18);
+  pointer-events: none;
+}
+
+.canvas-loading-bar::after {
+  content: '';
+  display: block;
+  width: 35%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, #60a5fa, transparent);
+  animation: canvas-loading-slide 1.1s ease-in-out infinite;
+}
+
+@keyframes canvas-loading-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
 .studio-drawer {
   width: 410px;
   max-width: 48vw;
@@ -354,6 +384,7 @@ body,
   width: 280px;
   height: 148px;
   overflow: hidden;
+  contain: layout style paint;
   background: var(--bg-card);
   border: 1.5px solid var(--border-subtle);
   border-radius: 10px;
@@ -362,7 +393,7 @@ body,
   flex-direction: column;
   gap: 5px;
   color: var(--text-primary);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
 }
 
 .c4-node-card.c4-node-explorer {

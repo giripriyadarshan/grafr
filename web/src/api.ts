@@ -37,13 +37,32 @@ export class ApiError extends Error {
   }
 }
 
-async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+export function isAbortError(err: unknown): boolean {
+  if (!err) {
+    return false;
+  }
+  if (err instanceof Error && err.name === 'AbortError') {
+    return true;
+  }
+  return (
+    typeof err === 'object' &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'AbortError'
+  );
+}
+
+async function requestJson<T>(
+  path: string,
+  init: RequestInit = {},
+  signal?: AbortSignal,
+): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
   const res = await fetch(path, {
     ...init,
+    signal: signal ?? init.signal,
     credentials: 'same-origin',
     headers,
   });
@@ -111,17 +130,20 @@ export const studioApi = {
     });
   },
 
-  getHierarchy(params: {
-    level: C4Level;
-    lens: HierarchyLens;
-    parent?: string;
-    focus?: string;
-    include_heuristic: boolean;
-    include_utilities: boolean;
-    include_tests?: boolean;
-    include_neighbors?: boolean;
-    auto_unwrap_single_root?: boolean;
-  }): Promise<HierarchyResponse> {
+  getHierarchy(
+    params: {
+      level: C4Level;
+      lens: HierarchyLens;
+      parent?: string;
+      focus?: string;
+      include_heuristic: boolean;
+      include_utilities: boolean;
+      include_tests?: boolean;
+      include_neighbors?: boolean;
+      auto_unwrap_single_root?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<HierarchyResponse> {
     const qs = new URLSearchParams();
     qs.set('level', String(params.level));
     qs.set('lens', params.lens);
@@ -146,26 +168,33 @@ export const studioApi = {
     if (params.auto_unwrap_single_root) {
       qs.set('auto_unwrap_single_root', 'true');
     }
-    return requestJson<HierarchyResponse>(`/api/v1/graph/hierarchy?${qs.toString()}`);
+    return requestJson<HierarchyResponse>(`/api/v1/graph/hierarchy?${qs.toString()}`, {}, signal);
   },
 
-  getNeighborhood(params: {
-    iri: string;
-    hops: number;
-    include_heuristic: boolean;
-  }): Promise<NeighborhoodResponse> {
+  getNeighborhood(
+    params: {
+      iri: string;
+      hops: number;
+      include_heuristic: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<NeighborhoodResponse> {
     const qs = new URLSearchParams();
     qs.set('iri', params.iri);
     qs.set('hops', String(params.hops));
     if (params.include_heuristic) {
       qs.set('include_heuristic', 'true');
     }
-    return requestJson<NeighborhoodResponse>(`/api/v1/graph/neighborhood?${qs.toString()}`);
+    return requestJson<NeighborhoodResponse>(
+      `/api/v1/graph/neighborhood?${qs.toString()}`,
+      {},
+      signal,
+    );
   },
 
-  getPlan(include_heuristic = false): Promise<ReconciliationPlanReport> {
+  getPlan(include_heuristic = false, signal?: AbortSignal): Promise<ReconciliationPlanReport> {
     const qs = include_heuristic ? '?include_heuristic=true' : '';
-    return requestJson<ReconciliationPlanReport>(`/api/v1/plan${qs}`);
+    return requestJson<ReconciliationPlanReport>(`/api/v1/plan${qs}`, {}, signal);
   },
 
   mutatePlan(req: PlanMutateRequest): Promise<PlanMutateResponse> {
@@ -222,8 +251,8 @@ export const studioApi = {
     });
   },
 
-  getShapes(): Promise<ShapesListReport> {
-    return requestJson<ShapesListReport>('/api/v1/shapes');
+  getShapes(signal?: AbortSignal): Promise<ShapesListReport> {
+    return requestJson<ShapesListReport>('/api/v1/shapes', {}, signal);
   },
 
   installShapeTemplate(req: InstallShapeTemplateRequest): Promise<InstalledShapeReport> {
@@ -250,12 +279,15 @@ export const studioApi = {
     });
   },
 
-  searchGraph(params: {
-    q: string;
-    scope?: SearchScope;
-    limit?: number;
-    include_tests?: boolean;
-  }): Promise<GraphSearchResponse> {
+  searchGraph(
+    params: {
+      q: string;
+      scope?: SearchScope;
+      limit?: number;
+      include_tests?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<GraphSearchResponse> {
     const qs = new URLSearchParams();
     qs.set('q', params.q);
     qs.set('scope', params.scope ?? 'all');
@@ -263,48 +295,57 @@ export const studioApi = {
     if (params.include_tests) {
       qs.set('include_tests', 'true');
     }
-    return requestJson<GraphSearchResponse>(`/api/v1/graph/search?${qs.toString()}`);
+    return requestJson<GraphSearchResponse>(`/api/v1/graph/search?${qs.toString()}`, {}, signal);
   },
 
-  getFlow(params: {
-    iri: string;
-    direction?: FlowDirection;
-    depth?: number;
-    include_heuristic?: boolean;
-  }): Promise<FlowGraphResponse> {
+  getFlow(
+    params: {
+      iri: string;
+      direction?: FlowDirection;
+      depth?: number;
+      include_heuristic?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<FlowGraphResponse> {
     const qs = new URLSearchParams();
     qs.set('iri', params.iri);
     qs.set('direction', params.direction ?? 'both');
     qs.set('depth', String(params.depth ?? 3));
     qs.set('include_heuristic', params.include_heuristic ? 'true' : 'false');
-    return requestJson<FlowGraphResponse>(`/api/v1/graph/flow?${qs.toString()}`);
+    return requestJson<FlowGraphResponse>(`/api/v1/graph/flow?${qs.toString()}`, {}, signal);
   },
 
-  getImpact(params: {
-    iri: string;
-    depth?: number;
-    include_heuristic?: boolean;
-  }): Promise<ImpactAnalysisResponse> {
+  getImpact(
+    params: {
+      iri: string;
+      depth?: number;
+      include_heuristic?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<ImpactAnalysisResponse> {
     const qs = new URLSearchParams();
     qs.set('iri', params.iri);
     qs.set('depth', String(params.depth ?? 3));
     qs.set('include_heuristic', params.include_heuristic ? 'true' : 'false');
-    return requestJson<ImpactAnalysisResponse>(`/api/v1/graph/impact?${qs.toString()}`);
+    return requestJson<ImpactAnalysisResponse>(`/api/v1/graph/impact?${qs.toString()}`, {}, signal);
   },
 
-  getEntitySource(params: {
-    iri: string;
-    context_lines?: number;
-  }): Promise<EntitySourceResponse> {
+  getEntitySource(
+    params: {
+      iri: string;
+      context_lines?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<EntitySourceResponse> {
     const qs = new URLSearchParams();
     qs.set('iri', params.iri);
     qs.set('context_lines', String(params.context_lines ?? 3));
-    return requestJson<EntitySourceResponse>(`/api/v1/entity/source?${qs.toString()}`);
+    return requestJson<EntitySourceResponse>(`/api/v1/entity/source?${qs.toString()}`, {}, signal);
   },
 
-  getPlanBrief(include_heuristic = false): Promise<PlanBriefResponse> {
+  getPlanBrief(include_heuristic = false, signal?: AbortSignal): Promise<PlanBriefResponse> {
     const qs = new URLSearchParams();
     qs.set('include_heuristic', include_heuristic ? 'true' : 'false');
-    return requestJson<PlanBriefResponse>(`/api/v1/plan/brief?${qs.toString()}`);
+    return requestJson<PlanBriefResponse>(`/api/v1/plan/brief?${qs.toString()}`, {}, signal);
   },
 };

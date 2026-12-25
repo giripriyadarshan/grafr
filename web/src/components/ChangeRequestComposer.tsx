@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { studioApi } from '../api';
+import { isAbortError, studioApi } from '../api';
 import {
   displayNodeName,
   friendlyKindLabel,
@@ -54,19 +54,19 @@ function AreaSearchPicker({ id, label, placeholder, selected, onSelect }: AreaPi
       setSearching(false);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setSearching(true);
     const timer = setTimeout(() => {
       studioApi
-        .searchGraph({ q: trimmed, scope: 'all', limit: 8 })
+        .searchGraph({ q: trimmed, scope: 'all', limit: 8 }, controller.signal)
         .then((res) => {
-          if (!cancelled) {
+          if (!controller.signal.aborted) {
             setMatches(res.results);
             setSearching(false);
           }
         })
-        .catch(() => {
-          if (!cancelled) {
+        .catch((err) => {
+          if (!controller.signal.aborted && !isAbortError(err)) {
             setMatches([]);
             setSearching(false);
           }
@@ -74,8 +74,8 @@ function AreaSearchPicker({ id, label, placeholder, selected, onSelect }: AreaPi
     }, 180);
 
     return () => {
-      cancelled = true;
       clearTimeout(timer);
+      controller.abort();
     };
   }, [query, selected]);
 
@@ -209,33 +209,44 @@ export function ChangeRequestComposer({
   const [forbidToKind, setForbidToKind] = useState<'module' | 'external'>('module');
   const [forbidTo, setForbidTo] = useState('');
 
-  useEffect(() => {
-    setSourceArea(
-      selectedNode ? { id: selectedNode.id, label: displayNodeName(selectedNode) } : null,
-    );
-    if (selectedNode?.repo_path) {
-      setNewAreaPath(selectedNode.repo_path);
-    }
-  }, [selectedNode]);
+  const selectedNodeId = selectedNode?.id ?? null;
+  const selectedNodeKind = selectedNode?.kind ?? null;
+  const selectedNodeDisplayName = selectedNode ? displayNodeName(selectedNode) : null;
+  const selectedNodeRepoPath = selectedNode?.repo_path ?? null;
+  const impactEligible = selectedNode ? isImpactEligibleNode(selectedNode) : false;
 
   useEffect(() => {
-    if (!selectedNode || !isImpactEligibleNode(selectedNode)) {
+    setSourceArea(
+      selectedNodeId && selectedNodeDisplayName
+        ? { id: selectedNodeId, label: selectedNodeDisplayName }
+        : null,
+    );
+    if (selectedNodeRepoPath) {
+      setNewAreaPath(selectedNodeRepoPath);
+    }
+  }, [selectedNodeId, selectedNodeDisplayName, selectedNodeRepoPath]);
+
+  useEffect(() => {
+    if (!selectedNodeId || !impactEligible) {
       setImpact(null);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     studioApi
-      .getImpact({ iri: selectedNode.id, depth: 3, include_heuristic: includeHeuristic })
+      .getImpact(
+        { iri: selectedNodeId, depth: 3, include_heuristic: includeHeuristic },
+        controller.signal,
+      )
       .then((res) => {
-        if (!cancelled) setImpact(res);
+        if (!controller.signal.aborted) setImpact(res);
       })
-      .catch(() => {
-        if (!cancelled) setImpact(null);
+      .catch((err) => {
+        if (!controller.signal.aborted && !isAbortError(err)) setImpact(null);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [selectedNode, includeHeuristic, refreshTick]);
+  }, [selectedNodeId, selectedNodeKind, impactEligible, includeHeuristic, refreshTick]);
 
   const planActive = Boolean(plan?.active);
   const planTotal = plan?.total_operations ?? 0;
@@ -246,17 +257,17 @@ export function ChangeRequestComposer({
       setBrief(null);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     studioApi
-      .getPlanBrief(includeHeuristic)
+      .getPlanBrief(includeHeuristic, controller.signal)
       .then((res) => {
-        if (!cancelled) setBrief(res);
+        if (!controller.signal.aborted) setBrief(res);
       })
-      .catch(() => {
-        if (!cancelled) setBrief(null);
+      .catch((err) => {
+        if (!controller.signal.aborted && !isAbortError(err)) setBrief(null);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [planActive, planTotal, planSatisfied, includeHeuristic, refreshTick]);
 

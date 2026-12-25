@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ApiError, studioApi } from '../api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ApiError, isAbortError, studioApi } from '../api';
 import {
   displayNodeName,
   friendlyBadgeExplanation,
@@ -69,8 +69,23 @@ export function ExplorerInspector({
   const [sourceError, setSourceError] = useState<string | null>(null);
 
   const selectedNodeId = selectedNode?.id ?? null;
+  const selectedNodeKind = selectedNode?.kind ?? null;
+  const impactEligible = selectedNode ? isImpactEligibleNode(selectedNode) : false;
+  const concreteSourceEligible = selectedNode ? isConcreteLocalEntity(selectedNode) : false;
 
-  // Clear cached per-node lazy tab payloads when switching selected item.
+  const flowCacheRef = useRef<Map<string, FlowGraphResponse>>(new Map());
+  const impactCacheRef = useRef<Map<string, ImpactAnalysisResponse>>(new Map());
+  const sourceCacheRef = useRef<Map<string, EntitySourceResponse>>(new Map());
+  const lastCacheTickRef = useRef(refreshTick);
+
+  if (lastCacheTickRef.current !== refreshTick) {
+    flowCacheRef.current.clear();
+    impactCacheRef.current.clear();
+    sourceCacheRef.current.clear();
+    lastCacheTickRef.current = refreshTick;
+  }
+
+  // Clear visible per-node lazy tab payloads when switching selected item.
   useEffect(() => {
     setFlowData(null);
     setFlowError(null);
@@ -80,69 +95,95 @@ export function ExplorerInspector({
     setSourceError(null);
   }, [selectedNodeId]);
 
-  // Lazy load Flow Trace tab.
+  // Lazy load Flow Trace tab (cached per nodeId + includeHeuristic + refreshTick).
   useEffect(() => {
-    if (!selectedNode || activeTab !== 'flow') {
+    if (!selectedNodeId || activeTab !== 'flow') {
       return;
     }
-    let cancelled = false;
+    const cacheKey = `${selectedNodeId}|${includeHeuristic ? 1 : 0}|${refreshTick}`;
+    const cached = flowCacheRef.current.get(cacheKey);
+    if (cached) {
+      setFlowData(cached);
+      setFlowError(null);
+      setFlowLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
     setFlowLoading(true);
     setFlowError(null);
 
     studioApi
-      .getFlow({
-        iri: selectedNode.id,
-        direction: 'both',
-        depth: 2,
-        include_heuristic: includeHeuristic,
-      })
+      .getFlow(
+        {
+          iri: selectedNodeId,
+          direction: 'both',
+          depth: 2,
+          include_heuristic: includeHeuristic,
+        },
+        controller.signal,
+      )
       .then((res) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
+          flowCacheRef.current.set(cacheKey, res);
           setFlowData(res);
           setFlowLoading(false);
         }
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted && !isAbortError(err)) {
           setFlowError(err instanceof Error ? err.message : 'Unable to trace flow');
           setFlowLoading(false);
         }
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [selectedNode, activeTab, includeHeuristic, refreshTick]);
+  }, [selectedNodeId, selectedNodeKind, activeTab, includeHeuristic, refreshTick]);
 
-  // Lazy load Blast Radius tab.
+  // Lazy load Blast Radius tab (cached per nodeId + includeHeuristic + refreshTick).
   useEffect(() => {
-    if (!selectedNode || activeTab !== 'impact') {
+    if (!selectedNodeId || activeTab !== 'impact') {
       return;
     }
-    if (!isImpactEligibleNode(selectedNode)) {
+    if (!impactEligible) {
       setImpactData(null);
       setImpactError(null);
       setImpactLoading(false);
       return;
     }
-    let cancelled = false;
+    const cacheKey = `${selectedNodeId}|${includeHeuristic ? 1 : 0}|${refreshTick}`;
+    const cached = impactCacheRef.current.get(cacheKey);
+    if (cached) {
+      setImpactData(cached);
+      setImpactError(null);
+      setImpactLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
     setImpactLoading(true);
     setImpactError(null);
 
     studioApi
-      .getImpact({
-        iri: selectedNode.id,
-        depth: 3,
-        include_heuristic: includeHeuristic,
-      })
+      .getImpact(
+        {
+          iri: selectedNodeId,
+          depth: 3,
+          include_heuristic: includeHeuristic,
+        },
+        controller.signal,
+      )
       .then((res) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
+          impactCacheRef.current.set(cacheKey, res);
           setImpactData(res);
           setImpactLoading(false);
         }
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted && !isAbortError(err)) {
           setImpactError(
             err instanceof Error ? err.message : 'Unable to analyze blast radius',
           );
@@ -151,35 +192,45 @@ export function ExplorerInspector({
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [selectedNode, activeTab, includeHeuristic, refreshTick]);
+  }, [selectedNodeId, selectedNodeKind, impactEligible, activeTab, includeHeuristic, refreshTick]);
 
-  // Lazy load Code Peek tab.
+  // Lazy load Code Peek tab (cached per nodeId + refreshTick).
   useEffect(() => {
-    if (!selectedNode || activeTab !== 'code') {
+    if (!selectedNodeId || activeTab !== 'code') {
       return;
     }
-    if (!isConcreteLocalEntity(selectedNode)) {
+    if (!concreteSourceEligible) {
       setSourceData(null);
       setSourceError(null);
       setSourceLoading(false);
       return;
     }
-    let cancelled = false;
+    const cacheKey = `${selectedNodeId}|${refreshTick}`;
+    const cached = sourceCacheRef.current.get(cacheKey);
+    if (cached) {
+      setSourceData(cached);
+      setSourceError(null);
+      setSourceLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
     setSourceLoading(true);
     setSourceError(null);
 
     studioApi
-      .getEntitySource({ iri: selectedNode.id, context_lines: 3 })
+      .getEntitySource({ iri: selectedNodeId, context_lines: 3 }, controller.signal)
       .then((res) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
+          sourceCacheRef.current.set(cacheKey, res);
           setSourceData(res);
           setSourceLoading(false);
         }
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted && !isAbortError(err)) {
           if (err instanceof ApiError && err.status === 404) {
             setSourceError('Source code snippet is not available for this item.');
           } else {
@@ -192,9 +243,9 @@ export function ExplorerInspector({
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [selectedNode, activeTab, refreshTick]);
+  }, [selectedNodeId, selectedNodeKind, concreteSourceEligible, activeTab, refreshTick]);
 
   const primaryEntity = useMemo(
     () => neighborhood?.entities.find((e) => e.entity_iri === selectedNodeId) ?? null,
@@ -287,8 +338,6 @@ export function ExplorerInspector({
     `This is a ${friendlyKindLabel(selectedNode.kind, selectedNode.entity_kind).toLowerCase()} in the codebase.`;
   const effectiveSource =
     selectedNode.summary_source ?? (primaryEntity?.doc_summary ? 'docstring' : undefined);
-  const concreteSourceEligible = isConcreteLocalEntity(selectedNode);
-  const impactEligible = isImpactEligibleNode(selectedNode);
 
   return (
     <aside className="studio-drawer explorer-inspector" data-testid="explorer-inspector">

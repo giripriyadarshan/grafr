@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { studioApi } from '../api';
+import { isAbortError, studioApi } from '../api';
 import { friendlyKindLabel } from '../audience';
 import type { SearchResultItem } from '../types';
 
@@ -51,22 +51,25 @@ export function GlobalSearchBar({
       return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
     setOpen(true);
 
     const timer = setTimeout(() => {
       studioApi
-        .searchGraph({ q: trimmed, scope: 'all', limit: 25, include_tests: includeTests })
+        .searchGraph(
+          { q: trimmed, scope: 'all', limit: 25, include_tests: includeTests },
+          controller.signal,
+        )
         .then((res) => {
-          if (cancelled) return;
+          if (controller.signal.aborted) return;
           setResults(res.results);
           setTotalMatches(res.total_matches);
           setLoading(false);
         })
         .catch((err) => {
-          if (cancelled) return;
+          if (controller.signal.aborted || isAbortError(err)) return;
           setError(err instanceof Error ? err.message : 'Search failed');
           setResults([]);
           setTotalMatches(0);
@@ -75,8 +78,8 @@ export function GlobalSearchBar({
     }, 200);
 
     return () => {
-      cancelled = true;
       clearTimeout(timer);
+      controller.abort();
     };
   }, [query, includeTests]);
 
