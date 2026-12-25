@@ -19,7 +19,7 @@ use axum::{
 };
 use grafr_core::adapters::LlmProviderError;
 use grafr_kernel::enrichment_guard::EnrichmentSurface;
-use grafr_mcp::context::{ReconciliationPlanReport, get_reconciliation_plan_in_store};
+use grafr_mcp::context::ReconciliationPlanReport;
 use grafr_semantic::SemanticError;
 use grafr_semantic::backend::SemanticBackend;
 use grafr_semantic::curate::{curate_merge, curate_promote, curate_reject};
@@ -44,6 +44,7 @@ use grafr_verify::{VerifyBackend, skipped_report_on_governance_failure};
 use serde::{Deserialize, Serialize};
 
 use crate::ServerState;
+use crate::brief::build_reconciliation_report_from_snapshot;
 use crate::graph::{bad_request, internal_error};
 
 #[derive(Debug, Default, Deserialize)]
@@ -196,6 +197,7 @@ pub async fn get_plan(
     Query(params): Query<GetPlanQueryParams>,
 ) -> Response {
     let handle = state.handle.clone();
+    let cache = Arc::clone(&state.snapshot_cache);
     let res = tokio::task::spawn_blocking(move || {
         let root = handle.worktree_root().to_path_buf();
         if params.sync {
@@ -203,13 +205,16 @@ pub async fn get_plan(
             handle.with_store(false, |store| {
                 store.reload_canonical_graphs().map_err(|e| e.to_string())?;
                 indexer.index_worktree(&root, store)?;
-                get_reconciliation_plan_in_store(&root, store, params.include_heuristic)
-            })
-        } else {
-            handle.with_store(true, |store| {
-                get_reconciliation_plan_in_store(&root, store, params.include_heuristic)
-            })
+                Ok(())
+            })?;
         }
+        let snap = cache.get_or_load(&handle, params.include_heuristic)?;
+        let invariants = cache.get_or_load_invariants(&root)?;
+        Ok::<ReconciliationPlanReport, String>(build_reconciliation_report_from_snapshot(
+            &snap,
+            invariants.as_ref().clone(),
+            params.include_heuristic,
+        ))
     })
     .await;
 
@@ -226,31 +231,33 @@ pub async fn mutate_plan(
 ) -> Response {
     let mutation: PlanMutation = req.into();
     let handle = state.handle.clone();
+    let cache = Arc::clone(&state.snapshot_cache);
 
     let res = tokio::task::spawn_blocking(move || {
         let root = handle.worktree_root().to_path_buf();
         let indexer = Arc::clone(handle.indexer());
-        let (outcome, plan) = handle.with_store_typed(
-            false,
+        // `commit_desired_triples` already updates Oxigraph + `.grafr/desired.trig` atomically,
+        // and `BindOperation` / `CompletePlan` sync the worktree internally before mutating.
+        let outcome = handle.with_store_typed(
+            true,
             |e| (StatusCode::INTERNAL_SERVER_ERROR, e),
             |store| {
                 let backend = PlanBackend::Store {
                     store,
                     indexer: indexer.as_ref(),
                 };
-                let outcome = apply_plan_mutation(&root, &backend, mutation)
-                    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-                store
-                    .reload_canonical_graphs()
-                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-                indexer
-                    .index_worktree(&root, store)
-                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-                let plan = get_reconciliation_plan_in_store(&root, store, false)
-                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-                Ok((outcome, plan))
+                apply_plan_mutation(&root, &backend, mutation)
+                    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
             },
         )?;
+        let snap = cache
+            .get_or_load(&handle, false)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let invariants = cache
+            .get_or_load_invariants(&root)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let plan =
+            build_reconciliation_report_from_snapshot(&snap, invariants.as_ref().clone(), false);
 
         handle.broadcast_event(
             "plan_updated",

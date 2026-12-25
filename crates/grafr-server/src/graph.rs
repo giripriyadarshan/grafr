@@ -1,13 +1,13 @@
 //! Three-level `<150`-item deterministic C4 hierarchical graph slices
 //! (`GET /api/v1/graph/hierarchy`) and shared multi-graph badge/violation snapshot.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::{
     Json,
@@ -17,17 +17,18 @@ use axum::{
 };
 use grafr_core::daemon::server::DaemonHandle;
 use grafr_core::iri::{
-    GR_NAMESPACE, GraphKind, RDF_TYPE_IRI, RDFS_NAMESPACE, SKOS_NAMESPACE, canonical_prefixes,
+    GR_NAMESPACE, GraphKind, PROV_NAMESPACE, RDF_TYPE_IRI, RDFS_NAMESPACE, SKOS_NAMESPACE,
     code_entity_iri, domain_concept_iri, module_iri, normalize_repo_path,
 };
-use grafr_core::rdf::{parse_canonical_turtle, serialize_canonical_turtle};
+use grafr_core::rdf::parse_canonical_turtle;
+use grafr_core::store::GraphGenerations;
+use grafr_mcp::context::ArchitecturalInvariantSummary;
 use grafr_verify::plan::{
     EvaluatedPlanOperation, PlanOperationKind, PlanStatusReport, evaluate_change_plan_from_triples,
 };
 use grafr_verify::report::ShaclViolation;
 use grafr_verify::shacl_gate::{
-    PreparedSemanticGateInputs, execute_prepared_semantic_gate,
-    filter_and_normalize_actual_relations,
+    filter_and_normalize_actual_relations, run_shacl_validation_triples,
 };
 use oxrdf::{NamedOrBlankNode, Term, Triple};
 use serde::{Deserialize, Serialize};
@@ -308,8 +309,9 @@ pub async fn get_hierarchy(
     };
 
     let handle = state.handle.clone();
+    let cache = Arc::clone(&state.snapshot_cache);
     let res = tokio::task::spawn_blocking(move || {
-        let snap = WorkspaceGraphSnapshot::load(&handle, params.include_heuristic)?;
+        let snap = cache.get_or_load(&handle, params.include_heuristic)?;
         Ok::<HierarchyResponse, String>(build_hierarchy_slice(&snap, level, lens, &params))
     })
     .await;
@@ -348,10 +350,13 @@ pub(crate) struct ConceptRecord {
 
 #[derive(Debug, Clone)]
 pub(crate) struct BindingRecord {
+    pub binding_iri: String,
     pub subject_entity: String,
     pub concept_iri: String,
     pub curation_state: String,
     pub drift_state: String,
+    pub interface_fingerprint: String,
+    pub attributed_to: Option<String>,
     pub rationale: Option<String>,
 }
 
@@ -397,9 +402,224 @@ pub(crate) struct ContractEdgeRecord {
     pub contract_keys: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SnapshotCacheKey {
+    generations: GraphGenerations,
+    verification_gen: u64,
+    shapes_stamp: [u8; 32],
+    include_heuristic: bool,
+}
+
+type SnapshotSlot = RwLock<Option<(SnapshotCacheKey, Arc<WorkspaceGraphSnapshot>)>>;
+type InvariantsCacheEntry = ([u8; 32], Arc<Vec<ArchitecturalInvariantSummary>>);
+
+/// Per-worktree cache of parsed multi-graph snapshots and SHACL architectural invariants,
+/// keyed by monotonic `GraphGenerations`, `verification_generation`, and `.grafr/shapes/*.ttl`
+/// stamp with per-slot singleflight builds.
+pub struct WorkspaceSnapshotCache {
+    slots: [SnapshotSlot; 2],
+    build_locks: [Mutex<()>; 2],
+    invariants_cache: RwLock<Option<InvariantsCacheEntry>>,
+    canonical_root_cache: OnceLock<(PathBuf, PathBuf)>,
+}
+
+impl Default for WorkspaceSnapshotCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WorkspaceSnapshotCache {
+    pub fn new() -> Self {
+        Self {
+            slots: [RwLock::new(None), RwLock::new(None)],
+            build_locks: [Mutex::new(()), Mutex::new(())],
+            invariants_cache: RwLock::new(None),
+            canonical_root_cache: OnceLock::new(),
+        }
+    }
+
+    fn canonical_root_for(&self, worktree_root: &Path) -> PathBuf {
+        if let Some((raw, canon)) = self.canonical_root_cache.get()
+            && raw == worktree_root
+        {
+            return canon.clone();
+        }
+        let canon = fs::canonicalize(worktree_root).unwrap_or_else(|_| worktree_root.to_path_buf());
+        let _ = self
+            .canonical_root_cache
+            .set((worktree_root.to_path_buf(), canon.clone()));
+        canon
+    }
+
+    pub fn get_or_load_invariants(
+        &self,
+        worktree_root: &Path,
+    ) -> Result<Arc<Vec<ArchitecturalInvariantSummary>>, String> {
+        let shape_paths = collect_shape_ttl_files(&worktree_root.join(".grafr/shapes"))?;
+        let shapes_stamp = compute_shapes_stamp(worktree_root, &shape_paths)?;
+        if let Some((cached_stamp, invs)) = self
+            .invariants_cache
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            && *cached_stamp == shapes_stamp
+        {
+            return Ok(Arc::clone(invs));
+        }
+        let invs = Arc::new(crate::explore::load_worktree_invariants(worktree_root)?);
+        *self
+            .invariants_cache
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some((shapes_stamp, Arc::clone(&invs)));
+        Ok(invs)
+    }
+
+    pub(crate) fn get_or_load(
+        &self,
+        handle: &DaemonHandle,
+        include_heuristic: bool,
+    ) -> Result<Arc<WorkspaceGraphSnapshot>, String> {
+        let idx = usize::from(include_heuristic);
+        let root = handle.worktree_root();
+        let shape_paths = collect_shape_ttl_files(&root.join(".grafr/shapes"))?;
+        let shapes_stamp = compute_shapes_stamp(root, &shape_paths)?;
+        let canonical_root = self.canonical_root_for(root);
+
+        let (generations, verification_gen) = handle.with_store_read(true, |store| {
+            Ok((store.graph_generations(), handle.verification_generation()))
+        })?;
+        let key = SnapshotCacheKey {
+            generations,
+            verification_gen,
+            shapes_stamp,
+            include_heuristic,
+        };
+        if let Some((cached_key, snap)) = self.slots[idx]
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            && *cached_key == key
+        {
+            SHACL_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+            record_worktree_cache_stat(&canonical_root, true);
+            return Ok(Arc::clone(snap));
+        }
+
+        let _build_guard = self.build_locks[idx]
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
+        let shape_paths = collect_shape_ttl_files(&root.join(".grafr/shapes"))?;
+        let shapes_stamp = compute_shapes_stamp(root, &shape_paths)?;
+
+        // Fast re-check after acquiring the singleflight build lock.
+        let (recheck_gen, recheck_vgen) = handle.with_store_read(true, |store| {
+            Ok((store.graph_generations(), handle.verification_generation()))
+        })?;
+        let recheck_key = SnapshotCacheKey {
+            generations: recheck_gen,
+            verification_gen: recheck_vgen,
+            shapes_stamp,
+            include_heuristic,
+        };
+        if let Some((cached_key, snap)) = self.slots[idx]
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            && *cached_key == recheck_key
+        {
+            SHACL_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+            record_worktree_cache_stat(&canonical_root, true);
+            return Ok(Arc::clone(snap));
+        }
+
+        let (
+            generations,
+            cached_actual_digest,
+            verification_gen,
+            cached_verify,
+            ontology_triples,
+            vocab_triples,
+            semantic_triples,
+            actual_triples,
+            desired_triples,
+        ) = handle.with_store_read(true, |store| {
+            let collect = |kind: GraphKind| -> Result<Vec<Triple>, String> {
+                let mut out = Vec::new();
+                store
+                    .for_each_graph_quad(kind, |q| {
+                        out.push(Triple::new(q.subject, q.predicate, q.object));
+                        Ok(())
+                    })
+                    .map_err(|e| e.to_string())?;
+                Ok(out)
+            };
+            let (vgen, cverify) = loop {
+                let g1 = handle.verification_generation();
+                let cv = handle.cached_verification();
+                let g2 = handle.verification_generation();
+                if g1 == g2 {
+                    break (g1, cv);
+                }
+            };
+            Ok((
+                store.graph_generations(),
+                store.cached_actual_quads_digest(),
+                vgen,
+                cverify,
+                collect(GraphKind::Ontology)?,
+                collect(GraphKind::Vocabulary)?,
+                collect(GraphKind::Semantic)?,
+                collect(GraphKind::Actual)?,
+                collect(GraphKind::Desired)?,
+            ))
+        })?;
+
+        let shacl_violations = load_or_compute_shacl_violations(
+            root,
+            &canonical_root,
+            &ontology_triples,
+            &vocab_triples,
+            &semantic_triples,
+            &actual_triples,
+            cached_actual_digest,
+            &shape_paths,
+            shapes_stamp,
+        )?;
+        let behavioral_failed = cached_verify.ran && !cached_verify.behavioral_passed;
+
+        let snap = Arc::new(WorkspaceGraphSnapshot::from_triples(
+            root,
+            &vocab_triples,
+            &semantic_triples,
+            &actual_triples,
+            &desired_triples,
+            include_heuristic,
+            shacl_violations,
+            &cached_verify.failed_focus_nodes,
+            behavioral_failed,
+        ));
+
+        let final_key = SnapshotCacheKey {
+            generations,
+            verification_gen,
+            shapes_stamp,
+            include_heuristic,
+        };
+        *self.slots[idx].write().unwrap_or_else(|p| p.into_inner()) =
+            Some((final_key, Arc::clone(&snap)));
+        Ok(snap)
+    }
+}
+
 pub(crate) struct WorkspaceGraphSnapshot {
     pub concepts: BTreeMap<String, ConceptRecord>,
     pub bindings_by_entity: BTreeMap<String, Vec<BindingRecord>>,
+    pub entities_by_concept: BTreeMap<String, BTreeSet<String>>,
+    pub concept_children: BTreeMap<String, BTreeSet<String>>,
+    pub concept_descendants: HashMap<String, BTreeSet<String>>,
+    pub concept_member_counts: HashMap<String, (usize, usize)>,
     pub entities: BTreeMap<String, EntityRecord>,
     pub modules: BTreeSet<String>,
     pub module_children: BTreeMap<String, BTreeSet<String>>,
@@ -407,6 +627,11 @@ pub(crate) struct WorkspaceGraphSnapshot {
     pub external_packages: BTreeMap<String, (String, String, usize)>,
     pub structural_edges: Vec<StructuralEdgeRecord>,
     pub contract_edges: Vec<ContractEdgeRecord>,
+    pub outbound_edge_counts: HashMap<String, usize>,
+    pub outbound_struct_adj: HashMap<String, Vec<usize>>,
+    pub inbound_struct_adj: HashMap<String, Vec<usize>>,
+    pub outbound_contract_adj: HashMap<String, Vec<usize>>,
+    pub inbound_contract_adj: HashMap<String, Vec<usize>>,
     pub plan_status: PlanStatusReport,
     pub shacl_violations: Vec<ShaclViolation>,
     pub entity_badges: BTreeMap<String, BTreeSet<String>>,
@@ -418,50 +643,6 @@ pub(crate) struct WorkspaceGraphSnapshot {
 }
 
 impl WorkspaceGraphSnapshot {
-    pub fn load(handle: &DaemonHandle, include_heuristic: bool) -> Result<Self, String> {
-        let root = handle.worktree_root().to_path_buf();
-
-        let (ontology_triples, vocab_triples, semantic_triples, actual_triples, desired_triples) =
-            handle.with_store(true, |store| {
-                let collect = |kind: GraphKind| -> Result<Vec<Triple>, String> {
-                    let quads = store.collect_graph_quads(kind).map_err(|e| e.to_string())?;
-                    Ok(quads
-                        .into_iter()
-                        .map(|q| Triple::new(q.subject, q.predicate, q.object))
-                        .collect())
-                };
-                Ok((
-                    collect(GraphKind::Ontology)?,
-                    collect(GraphKind::Vocabulary)?,
-                    collect(GraphKind::Semantic)?,
-                    collect(GraphKind::Actual)?,
-                    collect(GraphKind::Desired)?,
-                ))
-            })?;
-
-        let shacl_violations = load_or_compute_shacl_violations(
-            &root,
-            &ontology_triples,
-            &vocab_triples,
-            &semantic_triples,
-            &actual_triples,
-        )?;
-        let cached_verify = handle.cached_verification();
-        let behavioral_failed = cached_verify.ran && !cached_verify.behavioral_passed;
-
-        Ok(Self::from_triples(
-            &root,
-            &vocab_triples,
-            &semantic_triples,
-            &actual_triples,
-            &desired_triples,
-            include_heuristic,
-            shacl_violations,
-            &cached_verify.failed_focus_nodes,
-            behavioral_failed,
-        ))
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_triples(
         _worktree_root: &Path,
@@ -477,7 +658,12 @@ impl WorkspaceGraphSnapshot {
         let concepts = parse_vocab_concepts(vocab_triples);
         let bindings = parse_semantic_bindings(semantic_triples);
         let mut bindings_by_entity: BTreeMap<String, Vec<BindingRecord>> = BTreeMap::new();
+        let mut entities_by_concept: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for b in bindings {
+            entities_by_concept
+                .entry(b.concept_iri.clone())
+                .or_default()
+                .insert(b.subject_entity.clone());
             bindings_by_entity
                 .entry(b.subject_entity.clone())
                 .or_default()
@@ -586,22 +772,33 @@ impl WorkspaceGraphSnapshot {
                 }
                 if !pattern.contains('#') && pattern.starts_with("urn:grafr:entity:") {
                     let slash_prefix = format!("{pattern}/");
-                    let hash_prefix = format!("{pattern}#");
-                    for ent_iri in entities.keys() {
-                        if ent_iri.starts_with(&slash_prefix) || ent_iri.starts_with(&hash_prefix) {
-                            ent_badges
-                                .entry(ent_iri.clone())
-                                .or_default()
-                                .insert(badge.to_string());
+                    for ent_iri in entities.range(slash_prefix.clone()..).map(|(k, _)| k) {
+                        if !ent_iri.starts_with(&slash_prefix) {
+                            break;
                         }
+                        ent_badges
+                            .entry(ent_iri.clone())
+                            .or_default()
+                            .insert(badge.to_string());
                     }
-                    for mod_iri in modules {
-                        if mod_iri.starts_with(&slash_prefix) {
-                            mod_badges
-                                .entry(mod_iri.clone())
-                                .or_default()
-                                .insert(badge.to_string());
+                    let hash_prefix = format!("{pattern}#");
+                    for ent_iri in entities.range(hash_prefix.clone()..).map(|(k, _)| k) {
+                        if !ent_iri.starts_with(&hash_prefix) {
+                            break;
                         }
+                        ent_badges
+                            .entry(ent_iri.clone())
+                            .or_default()
+                            .insert(badge.to_string());
+                    }
+                    for mod_iri in modules.range(slash_prefix.clone()..) {
+                        if !mod_iri.starts_with(&slash_prefix) {
+                            break;
+                        }
+                        mod_badges
+                            .entry(mod_iri.clone())
+                            .or_default()
+                            .insert(badge.to_string());
                     }
                 }
             };
@@ -832,9 +1029,71 @@ impl WorkspaceGraphSnapshot {
             &module_badges,
         );
 
+        let mut outbound_edge_counts: HashMap<String, usize> = HashMap::new();
+        let mut outbound_struct_adj: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut inbound_struct_adj: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, rel) in structural_edges.iter().enumerate() {
+            outbound_struct_adj
+                .entry(rel.source_iri.clone())
+                .or_default()
+                .push(idx);
+            inbound_struct_adj
+                .entry(rel.target_iri.clone())
+                .or_default()
+                .push(idx);
+            *outbound_edge_counts
+                .entry(rel.source_iri.clone())
+                .or_default() += 1;
+        }
+        let mut outbound_contract_adj: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut inbound_contract_adj: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, ce) in contract_edges.iter().enumerate() {
+            outbound_contract_adj
+                .entry(ce.source_iri.clone())
+                .or_default()
+                .push(idx);
+            inbound_contract_adj
+                .entry(ce.target_iri.clone())
+                .or_default()
+                .push(idx);
+            *outbound_edge_counts
+                .entry(ce.source_iri.clone())
+                .or_default() += 1;
+        }
+
+        let concept_children = build_concept_children_map(&concepts);
+        let mut concept_descendants: HashMap<String, BTreeSet<String>> =
+            HashMap::with_capacity(concepts.len());
+        let mut concept_member_counts: HashMap<String, (usize, usize)> =
+            HashMap::with_capacity(concepts.len());
+        for c_iri in concepts.keys() {
+            let subtree = collect_concept_descendants_inclusive(c_iri, &concept_children);
+            let mut mods: HashSet<&str> = HashSet::new();
+            let mut ents: HashSet<&str> = HashSet::new();
+            for sub_c in &subtree {
+                if let Some(bound) = entities_by_concept.get(sub_c) {
+                    for ent_iri in bound {
+                        ents.insert(ent_iri.as_str());
+                        if let Some(m) = entities
+                            .get(ent_iri)
+                            .and_then(|e| e.enclosing_module.as_deref())
+                        {
+                            mods.insert(m);
+                        }
+                    }
+                }
+            }
+            concept_member_counts.insert(c_iri.clone(), (mods.len(), ents.len()));
+            concept_descendants.insert(c_iri.clone(), subtree);
+        }
+
         Self {
             concepts,
             bindings_by_entity,
+            entities_by_concept,
+            concept_children,
+            concept_descendants,
+            concept_member_counts,
             entities,
             modules,
             module_children,
@@ -842,6 +1101,11 @@ impl WorkspaceGraphSnapshot {
             external_packages,
             structural_edges,
             contract_edges,
+            outbound_edge_counts,
+            outbound_struct_adj,
+            inbound_struct_adj,
+            outbound_contract_adj,
+            inbound_contract_adj,
             plan_status,
             shacl_violations,
             entity_badges,
@@ -877,31 +1141,81 @@ fn collect_ttl_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), std::
     Ok(())
 }
 
-fn hash_sorted_triples(triples: &[Triple]) -> [u8; 32] {
+fn compute_shapes_stamp(worktree_root: &Path, shape_paths: &[PathBuf]) -> Result<[u8; 32], String> {
+    let now = SystemTime::now();
     let mut hasher = blake3::Hasher::new();
+    hasher.update(b"grafr:shapes-stamp:v1\0");
+    hasher.update(&(shape_paths.len() as u64).to_le_bytes());
+    for path in shape_paths {
+        let rel = path
+            .strip_prefix(worktree_root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+        let modified_opt = meta.modified().ok();
+        let (mtime_secs, mtime_nanos) = modified_opt
+            .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
+            .map_or((0u64, 0u32), |d| (d.as_secs(), d.subsec_nanos()));
+        hasher.update(&(rel.len() as u64).to_le_bytes());
+        hasher.update(rel.as_bytes());
+        hasher.update(&meta.len().to_le_bytes());
+        hasher.update(&mtime_secs.to_le_bytes());
+        hasher.update(&mtime_nanos.to_le_bytes());
+        let needs_content_hash = (mtime_secs == 0 && mtime_nanos == 0)
+            || match modified_opt {
+                None => true,
+                Some(mtime_sys) => match now.duration_since(mtime_sys) {
+                    Ok(age) => age <= Duration::from_secs(2),
+                    Err(_) => true,
+                },
+            };
+        hasher.update(&[u8::from(needs_content_hash)]);
+        if needs_content_hash {
+            let bytes = fs::read(path).map_err(|e| e.to_string())?;
+            hasher.update(blake3::hash(&bytes).as_bytes());
+        }
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn hash_triples_multiset(triples: &[Triple]) -> [u8; 32] {
+    let mut xor = [0u8; 32];
+    let mut sum = [0u64; 4];
     let mut scratch = String::with_capacity(256);
-    hasher.update(&(triples.len() as u64).to_le_bytes());
     for t in triples {
         scratch.clear();
-        let _ = write!(&mut scratch, "{} {} {}", t.subject, t.predicate, t.object);
-        hasher.update(&(scratch.len() as u64).to_le_bytes());
-        hasher.update(scratch.as_bytes());
+        let _ = write!(&mut scratch, "{}\0{}\0{}", t.subject, t.predicate, t.object);
+        let hash = *blake3::hash(scratch.as_bytes()).as_bytes();
+        for (acc, byte) in xor.iter_mut().zip(hash.iter()) {
+            *acc ^= *byte;
+        }
+        let (chunks, _) = hash.as_chunks::<8>();
+        for (lane, chunk) in sum.iter_mut().zip(chunks.iter()) {
+            *lane = lane.wrapping_add(u64::from_le_bytes(*chunk));
+        }
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"grafr:triple-multiset:v1\0");
+    hasher.update(&(triples.len() as u64).to_le_bytes());
+    hasher.update(&xor);
+    for lane in sum {
+        hasher.update(&lane.to_le_bytes());
     }
     *hasher.finalize().as_bytes()
 }
 
 fn compute_shacl_cache_key(
-    worktree_root: &Path,
+    canonical_root: &Path,
     ontology_triples: &[Triple],
     vocab_triples: &[Triple],
     semantic_triples: &[Triple],
     actual_triples: &[Triple],
-    shape_paths: &[PathBuf],
-) -> Result<[u8; 32], String> {
-    let canonical_root =
-        fs::canonicalize(worktree_root).unwrap_or_else(|_| worktree_root.to_path_buf());
+    cached_actual_digest: Option<[u8; 32]>,
+    shapes_stamp: [u8; 32],
+) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"grafr:shacl-snapshot:v1\0");
+    hasher.update(b"grafr:shacl-snapshot:v2\0");
 
     let root_str = canonical_root.to_string_lossy();
     hasher.update(&(root_str.len() as u64).to_le_bytes());
@@ -911,55 +1225,49 @@ fn compute_shacl_cache_key(
         (b"ont".as_slice(), ontology_triples),
         (b"voc".as_slice(), vocab_triples),
         (b"sem".as_slice(), semantic_triples),
-        (b"act".as_slice(), actual_triples),
     ] {
         hasher.update(tag);
         hasher.update(&(triples.len() as u64).to_le_bytes());
-        hasher.update(&hash_sorted_triples(triples));
+        hasher.update(&hash_triples_multiset(triples));
     }
 
-    hasher.update(&(shape_paths.len() as u64).to_le_bytes());
-    for path in shape_paths {
-        let rel = path
-            .strip_prefix(worktree_root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let meta = fs::metadata(path).map_err(|e| e.to_string())?;
-        let (mtime_secs, mtime_nanos) = meta
-            .modified()
-            .ok()
-            .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
-            .map_or((0u64, 0u32), |d| (d.as_secs(), d.subsec_nanos()));
-        hasher.update(&(rel.len() as u64).to_le_bytes());
-        hasher.update(rel.as_bytes());
-        hasher.update(&meta.len().to_le_bytes());
-        hasher.update(&mtime_secs.to_le_bytes());
-        hasher.update(&mtime_nanos.to_le_bytes());
+    hasher.update(b"act");
+    hasher.update(&(actual_triples.len() as u64).to_le_bytes());
+    if let Some(digest) = cached_actual_digest {
+        hasher.update(&[1u8]);
+        hasher.update(&digest);
+    } else {
+        hasher.update(&[0u8]);
+        hasher.update(&hash_triples_multiset(actual_triples));
     }
 
-    Ok(*hasher.finalize().as_bytes())
+    hasher.update(b"shp");
+    hasher.update(&shapes_stamp);
+
+    *hasher.finalize().as_bytes()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load_or_compute_shacl_violations(
     worktree_root: &Path,
+    canonical_root: &Path,
     ontology_triples: &[Triple],
     vocab_triples: &[Triple],
     semantic_triples: &[Triple],
     actual_triples: &[Triple],
+    cached_actual_digest: Option<[u8; 32]>,
+    shape_paths: &[PathBuf],
+    shapes_stamp: [u8; 32],
 ) -> Result<Vec<ShaclViolation>, String> {
-    let canonical_root =
-        fs::canonicalize(worktree_root).unwrap_or_else(|_| worktree_root.to_path_buf());
-    let shapes_dir = worktree_root.join(".grafr/shapes");
-    let shape_paths = collect_shape_ttl_files(&shapes_dir)?;
     let cache_key = compute_shacl_cache_key(
-        &canonical_root,
+        canonical_root,
         ontology_triples,
         vocab_triples,
         semantic_triples,
         actual_triples,
-        &shape_paths,
-    )?;
+        cached_actual_digest,
+        shapes_stamp,
+    );
 
     let cache = SHACL_VIOLATION_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
     {
@@ -967,20 +1275,19 @@ fn load_or_compute_shacl_violations(
         if let Some(entry) = guard.get_mut(&cache_key) {
             entry.last_used_seq = SHACL_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
             SHACL_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
-            record_worktree_cache_stat(&canonical_root, true);
+            record_worktree_cache_stat(canonical_root, true);
             return Ok(entry.violations.clone());
         }
     }
 
     SHACL_CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
-    record_worktree_cache_stat(&canonical_root, false);
+    record_worktree_cache_stat(canonical_root, false);
 
     let violations = if shape_paths.is_empty() {
         Vec::new()
     } else {
-        let mut shapes_files = Vec::with_capacity(shape_paths.len());
         let mut all_shape_triples = Vec::new();
-        for path in &shape_paths {
+        for path in shape_paths {
             let rel = path
                 .strip_prefix(worktree_root)
                 .unwrap_or(path)
@@ -988,14 +1295,13 @@ fn load_or_compute_shacl_violations(
                 .replace('\\', "/");
             let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
             let triples = parse_canonical_turtle(&raw, &rel).map_err(|e| e.to_string())?;
-            shapes_files.push(rel);
             all_shape_triples.extend(triples);
         }
 
         if all_shape_triples.is_empty() {
             Vec::new()
         } else {
-            let (normalized_actual, filtered_heuristic_relations) =
+            let (normalized_actual, _filtered_heuristic_relations) =
                 filter_and_normalize_actual_relations(actual_triples, false);
             let mut merged_data_triples = Vec::with_capacity(
                 ontology_triples.len()
@@ -1008,25 +1314,8 @@ fn load_or_compute_shacl_violations(
             merged_data_triples.extend(semantic_triples.iter().cloned());
             merged_data_triples.extend(normalized_actual);
 
-            let prefixes = canonical_prefixes();
-            let data_ttl = serialize_canonical_turtle(&merged_data_triples, &prefixes)
-                .map_err(|e| e.to_string())?;
-            let shapes_ttl = serialize_canonical_turtle(&all_shape_triples, &prefixes)
-                .map_err(|e| e.to_string())?;
-
-            let prepared = PreparedSemanticGateInputs {
-                shapes_files,
-                has_shapes: true,
-                data_ttl,
-                shapes_ttl,
-                include_heuristic: false,
-                filtered_heuristic_relations,
-                change_plan_operations: 0,
-                unsatisfied_plan_operations: Vec::new(),
-            };
-            execute_prepared_semantic_gate(prepared)
+            run_shacl_validation_triples(merged_data_triples, all_shape_triples)
                 .map_err(|e| e.to_string())?
-                .violations
         }
     };
 
@@ -1079,39 +1368,33 @@ fn identify_utilities(
     entity_badges: &BTreeMap<String, BTreeSet<String>>,
     module_badges: &BTreeMap<String, BTreeSet<String>>,
 ) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut inbound_by_entity: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut outbound_in_repo_by_entity: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut inbound_by_module: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut outbound_in_repo_by_module: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut inbound_by_entity: HashMap<&str, HashSet<&str>> = HashMap::new();
+    let mut outbound_in_repo_by_entity: HashMap<&str, HashSet<&str>> = HashMap::new();
+    let mut inbound_by_module: HashMap<&str, HashSet<&str>> = HashMap::new();
+    let mut outbound_in_repo_by_module: HashMap<&str, HashSet<&str>> = HashMap::new();
 
     for edge in structural_edges {
         if entities.contains_key(&edge.target_iri) {
             inbound_by_entity
-                .entry(edge.target_iri.clone())
+                .entry(edge.target_iri.as_str())
                 .or_default()
-                .insert(edge.source_iri.clone());
+                .insert(edge.source_iri.as_str());
             outbound_in_repo_by_entity
-                .entry(edge.source_iri.clone())
+                .entry(edge.source_iri.as_str())
                 .or_default()
-                .insert(edge.target_iri.clone());
+                .insert(edge.target_iri.as_str());
         }
         let src_mod = entities
             .get(&edge.source_iri)
-            .and_then(|e| e.enclosing_module.as_ref());
+            .and_then(|e| e.enclosing_module.as_deref());
         let dst_mod = entities
             .get(&edge.target_iri)
-            .and_then(|e| e.enclosing_module.as_ref());
+            .and_then(|e| e.enclosing_module.as_deref());
         if let (Some(sm), Some(dm)) = (src_mod, dst_mod)
             && sm != dm
         {
-            inbound_by_module
-                .entry(dm.clone())
-                .or_default()
-                .insert(sm.clone());
-            outbound_in_repo_by_module
-                .entry(sm.clone())
-                .or_default()
-                .insert(dm.clone());
+            inbound_by_module.entry(dm).or_default().insert(sm);
+            outbound_in_repo_by_module.entry(sm).or_default().insert(dm);
         }
     }
 
@@ -1152,10 +1435,12 @@ fn identify_utilities(
         }
 
         let path_is_util = is_utility_repo_path(&mod_ent.repo_path);
-        let fan_in = inbound_by_module.get(mod_iri).map_or(0, BTreeSet::len);
+        let fan_in = inbound_by_module
+            .get(mod_iri.as_str())
+            .map_or(0, HashSet::len);
         let fan_out = outbound_in_repo_by_module
-            .get(mod_iri)
-            .map_or(0, BTreeSet::len);
+            .get(mod_iri.as_str())
+            .map_or(0, HashSet::len);
 
         if path_is_util || (fan_in >= 5 && fan_out == 0) {
             util_modules.insert(mod_iri.clone());
@@ -1181,10 +1466,12 @@ fn identify_utilities(
         {
             continue;
         }
-        let fan_in = inbound_by_entity.get(ent_iri).map_or(0, BTreeSet::len);
+        let fan_in = inbound_by_entity
+            .get(ent_iri.as_str())
+            .map_or(0, HashSet::len);
         let fan_out = outbound_in_repo_by_entity
-            .get(ent_iri)
-            .map_or(0, BTreeSet::len);
+            .get(ent_iri.as_str())
+            .map_or(0, HashSet::len);
         if is_utility_repo_path(&ent.repo_path) || (fan_in >= 5 && fan_out == 0) {
             util_entities.insert(ent_iri.clone());
         }
@@ -1673,15 +1960,10 @@ pub(crate) fn resolve_entity_summary(
         }
         _ => {
             let out_count = snap
-                .structural_edges
-                .iter()
-                .filter(|e| e.source_iri == ent.iri)
-                .count()
-                + snap
-                    .contract_edges
-                    .iter()
-                    .filter(|e| e.source_iri == ent.iri)
-                    .count();
+                .outbound_edge_counts
+                .get(&ent.iri)
+                .copied()
+                .unwrap_or(0);
             if out_count == 0 {
                 format!("Function defined in {}.", ent.repo_path)
             } else {
@@ -1969,7 +2251,7 @@ fn build_level1_slice(
 
     // Under Domain lens, build recursive SKOS `skos:broader` hierarchy with cycle protection.
     if lens == HierarchyLens::Domain {
-        let children_map = build_concept_children_map(&snap.concepts);
+        let children_map = &snap.concept_children;
         let visible_concepts: Vec<String> = if let Some(raw_parent) = parent {
             let resolved_parent = if snap.concepts.contains_key(raw_parent) {
                 Some(raw_parent.to_string())
@@ -1991,7 +2273,7 @@ fn build_level1_slice(
                 None => Vec::new(),
             }
         } else {
-            let roots = find_root_concepts_cycle_safe(&snap.concepts, &children_map);
+            let roots = find_root_concepts_cycle_safe(&snap.concepts, children_map);
             if auto_unwrap_single_root
                 && roots.len() == 1
                 && let Some(direct_children) = children_map.get(&roots[0])
@@ -2014,7 +2296,7 @@ fn build_level1_slice(
             let Some(c) = snap.concepts.get(&c_iri) else {
                 continue;
             };
-            let subtree = collect_concept_descendants_inclusive(&c_iri, &children_map);
+            let subtree = snap.concept_descendants.get(&c_iri);
             let acc = clusters.entry(c_iri.clone()).or_default();
             acc.kind = "domain_concept".to_string();
             acc.label = c.pref_label.clone();
@@ -2023,14 +2305,16 @@ fn build_level1_slice(
                 .get(&c_iri)
                 .is_some_and(|kids| !kids.is_empty());
             acc.broader_concepts = c.broader_iris.clone();
-            for sub_iri in subtree {
-                if let Some(b) = snap.concept_badges.get(&sub_iri) {
-                    acc.badges.extend(b.iter().cloned());
+            if let Some(sub_set) = subtree {
+                for sub_iri in sub_set {
+                    if let Some(b) = snap.concept_badges.get(sub_iri) {
+                        acc.badges.extend(b.iter().cloned());
+                    }
+                    concept_to_visible
+                        .entry(sub_iri.clone())
+                        .or_default()
+                        .insert(c_iri.clone());
                 }
-                concept_to_visible
-                    .entry(sub_iri)
-                    .or_default()
-                    .insert(c_iri.clone());
             }
         }
     }
@@ -2304,8 +2588,9 @@ fn module_matches_parent_cluster(
     }
 
     if parent.starts_with("urn:grafr:concept:") {
-        let children_map = build_concept_children_map(&snap.concepts);
-        let target_concepts = collect_concept_descendants_inclusive(parent, &children_map);
+        let Some(target_concepts) = snap.concept_descendants.get(parent) else {
+            return false;
+        };
         return check_entities.iter().any(|e| {
             snap.bindings_by_entity
                 .get(e)
@@ -2398,8 +2683,9 @@ fn planned_module_matches_parent(
     }
 
     if parent.starts_with("urn:grafr:concept:") {
-        let children_map = build_concept_children_map(&snap.concepts);
-        let target_concepts = collect_concept_descendants_inclusive(parent, &children_map);
+        let Some(target_concepts) = snap.concept_descendants.get(parent) else {
+            return false;
+        };
         return ops.iter().any(|op| {
             op.bound_concept
                 .as_deref()
@@ -3016,62 +3302,9 @@ fn build_level3_slice(
         }
     }
 
-    // Build bidirectional adjacency across non-module entities & external symbols for 1–2 hop expansion.
-    let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for rel in &snap.structural_edges {
-        if snap.modules.contains(&rel.source_iri) || snap.modules.contains(&rel.target_iri) {
-            continue;
-        }
-        if !include_utilities
-            && (snap.utility_entities.contains(&rel.source_iri)
-                || snap.utility_entities.contains(&rel.target_iri))
-        {
-            continue;
-        }
-        if !include_tests
-            && ((!seeds.contains(&rel.source_iri)
-                && snap
-                    .entities
-                    .get(&rel.source_iri)
-                    .is_some_and(|e| is_excluded_test_entity(snap, &rel.source_iri, e)))
-                || (!seeds.contains(&rel.target_iri)
-                    && snap
-                        .entities
-                        .get(&rel.target_iri)
-                        .is_some_and(|e| is_excluded_test_entity(snap, &rel.target_iri, e))))
-        {
-            continue;
-        }
-        adj.entry(rel.source_iri.clone())
-            .or_default()
-            .insert(rel.target_iri.clone());
-        adj.entry(rel.target_iri.clone())
-            .or_default()
-            .insert(rel.source_iri.clone());
-    }
-    for ce in &snap.contract_edges {
-        if !include_tests
-            && ((!seeds.contains(&ce.source_iri)
-                && snap
-                    .entities
-                    .get(&ce.source_iri)
-                    .is_some_and(|e| is_excluded_test_entity(snap, &ce.source_iri, e)))
-                || (!seeds.contains(&ce.target_iri)
-                    && snap
-                        .entities
-                        .get(&ce.target_iri)
-                        .is_some_and(|e| is_excluded_test_entity(snap, &ce.target_iri, e))))
-        {
-            continue;
-        }
-        adj.entry(ce.source_iri.clone())
-            .or_default()
-            .insert(ce.target_iri.clone());
-        adj.entry(ce.target_iri.clone())
-            .or_default()
-            .insert(ce.source_iri.clone());
-    }
-
+    // Traverse precomputed adjacency lists across non-module entities & external symbols
+    // (plus a small local map for any unrealized `RequireRelation` edges) for 1–2 hop expansion.
+    let mut planned_adj: HashMap<String, Vec<String>> = HashMap::new();
     let mut planned_req_edges: Vec<(String, String)> = Vec::new();
     for op in &snap.plan_status.operations {
         if op.kind != PlanOperationKind::RequireRelation || op.satisfied {
@@ -3097,10 +3330,37 @@ fn build_level3_slice(
         if src == dst {
             continue;
         }
-        adj.entry(src.clone()).or_default().insert(dst.clone());
-        adj.entry(dst.clone()).or_default().insert(src.clone());
+        planned_adj
+            .entry(src.clone())
+            .or_default()
+            .push(dst.clone());
+        planned_adj
+            .entry(dst.clone())
+            .or_default()
+            .push(src.clone());
         planned_req_edges.push((src, dst));
     }
+
+    let is_hidden_test = |iri: &str| -> bool {
+        !include_tests
+            && !seeds.contains(iri)
+            && snap
+                .entities
+                .get(iri)
+                .is_some_and(|e| is_excluded_test_entity(snap, iri, e))
+    };
+
+    let can_traverse_struct = |src: &str, dst: &str| -> bool {
+        !snap.modules.contains(src)
+            && !snap.modules.contains(dst)
+            && (include_utilities
+                || (!snap.utility_entities.contains(src) && !snap.utility_entities.contains(dst)))
+            && !is_hidden_test(src)
+            && !is_hidden_test(dst)
+    };
+
+    let can_traverse_contract =
+        |src: &str, dst: &str| -> bool { !is_hidden_test(src) && !is_hidden_test(dst) };
 
     let max_hops = if resolved_focus.is_some()
         || focus.is_some_and(|f| !f.trim().is_empty() && !seeds.is_empty())
@@ -3120,7 +3380,47 @@ fn build_level3_slice(
             if depth >= max_hops {
                 continue;
             }
-            if let Some(neighbors) = adj.get(&curr) {
+            if let Some(idxs) = snap.outbound_struct_adj.get(&curr) {
+                for &i in idxs {
+                    let rel = &snap.structural_edges[i];
+                    if can_traverse_struct(&rel.source_iri, &rel.target_iri)
+                        && visited.insert(rel.target_iri.clone())
+                    {
+                        queue.push_back((rel.target_iri.clone(), depth + 1));
+                    }
+                }
+            }
+            if let Some(idxs) = snap.inbound_struct_adj.get(&curr) {
+                for &i in idxs {
+                    let rel = &snap.structural_edges[i];
+                    if can_traverse_struct(&rel.source_iri, &rel.target_iri)
+                        && visited.insert(rel.source_iri.clone())
+                    {
+                        queue.push_back((rel.source_iri.clone(), depth + 1));
+                    }
+                }
+            }
+            if let Some(idxs) = snap.outbound_contract_adj.get(&curr) {
+                for &i in idxs {
+                    let ce = &snap.contract_edges[i];
+                    if can_traverse_contract(&ce.source_iri, &ce.target_iri)
+                        && visited.insert(ce.target_iri.clone())
+                    {
+                        queue.push_back((ce.target_iri.clone(), depth + 1));
+                    }
+                }
+            }
+            if let Some(idxs) = snap.inbound_contract_adj.get(&curr) {
+                for &i in idxs {
+                    let ce = &snap.contract_edges[i];
+                    if can_traverse_contract(&ce.source_iri, &ce.target_iri)
+                        && visited.insert(ce.source_iri.clone())
+                    {
+                        queue.push_back((ce.source_iri.clone(), depth + 1));
+                    }
+                }
+            }
+            if let Some(neighbors) = planned_adj.get(&curr) {
                 for next in neighbors {
                     if visited.insert(next.clone()) {
                         queue.push_back((next.clone(), depth + 1));
@@ -3203,42 +3503,50 @@ fn build_level3_slice(
     let mut edges = Vec::new();
 
     if lens != HierarchyLens::Contract {
-        for rel in &snap.structural_edges {
-            if visible_node_ids.contains(&rel.source_iri)
-                && visible_node_ids.contains(&rel.target_iri)
-            {
-                let norm_kind = if rel.kind == "calls" {
-                    "calls"
-                } else {
-                    "depends_on"
-                };
-                edges.push(HierarchyEdge {
-                    id: format!(
-                        "edge:{norm_kind}:{}:{}->{}",
-                        rel.confidence, rel.source_iri, rel.target_iri
-                    ),
-                    source: rel.source_iri.clone(),
-                    target: rel.target_iri.clone(),
-                    kind: norm_kind.to_string(),
-                    confidence: rel.confidence.clone(),
-                    weight: 1,
-                    contract_keys: Vec::new(),
-                });
+        for src in &visible_node_ids {
+            if let Some(idxs) = snap.outbound_struct_adj.get(src) {
+                for &i in idxs {
+                    let rel = &snap.structural_edges[i];
+                    if visible_node_ids.contains(&rel.target_iri) {
+                        let norm_kind = if rel.kind == "calls" {
+                            "calls"
+                        } else {
+                            "depends_on"
+                        };
+                        edges.push(HierarchyEdge {
+                            id: format!(
+                                "edge:{norm_kind}:{}:{}->{}",
+                                rel.confidence, rel.source_iri, rel.target_iri
+                            ),
+                            source: rel.source_iri.clone(),
+                            target: rel.target_iri.clone(),
+                            kind: norm_kind.to_string(),
+                            confidence: rel.confidence.clone(),
+                            weight: 1,
+                            contract_keys: Vec::new(),
+                        });
+                    }
+                }
             }
         }
     }
 
-    for ce in &snap.contract_edges {
-        if visible_node_ids.contains(&ce.source_iri) && visible_node_ids.contains(&ce.target_iri) {
-            edges.push(HierarchyEdge {
-                id: format!("edge:communicates_via:{}->{}", ce.source_iri, ce.target_iri),
-                source: ce.source_iri.clone(),
-                target: ce.target_iri.clone(),
-                kind: "communicates_via".to_string(),
-                confidence: "resolved".to_string(),
-                weight: 1,
-                contract_keys: ce.contract_keys.clone(),
-            });
+    for src in &visible_node_ids {
+        if let Some(idxs) = snap.outbound_contract_adj.get(src) {
+            for &i in idxs {
+                let ce = &snap.contract_edges[i];
+                if visible_node_ids.contains(&ce.target_iri) {
+                    edges.push(HierarchyEdge {
+                        id: format!("edge:communicates_via:{}->{}", ce.source_iri, ce.target_iri),
+                        source: ce.source_iri.clone(),
+                        target: ce.target_iri.clone(),
+                        kind: "communicates_via".to_string(),
+                        confidence: "resolved".to_string(),
+                        weight: 1,
+                        contract_keys: ce.contract_keys.clone(),
+                    });
+                }
+            }
         }
     }
 
@@ -3452,6 +3760,8 @@ fn parse_semantic_bindings(semantic_triples: &[Triple]) -> Vec<BindingRecord> {
     let p_bound = format!("{GR_NAMESPACE}boundConcept");
     let p_curation = format!("{GR_NAMESPACE}curationState");
     let p_drift = format!("{GR_NAMESPACE}driftState");
+    let p_fp = format!("{GR_NAMESPACE}interfaceFingerprint");
+    let p_attr = format!("{PROV_NAMESPACE}wasAttributedTo");
     let p_comment = format!("{RDFS_NAMESPACE}comment");
 
     #[derive(Default)]
@@ -3461,6 +3771,8 @@ fn parse_semantic_bindings(semantic_triples: &[Triple]) -> Vec<BindingRecord> {
         concept: Option<String>,
         curation: Option<String>,
         drift: Option<String>,
+        interface_fingerprint: Option<String>,
+        attributed_to: Option<String>,
         rationale: Option<String>,
     }
 
@@ -3493,6 +3805,14 @@ fn parse_semantic_bindings(semantic_triples: &[Triple]) -> Vec<BindingRecord> {
             if let Term::Literal(ref lit) = t.object {
                 map.entry(iri).or_default().drift = Some(lit.value().to_string());
             }
+        } else if p == p_fp {
+            if let Term::Literal(ref lit) = t.object {
+                map.entry(iri).or_default().interface_fingerprint = Some(lit.value().to_string());
+            }
+        } else if p == p_attr {
+            if let Term::NamedNode(ref o) = t.object {
+                map.entry(iri).or_default().attributed_to = Some(o.as_str().to_string());
+            }
         } else if p == p_comment
             && let Term::Literal(ref lit) = t.object
         {
@@ -3504,7 +3824,7 @@ fn parse_semantic_bindings(semantic_triples: &[Triple]) -> Vec<BindingRecord> {
     }
 
     let mut out = Vec::new();
-    for r in map.into_values() {
+    for (b_iri, r) in map {
         if !r.is_binding {
             continue;
         }
@@ -3512,10 +3832,13 @@ fn parse_semantic_bindings(semantic_triples: &[Triple]) -> Vec<BindingRecord> {
             continue;
         };
         out.push(BindingRecord {
+            binding_iri: b_iri,
             subject_entity: subj,
             concept_iri: concept,
             curation_state: r.curation.unwrap_or_else(|| "inferred".to_string()),
             drift_state: r.drift.unwrap_or_else(|| "verified".to_string()),
+            interface_fingerprint: r.interface_fingerprint.unwrap_or_default(),
+            attributed_to: r.attributed_to,
             rationale: r.rationale,
         });
     }
@@ -3563,8 +3886,8 @@ fn parse_actual_graph(actual_triples: &[Triple], include_heuristic: bool) -> Par
     let p_res_conf = format!("{GR_NAMESPACE}resolutionConfidence");
     let p_comm_via = format!("{GR_NAMESPACE}communicatesVia");
 
-    let mut reified_iris = BTreeSet::new();
-    let mut ext_iris = BTreeSet::new();
+    let mut reified_iris = HashSet::new();
+    let mut ext_iris = HashSet::new();
     for t in actual_triples {
         if t.predicate.as_str() == RDF_TYPE_IRI
             && let (NamedOrBlankNode::NamedNode(s), Term::NamedNode(o)) = (&t.subject, &t.object)
@@ -3580,7 +3903,7 @@ fn parse_actual_graph(actual_triples: &[Triple], include_heuristic: bool) -> Par
     #[derive(Default)]
     struct RawEnt {
         is_code_entity: bool,
-        types: BTreeSet<String>,
+        types: HashSet<String>,
         rec: EntityRecord,
     }
     #[derive(Default)]
@@ -3597,11 +3920,11 @@ fn parse_actual_graph(actual_triples: &[Triple], include_heuristic: bool) -> Par
         qname: Option<String>,
     }
 
-    let mut raw_ents: BTreeMap<String, RawEnt> = BTreeMap::new();
-    let mut raw_exts: BTreeMap<String, RawExt> = BTreeMap::new();
-    let mut raw_rels: BTreeMap<String, RawRel> = BTreeMap::new();
+    let mut raw_ents: HashMap<String, RawEnt> = HashMap::new();
+    let mut raw_exts: HashMap<String, RawExt> = HashMap::new();
+    let mut raw_rels: HashMap<String, RawRel> = HashMap::new();
     let mut module_children: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut raw_comm_pairs: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut raw_comm_pairs: HashSet<(String, String)> = HashSet::new();
 
     for t in actual_triples {
         let NamedOrBlankNode::NamedNode(ref s) = t.subject else {

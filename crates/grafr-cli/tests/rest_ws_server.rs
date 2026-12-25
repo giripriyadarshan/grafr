@@ -3852,3 +3852,508 @@ async fn hierarchy_and_search_hide_unbound_test_and_fixture_files_by_default_unt
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn snapshot_cache_reuses_across_all_endpoints_and_invalidates_on_mutations() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use grafr_core::daemon::protocol::DaemonMetadata;
+    use grafr_core::daemon::server::{DaemonServerOptions, run_worktree_daemon_with_options};
+    use grafr_core::scaffold::scaffold_worktree;
+    use grafr_mcp::make_mcp_stdio_handler;
+    use grafr_semantic::SemanticIndexer;
+    use grafr_server::{
+        ServerAdapters, graph::shacl_cache_stats_for_worktree,
+        make_http_router_factory_with_adapters,
+    };
+    use grafr_test_support::InMemorySecretStore;
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"snap-cache-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naxum = \"0.8\"\n",
+    );
+    repo.write_file("src/lib.rs", "pub mod api;\npub mod billing;\n");
+    repo.write_file(
+        "src/billing.rs",
+        "pub fn charge_order(cents: u64) -> bool {\n    cents > 0\n}\n",
+    );
+    repo.write_file(
+        "src/api.rs",
+        "use crate::billing::charge_order;\n\n#[axum::post(\"/api/orders\")]\npub async fn create_order() -> bool {\n    charge_order(100)\n}\n",
+    );
+
+    scaffold_worktree(repo.path()).expect("scaffold");
+    repo.git_commit_all("chore: scaffold");
+
+    let adapters = ServerAdapters {
+        llm_provider: None,
+        secret_store: Arc::new(InMemorySecretStore::new()),
+    };
+    let wt_path = repo.path().to_path_buf();
+    let daemon_task = tokio::spawn(async move {
+        let _ = run_worktree_daemon_with_options(
+            &wt_path,
+            DaemonServerOptions {
+                indexer: Arc::new(SemanticIndexer::new()),
+                http_router_factory: Some(make_http_router_factory_with_adapters(adapters)),
+                mcp_stdio_handler: Some(make_mcp_stdio_handler()),
+            },
+        )
+        .await;
+    });
+
+    let meta_path = repo.grafr_dir().join("daemon.json");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let meta: DaemonMetadata = loop {
+        if let Ok(raw) = std::fs::read_to_string(&meta_path)
+            && let Ok(parsed) = serde_json::from_str::<DaemonMetadata>(&raw)
+        {
+            break parsed;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for daemon.json"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    };
+
+    let base = format!("http://127.0.0.1:{}", meta.port);
+    let client = reqwest::Client::new();
+
+    let tpl_res = client
+        .post(format!("{base}/api/v1/shapes/template"))
+        .bearer_auth(&meta.token)
+        .json(&serde_json::json!({ "template": "require-endpoint-concept" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tpl_res.status(), reqwest::StatusCode::OK);
+
+    let s0 = shacl_cache_stats_for_worktree(repo.path());
+
+    // 1. First hierarchy call populates snapshot cache and records 1 SHACL miss.
+    let h1: serde_json::Value = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=1&lens=domain"))
+        .bearer_auth(&meta.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let s1 = shacl_cache_stats_for_worktree(repo.path());
+    assert_eq!(s1.misses, s0.misses + 1);
+    assert!(h1["nodes"].as_array().unwrap().iter().any(|n| {
+        n["badges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "gate_failed")
+    }));
+
+    // 2. All other read endpoints must reuse the warm WorkspaceSnapshotCache entry (0 misses, +7 hits).
+    for path in [
+        "/api/v1/graph/search?q=charge",
+        "/api/v1/graph/neighborhood?iri=urn:grafr:entity:src/api.rs%23create_order",
+        "/api/v1/graph/flow?iri=urn:grafr:entity:src/api.rs%23create_order",
+        "/api/v1/graph/impact?iri=urn:grafr:entity:src/billing.rs%23charge_order",
+        "/api/v1/entity/source?iri=urn:grafr:entity:src/billing.rs%23charge_order",
+        "/api/v1/plan",
+        "/api/v1/plan/brief",
+    ] {
+        let res = client
+            .get(format!("{base}{path}"))
+            .bearer_auth(&meta.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            reqwest::StatusCode::OK,
+            "expected 200 OK for {path}"
+        );
+    }
+    let s2 = shacl_cache_stats_for_worktree(repo.path());
+    assert_eq!(
+        s2.misses, s1.misses,
+        "all read endpoints must reuse warm snapshot cache without re-running SHACL"
+    );
+    assert_eq!(
+        s2.hits,
+        s1.hits + 7,
+        "expected 7 snapshot cache hits across search/neighborhood/flow/impact/source/plan/brief"
+    );
+
+    // 3. Plan mutation invalidates snapshot cache (`gen_desired`) and reflects immediately.
+    let mut_res: serde_json::Value = client
+        .post(format!("{base}/api/v1/plan/mutate"))
+        .bearer_auth(&meta.token)
+        .json(&serde_json::json!({
+            "action": "intent_spec",
+            "target_entity": "urn:grafr:entity:src/billing.rs#charge_order",
+            "intent_prompt": "Reject zero-amount charges."
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mut_res["plan"]["total_operations"], 1);
+
+    let nb_after_plan: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/graph/neighborhood?iri=urn:grafr:entity:src/billing.rs%23charge_order"
+        ))
+        .bearer_auth(&meta.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        nb_after_plan["active_change_operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let brief_after_plan: serde_json::Value = client
+        .get(format!("{base}/api/v1/plan/brief"))
+        .bearer_auth(&meta.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(brief_after_plan["active"], true);
+
+    // 4. Shape install invalidates both snapshot cache and invariants cache.
+    let s_pre_shape = shacl_cache_stats_for_worktree(repo.path());
+    let add_shape = client
+        .post(format!("{base}/api/v1/shapes/template"))
+        .bearer_auth(&meta.token)
+        .json(&serde_json::json!({
+            "template": "forbid-dependency",
+            "from": "src/api.rs",
+            "to": "src/billing.rs"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(add_shape.status(), reqwest::StatusCode::OK);
+
+    let impact_after_shape: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/graph/impact?iri=urn:grafr:entity:src/billing.rs%23charge_order"
+        ))
+        .bearer_auth(&meta.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let s_post_shape = shacl_cache_stats_for_worktree(repo.path());
+    assert_eq!(
+        s_post_shape.misses,
+        s_pre_shape.misses + 1,
+        "installing a SHACL shape must invalidate snapshot + SHACL caches even within the same second"
+    );
+    assert!(
+        impact_after_shape["applicable_invariants"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 2,
+        "expected updated invariants cache after installing second shape: {impact_after_shape:#}"
+    );
+
+    // 5. Verification run bumps `verification_generation` and invalidates snapshot cache cleanly.
+    let verify_res = client
+        .post(format!("{base}/api/v1/verify/run"))
+        .bearer_auth(&meta.token)
+        .json(&serde_json::json!({ "allow_governance_edits": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(verify_res.status(), reqwest::StatusCode::OK);
+    let s_post_verify_run = shacl_cache_stats_for_worktree(repo.path());
+    let _ = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=2"))
+        .bearer_auth(&meta.token)
+        .send()
+        .await
+        .unwrap();
+    let s_after_verify_read = shacl_cache_stats_for_worktree(repo.path());
+    assert_eq!(
+        s_after_verify_read.misses, s_post_verify_run.misses,
+        "verification run with unchanged graphs should rebuild snapshot while hitting SHACL cache"
+    );
+    assert_eq!(s_after_verify_read.hits, s_post_verify_run.hits + 1);
+
+    // 6. SPARQL update invalidates snapshot cache (`gen_vocabulary` / `gen_semantic`).
+    let sparql_upd = client
+        .post(format!("{base}/api/v1/sparql"))
+        .bearer_auth(&meta.token)
+        .json(&serde_json::json!({
+            "query": r#"
+                PREFIX gr: <https://grafr.dev/ontology/core#>
+                PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+                INSERT DATA {
+                    GRAPH <urn:grafr:graph:vocabulary> {
+                        <urn:grafr:concept:orders> a skos:Concept ;
+                            skos:prefLabel "Orders" ;
+                            gr:curationState "curated" .
+                    }
+                    GRAPH <urn:grafr:graph:semantic> {
+                        <urn:grafr:binding:b_create> a gr:SemanticBinding ;
+                            gr:subjectEntity <urn:grafr:entity:src/api.rs#create_order> ;
+                            gr:boundConcept <urn:grafr:concept:orders> ;
+                            gr:interfaceFingerprint "blake3:ord" ;
+                            gr:curationState "curated" ;
+                            gr:driftState "verified" .
+                    }
+                }
+            "#,
+            "confirm_update": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sparql_upd.status(), reqwest::StatusCode::OK);
+    let _ = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=1&lens=domain"))
+        .bearer_auth(&meta.token)
+        .send()
+        .await
+        .unwrap();
+    let s_after_sparql = shacl_cache_stats_for_worktree(repo.path());
+    assert_eq!(
+        s_after_sparql.misses,
+        s_after_verify_read.misses + 1,
+        "SPARQL update must invalidate snapshot + SHACL caches"
+    );
+
+    // 7. Source file edit synced via `plan?sync=true` invalidates snapshot cache (`gen_actual`).
+    repo.write_file(
+        "src/billing.rs",
+        "pub fn charge_order(cents: u64) -> bool {\n    cents > 0\n}\n\npub fn refund_order(cents: u64) -> bool {\n    cents > 0\n}\n",
+    );
+    let sync_plan = client
+        .get(format!("{base}/api/v1/plan?sync=true"))
+        .bearer_auth(&meta.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sync_plan.status(), reqwest::StatusCode::OK);
+    let s_after_sync = shacl_cache_stats_for_worktree(repo.path());
+    assert_eq!(
+        s_after_sync.misses,
+        s_after_sparql.misses + 1,
+        "source file re-index must invalidate snapshot + SHACL caches"
+    );
+    let search_refund: serde_json::Value = client
+        .get(format!("{base}/api/v1/graph/search?q=refund_order"))
+        .bearer_auth(&meta.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        search_refund["total_matches"].as_u64().unwrap() >= 1,
+        "expected refund_order in search after source edit: {search_refund:#}"
+    );
+    let src_peek: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/entity/source?iri=urn:grafr:entity:src/billing.rs%23refund_order"
+        ))
+        .bearer_auth(&meta.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        src_peek["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("refund_order")
+    );
+
+    let stop_root = repo.path().to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        grafr_core::daemon::client::DaemonClient::for_worktree(&stop_root).stop_no_spawn()
+    })
+    .await;
+    let _ = tokio::time::timeout(Duration::from_secs(3), daemon_task).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn snapshot_cache_warm_latencies_on_300_plus_entities() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use grafr_core::daemon::protocol::DaemonMetadata;
+    use grafr_core::daemon::server::{DaemonServerOptions, run_worktree_daemon_with_options};
+    use grafr_core::scaffold::scaffold_worktree;
+    use grafr_mcp::make_mcp_stdio_handler;
+    use grafr_semantic::SemanticIndexer;
+    use grafr_server::{ServerAdapters, make_http_router_factory_with_adapters};
+    use grafr_test_support::InMemorySecretStore;
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"perf-300-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    let mut lib_rs = String::new();
+    for m in 0..12 {
+        lib_rs.push_str(&format!("pub mod mod_{m:02};\n"));
+        let mut mod_src = String::new();
+        for f in 0..30 {
+            if f > 0 {
+                mod_src.push_str(&format!(
+                    "pub fn compute_{m:02}_{f:02}(x: u64) -> u64 {{ compute_{m:02}_{prev:02}(x + 1) }}\n",
+                    prev = f - 1
+                ));
+            } else if m > 0 {
+                mod_src.push_str(&format!(
+                    "pub fn compute_{m:02}_{f:02}(x: u64) -> u64 {{ crate::mod_{pm:02}::compute_{pm:02}_00(x + 1) }}\n",
+                    pm = m - 1
+                ));
+            } else {
+                mod_src.push_str(&format!(
+                    "pub fn compute_{m:02}_{f:02}(x: u64) -> u64 {{ x + 1 }}\n"
+                ));
+            }
+        }
+        repo.write_file(format!("src/mod_{m:02}.rs"), mod_src);
+    }
+    repo.write_file("src/lib.rs", lib_rs);
+
+    scaffold_worktree(repo.path()).expect("scaffold");
+    repo.git_commit_all("chore: scaffold 360+ entity fixture");
+
+    let adapters = ServerAdapters {
+        llm_provider: None,
+        secret_store: Arc::new(InMemorySecretStore::new()),
+    };
+    let wt_path = repo.path().to_path_buf();
+    let daemon_task = tokio::spawn(async move {
+        let _ = run_worktree_daemon_with_options(
+            &wt_path,
+            DaemonServerOptions {
+                indexer: Arc::new(SemanticIndexer::new()),
+                http_router_factory: Some(make_http_router_factory_with_adapters(adapters)),
+                mcp_stdio_handler: Some(make_mcp_stdio_handler()),
+            },
+        )
+        .await;
+    });
+
+    let meta_path = repo.grafr_dir().join("daemon.json");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let meta: DaemonMetadata = loop {
+        if let Ok(raw) = std::fs::read_to_string(&meta_path)
+            && let Ok(parsed) = serde_json::from_str::<DaemonMetadata>(&raw)
+        {
+            break parsed;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for daemon.json"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    };
+
+    let base = format!("http://127.0.0.1:{}", meta.port);
+    let client = reqwest::Client::new();
+
+    // Cold warmup indexes 360+ functions + 13 modules and populates WorkspaceSnapshotCache.
+    let t_cold = Instant::now();
+    let warm_res = client
+        .get(format!("{base}/api/v1/graph/hierarchy?level=1&lens=domain"))
+        .bearer_auth(&meta.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(warm_res.status(), reqwest::StatusCode::OK);
+    let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+    eprintln!("perf-300 cold hierarchy L1: {cold_ms:.2} ms");
+
+    let mut timings = Vec::new();
+    for (label, path) in [
+        (
+            "hierarchy_l1",
+            "/api/v1/graph/hierarchy?level=1&lens=domain",
+        ),
+        (
+            "hierarchy_l2",
+            "/api/v1/graph/hierarchy?level=2&lens=domain",
+        ),
+        (
+            "hierarchy_l3",
+            "/api/v1/graph/hierarchy?level=3&parent=urn:grafr:entity:src/mod_00.rs",
+        ),
+        ("search", "/api/v1/graph/search?q=compute_05"),
+        (
+            "neighborhood",
+            "/api/v1/graph/neighborhood?iri=urn:grafr:entity:src/mod_05.rs%23compute_05_10&hops=2",
+        ),
+        (
+            "flow",
+            "/api/v1/graph/flow?iri=urn:grafr:entity:src/mod_05.rs%23compute_05_10",
+        ),
+        (
+            "impact",
+            "/api/v1/graph/impact?iri=urn:grafr:entity:src/mod_05.rs%23compute_05_10",
+        ),
+        ("plan_brief", "/api/v1/plan/brief"),
+    ] {
+        let t = Instant::now();
+        let res = client
+            .get(format!("{base}{path}"))
+            .bearer_auth(&meta.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), reqwest::StatusCode::OK, "{label}");
+        let body = res.bytes().await.unwrap();
+        assert!(!body.is_empty());
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("perf-300 warm {label}: {ms:.2} ms");
+        timings.push((label, ms));
+    }
+
+    // Check hierarchy, search, and neighborhood warm bounds (generous for debug builds on shared CI).
+    for (label, ms) in timings {
+        if matches!(
+            label,
+            "hierarchy_l1" | "hierarchy_l2" | "hierarchy_l3" | "search" | "neighborhood"
+        ) {
+            assert!(
+                ms < 200.0,
+                "expected warm {label} latency < 200 ms, got {ms:.2} ms"
+            );
+        }
+    }
+
+    let stop_root = repo.path().to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        grafr_core::daemon::client::DaemonClient::for_worktree(&stop_root).stop_no_spawn()
+    })
+    .await;
+    let _ = tokio::time::timeout(Duration::from_secs(3), daemon_task).await;
+}

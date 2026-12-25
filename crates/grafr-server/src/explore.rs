@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Component, Path};
+use std::sync::Arc;
 
 use axum::{
     Json,
@@ -26,9 +27,9 @@ use serde::{Deserialize, Serialize};
 use crate::ServerState;
 use crate::graph::{
     HierarchyEdge, HierarchyNode, MAX_VISIBLE_ITEMS, WorkspaceGraphSnapshot, bad_request,
-    build_concept_children_map, build_entity_hierarchy_node, build_external_symbol_hierarchy_node,
-    collect_concept_descendants_inclusive, humanize_display_name, internal_error,
-    is_excluded_test_entity, ordered_badges, resolve_concept_summary, resolve_entity_summary,
+    build_entity_hierarchy_node, build_external_symbol_hierarchy_node, humanize_display_name,
+    internal_error, is_excluded_test_entity, ordered_badges, resolve_concept_summary,
+    resolve_entity_summary,
 };
 
 const MAX_FLOW_VISIBLE_NODES: usize = 70;
@@ -261,8 +262,9 @@ pub async fn search_graph(
 
     let include_tests = params.include_tests;
     let handle = state.handle.clone();
+    let cache = Arc::clone(&state.snapshot_cache);
     let res = tokio::task::spawn_blocking(move || {
-        let snap = WorkspaceGraphSnapshot::load(&handle, false)?;
+        let snap = cache.get_or_load(&handle, false)?;
         Ok::<GraphSearchResponse, String>(compute_graph_search(
             &snap,
             &query,
@@ -303,9 +305,10 @@ pub async fn get_flow(
     let depth = params.depth.unwrap_or(3).clamp(1, 4);
     let include_heuristic = params.include_heuristic;
     let handle = state.handle.clone();
+    let cache = Arc::clone(&state.snapshot_cache);
 
     let res = tokio::task::spawn_blocking(move || {
-        let snap = WorkspaceGraphSnapshot::load(&handle, include_heuristic)?;
+        let snap = cache.get_or_load(&handle, include_heuristic)?;
         compute_flow_graph(&snap, &iri, &direction, depth, include_heuristic)
     })
     .await;
@@ -328,12 +331,17 @@ pub async fn get_impact(
     let depth = params.depth.unwrap_or(3).clamp(1, 4);
     let include_heuristic = params.include_heuristic;
     let handle = state.handle.clone();
+    let cache = Arc::clone(&state.snapshot_cache);
 
     let res = tokio::task::spawn_blocking(move || {
         let root = handle.worktree_root().to_path_buf();
-        let snap = WorkspaceGraphSnapshot::load(&handle, include_heuristic)
+        let snap = cache
+            .get_or_load(&handle, include_heuristic)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        compute_impact_analysis(&root, &snap, &iri, depth)
+        let invariants = cache
+            .get_or_load_invariants(&root)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        compute_impact_analysis(&snap, &invariants, &iri, depth)
     })
     .await;
 
@@ -354,10 +362,12 @@ pub async fn get_entity_source(
     }
     let context_lines = params.context_lines.unwrap_or(3).min(10);
     let handle = state.handle.clone();
+    let cache = Arc::clone(&state.snapshot_cache);
 
     let res = tokio::task::spawn_blocking(move || {
         let root = handle.worktree_root().to_path_buf();
-        let snap = WorkspaceGraphSnapshot::load(&handle, false)
+        let snap = cache
+            .get_or_load(&handle, false)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
         load_entity_source(&root, &snap, &iri, context_lines)
     })
@@ -524,27 +534,16 @@ fn compute_graph_search(
     }
 
     let mut ranked: Vec<(u32, SearchResultItem)> = Vec::new();
-    let children_map = build_concept_children_map(&snap.concepts);
 
     if scope == "all" || scope == "concept" {
         for (c_iri, concept) in &snap.concepts {
-            let subtree = collect_concept_descendants_inclusive(c_iri, &children_map);
-            let mut mods = BTreeSet::new();
-            let mut ents = BTreeSet::new();
-            for (ent_iri, bl) in &snap.bindings_by_entity {
-                if bl.iter().any(|b| subtree.contains(&b.concept_iri)) {
-                    ents.insert(ent_iri.clone());
-                    if let Some(m) = snap
-                        .entities
-                        .get(ent_iri)
-                        .and_then(|e| e.enclosing_module.as_ref())
-                    {
-                        mods.insert(m.clone());
-                    }
-                }
-            }
+            let (mod_count, ent_count) = snap
+                .concept_member_counts
+                .get(c_iri)
+                .copied()
+                .unwrap_or((0, 0));
             let (summary, summary_source) =
-                resolve_concept_summary(snap, c_iri, mods.len(), ents.len());
+                resolve_concept_summary(snap, c_iri, mod_count, ent_count);
             let alt_refs: Vec<&str> = concept.alt_labels.iter().map(String::as_str).collect();
             let mut rich = Vec::new();
             if let Some(ref d) = concept.definition {
@@ -637,27 +636,29 @@ fn compute_graph_search(
             label,
             Some(&ent.repo_path),
         );
-        let (summary, summary_source) = resolve_entity_summary(snap, ent);
         let contract_refs: Vec<&str> = ent.contract_keys.iter().map(String::as_str).collect();
         let mut rich: Vec<&str> = Vec::new();
+        let mut has_non_synth_summary = false;
         if let Some(ref doc) = ent.doc_summary {
+            if !doc.trim().is_empty() {
+                has_non_synth_summary = true;
+            }
             rich.push(doc.as_str());
         }
         if let Some(bl) = snap.bindings_by_entity.get(ent_iri) {
             for b in bl {
                 if let Some(ref rat) = b.rationale {
+                    if !rat.trim().is_empty() {
+                        has_non_synth_summary = true;
+                    }
                     rich.push(rat.as_str());
                 }
             }
         }
-        let synth_ref = if summary_source.as_deref() == Some("synthesized") {
-            summary.as_deref()
-        } else {
-            None
-        };
         let exact_names = [label, display_name.as_str()];
         let primary_names = [label, display_name.as_str()];
-        if let Some((score, reason)) = score_search_candidate(
+        let mut cached_summary: Option<(Option<String>, Option<String>)> = None;
+        let matched = score_search_candidate(
             &full_lower,
             &tokens,
             &SearchHaystack {
@@ -667,9 +668,33 @@ fn compute_graph_search(
                 contract_keys: &contract_refs,
                 repo_path: Some(&ent.repo_path),
                 rich_descriptions: &rich,
-                synth_summary: synth_ref,
+                synth_summary: None,
             },
-        ) {
+        )
+        .or_else(|| {
+            if has_non_synth_summary {
+                return None;
+            }
+            let resolved = resolve_entity_summary(snap, ent);
+            let res = score_search_candidate(
+                &full_lower,
+                &tokens,
+                &SearchHaystack {
+                    exact_names: &exact_names,
+                    primary_names: &primary_names,
+                    alt_labels: &[],
+                    contract_keys: &contract_refs,
+                    repo_path: Some(&ent.repo_path),
+                    rich_descriptions: &rich,
+                    synth_summary: resolved.0.as_deref(),
+                },
+            );
+            cached_summary = Some(resolved);
+            res
+        });
+        if let Some((score, reason)) = matched {
+            let (summary, summary_source) =
+                cached_summary.unwrap_or_else(|| resolve_entity_summary(snap, ent));
             let parent_concept =
                 primary_concept_for_entity(snap, ent_iri, ent.enclosing_module.as_deref());
             let (parent_mod_iri, parent_mod_label) = if !is_module {
@@ -769,17 +794,20 @@ fn resolve_graph_target(
     if let Some(c_iri) = concept_cand
         && let Some(concept) = snap.concepts.get(&c_iri)
     {
-        let children_map = build_concept_children_map(&snap.concepts);
-        let subtree = collect_concept_descendants_inclusive(&c_iri, &children_map);
         let mut seeds = BTreeSet::new();
-        for (ent_iri, bl) in &snap.bindings_by_entity {
-            if bl.iter().any(|b| subtree.contains(&b.concept_iri))
-                && snap
-                    .entities
-                    .get(ent_iri)
-                    .is_some_and(|e| e.entity_kind != "Module")
-            {
-                seeds.insert(ent_iri.clone());
+        if let Some(subtree) = snap.concept_descendants.get(&c_iri) {
+            for sub_c in subtree {
+                if let Some(bound) = snap.entities_by_concept.get(sub_c) {
+                    for ent_iri in bound {
+                        if snap
+                            .entities
+                            .get(ent_iri)
+                            .is_some_and(|e| e.entity_kind != "Module")
+                        {
+                            seeds.insert(ent_iri.clone());
+                        }
+                    }
+                }
             }
         }
         return Ok(ResolvedTarget {
@@ -877,15 +905,6 @@ fn resolve_graph_target(
     ))
 }
 
-#[derive(Clone)]
-struct DirectedEdge {
-    source: String,
-    target: String,
-    kind: String,
-    confidence: String,
-    contract_keys: Vec<String>,
-}
-
 fn edge_verb_label(
     snap: &WorkspaceGraphSnapshot,
     kind: &str,
@@ -917,74 +936,20 @@ fn edge_verb_label(
     }
 }
 
-struct FlowAdjacency {
-    outbound: BTreeMap<String, Vec<DirectedEdge>>,
-    inbound: BTreeMap<String, Vec<DirectedEdge>>,
-    all_edges: Vec<DirectedEdge>,
+fn allow_flow_edge(
+    snap: &WorkspaceGraphSnapshot,
+    allow_modules: bool,
+    src: &str,
+    dst: &str,
+) -> bool {
+    allow_modules || (!snap.modules.contains(src) && !snap.modules.contains(dst))
 }
 
-fn build_flow_adjacency(snap: &WorkspaceGraphSnapshot, allow_modules: bool) -> FlowAdjacency {
-    let mut all_edges = Vec::new();
-    let mut outbound: BTreeMap<String, Vec<DirectedEdge>> = BTreeMap::new();
-    let mut inbound: BTreeMap<String, Vec<DirectedEdge>> = BTreeMap::new();
-
-    for rel in &snap.structural_edges {
-        if !allow_modules
-            && (snap.modules.contains(&rel.source_iri) || snap.modules.contains(&rel.target_iri))
-        {
-            continue;
-        }
-        let norm_kind = if rel.kind == "calls" {
-            "calls"
-        } else {
-            "depends_on"
-        };
-        let de = DirectedEdge {
-            source: rel.source_iri.clone(),
-            target: rel.target_iri.clone(),
-            kind: norm_kind.to_string(),
-            confidence: rel.confidence.clone(),
-            contract_keys: Vec::new(),
-        };
-        outbound
-            .entry(de.source.clone())
-            .or_default()
-            .push(de.clone());
-        inbound
-            .entry(de.target.clone())
-            .or_default()
-            .push(de.clone());
-        all_edges.push(de);
-    }
-
-    for ce in &snap.contract_edges {
-        if !allow_modules
-            && (snap.modules.contains(&ce.source_iri) || snap.modules.contains(&ce.target_iri))
-        {
-            continue;
-        }
-        let de = DirectedEdge {
-            source: ce.source_iri.clone(),
-            target: ce.target_iri.clone(),
-            kind: "communicates_via".to_string(),
-            confidence: "resolved".to_string(),
-            contract_keys: ce.contract_keys.clone(),
-        };
-        outbound
-            .entry(de.source.clone())
-            .or_default()
-            .push(de.clone());
-        inbound
-            .entry(de.target.clone())
-            .or_default()
-            .push(de.clone());
-        all_edges.push(de);
-    }
-
-    FlowAdjacency {
-        outbound,
-        inbound,
-        all_edges,
+fn norm_struct_kind(kind: &str) -> &'static str {
+    if kind == "calls" {
+        "calls"
+    } else {
+        "depends_on"
     }
 }
 
@@ -996,11 +961,6 @@ fn compute_flow_graph(
     include_heuristic: bool,
 ) -> Result<FlowGraphResponse, String> {
     let target = resolve_graph_target(snap, iri)?;
-    let FlowAdjacency {
-        outbound,
-        inbound,
-        all_edges,
-    } = build_flow_adjacency(snap, target.allow_modules);
 
     let mut distances: BTreeMap<String, i32> = BTreeMap::new();
     let mut via_verbs: BTreeMap<String, String> = BTreeMap::new();
@@ -1041,19 +1001,49 @@ fn compute_flow_graph(
             if d >= depth {
                 continue;
             }
-            if let Some(in_edges) = inbound.get(&curr) {
-                for edge in in_edges {
-                    if seen.insert(edge.source.clone()) {
-                        let verb =
-                            edge_verb_label(snap, &edge.kind, &edge.target, &edge.contract_keys);
+            if let Some(idxs) = snap.inbound_struct_adj.get(&curr) {
+                for &i in idxs {
+                    let rel = &snap.structural_edges[i];
+                    if allow_flow_edge(snap, target.allow_modules, &rel.source_iri, &rel.target_iri)
+                        && seen.insert(rel.source_iri.clone())
+                    {
+                        let verb = edge_verb_label(
+                            snap,
+                            norm_struct_kind(&rel.kind),
+                            &rel.target_iri,
+                            &[],
+                        );
                         note_distance(
                             &mut distances,
                             &mut via_verbs,
-                            &edge.source,
+                            &rel.source_iri,
                             -((d + 1) as i32),
                             verb,
                         );
-                        queue.push_back((edge.source.clone(), d + 1));
+                        queue.push_back((rel.source_iri.clone(), d + 1));
+                    }
+                }
+            }
+            if let Some(idxs) = snap.inbound_contract_adj.get(&curr) {
+                for &i in idxs {
+                    let ce = &snap.contract_edges[i];
+                    if allow_flow_edge(snap, target.allow_modules, &ce.source_iri, &ce.target_iri)
+                        && seen.insert(ce.source_iri.clone())
+                    {
+                        let verb = edge_verb_label(
+                            snap,
+                            "communicates_via",
+                            &ce.target_iri,
+                            &ce.contract_keys,
+                        );
+                        note_distance(
+                            &mut distances,
+                            &mut via_verbs,
+                            &ce.source_iri,
+                            -((d + 1) as i32),
+                            verb,
+                        );
+                        queue.push_back((ce.source_iri.clone(), d + 1));
                     }
                 }
             }
@@ -1071,19 +1061,49 @@ fn compute_flow_graph(
             if d >= depth {
                 continue;
             }
-            if let Some(out_edges) = outbound.get(&curr) {
-                for edge in out_edges {
-                    if seen.insert(edge.target.clone()) {
-                        let verb =
-                            edge_verb_label(snap, &edge.kind, &edge.target, &edge.contract_keys);
+            if let Some(idxs) = snap.outbound_struct_adj.get(&curr) {
+                for &i in idxs {
+                    let rel = &snap.structural_edges[i];
+                    if allow_flow_edge(snap, target.allow_modules, &rel.source_iri, &rel.target_iri)
+                        && seen.insert(rel.target_iri.clone())
+                    {
+                        let verb = edge_verb_label(
+                            snap,
+                            norm_struct_kind(&rel.kind),
+                            &rel.target_iri,
+                            &[],
+                        );
                         note_distance(
                             &mut distances,
                             &mut via_verbs,
-                            &edge.target,
+                            &rel.target_iri,
                             (d + 1) as i32,
                             verb,
                         );
-                        queue.push_back((edge.target.clone(), d + 1));
+                        queue.push_back((rel.target_iri.clone(), d + 1));
+                    }
+                }
+            }
+            if let Some(idxs) = snap.outbound_contract_adj.get(&curr) {
+                for &i in idxs {
+                    let ce = &snap.contract_edges[i];
+                    if allow_flow_edge(snap, target.allow_modules, &ce.source_iri, &ce.target_iri)
+                        && seen.insert(ce.target_iri.clone())
+                    {
+                        let verb = edge_verb_label(
+                            snap,
+                            "communicates_via",
+                            &ce.target_iri,
+                            &ce.contract_keys,
+                        );
+                        note_distance(
+                            &mut distances,
+                            &mut via_verbs,
+                            &ce.target_iri,
+                            (d + 1) as i32,
+                            verb,
+                        );
+                        queue.push_back((ce.target_iri.clone(), d + 1));
                     }
                 }
             }
@@ -1107,29 +1127,62 @@ fn compute_flow_graph(
 
     let node_ids: BTreeSet<String> = flow_nodes.iter().map(|n| n.node.id.clone()).collect();
     let mut flow_edges: Vec<FlowEdge> = Vec::new();
-    for e in all_edges {
-        if node_ids.contains(&e.source) && node_ids.contains(&e.target) {
-            let verb_label = edge_verb_label(snap, &e.kind, &e.target, &e.contract_keys);
-            let edge_id = if e.kind == "communicates_via" {
-                format!("edge:communicates_via:{}->{}", e.source, e.target)
-            } else {
-                format!(
-                    "edge:{}:{}:{}->{}",
-                    e.kind, e.confidence, e.source, e.target
-                )
-            };
-            flow_edges.push(FlowEdge {
-                edge: HierarchyEdge {
-                    id: edge_id,
-                    source: e.source,
-                    target: e.target,
-                    kind: e.kind,
-                    confidence: e.confidence,
-                    weight: 1,
-                    contract_keys: e.contract_keys,
-                },
-                verb_label,
-            });
+    for src in &node_ids {
+        if let Some(idxs) = snap.outbound_struct_adj.get(src) {
+            for &i in idxs {
+                let rel = &snap.structural_edges[i];
+                if allow_flow_edge(snap, target.allow_modules, &rel.source_iri, &rel.target_iri)
+                    && node_ids.contains(&rel.target_iri)
+                {
+                    let kind = norm_struct_kind(&rel.kind);
+                    let verb_label = edge_verb_label(snap, kind, &rel.target_iri, &[]);
+                    let edge_id = format!(
+                        "edge:{kind}:{}:{}->{}",
+                        rel.confidence, rel.source_iri, rel.target_iri
+                    );
+                    flow_edges.push(FlowEdge {
+                        edge: HierarchyEdge {
+                            id: edge_id,
+                            source: rel.source_iri.clone(),
+                            target: rel.target_iri.clone(),
+                            kind: kind.to_string(),
+                            confidence: rel.confidence.clone(),
+                            weight: 1,
+                            contract_keys: Vec::new(),
+                        },
+                        verb_label,
+                    });
+                }
+            }
+        }
+        if let Some(idxs) = snap.outbound_contract_adj.get(src) {
+            for &i in idxs {
+                let ce = &snap.contract_edges[i];
+                if allow_flow_edge(snap, target.allow_modules, &ce.source_iri, &ce.target_iri)
+                    && node_ids.contains(&ce.target_iri)
+                {
+                    let verb_label = edge_verb_label(
+                        snap,
+                        "communicates_via",
+                        &ce.target_iri,
+                        &ce.contract_keys,
+                    );
+                    let edge_id =
+                        format!("edge:communicates_via:{}->{}", ce.source_iri, ce.target_iri);
+                    flow_edges.push(FlowEdge {
+                        edge: HierarchyEdge {
+                            id: edge_id,
+                            source: ce.source_iri.clone(),
+                            target: ce.target_iri.clone(),
+                            kind: "communicates_via".to_string(),
+                            confidence: "resolved".to_string(),
+                            weight: 1,
+                            contract_keys: ce.contract_keys.clone(),
+                        },
+                        verb_label,
+                    });
+                }
+            }
         }
     }
 
@@ -1329,13 +1382,12 @@ pub(crate) fn load_worktree_invariants(
 }
 
 fn compute_impact_analysis(
-    worktree_root: &Path,
     snap: &WorkspaceGraphSnapshot,
+    all_invariants: &[ArchitecturalInvariantSummary],
     iri: &str,
     depth: usize,
 ) -> Result<ImpactAnalysisResponse, (StatusCode, String)> {
     let target = resolve_graph_target(snap, iri).map_err(|msg| (StatusCode::NOT_FOUND, msg))?;
-    let FlowAdjacency { inbound, .. } = build_flow_adjacency(snap, target.allow_modules);
 
     let mut caller_distances: BTreeMap<String, usize> = BTreeMap::new();
     let mut visited = target.seed_entities.clone();
@@ -1349,11 +1401,25 @@ fn compute_impact_analysis(
         if d >= depth {
             continue;
         }
-        if let Some(in_edges) = inbound.get(&curr) {
-            for edge in in_edges {
-                if visited.insert(edge.source.clone()) {
-                    caller_distances.insert(edge.source.clone(), d + 1);
-                    queue.push_back((edge.source.clone(), d + 1));
+        if let Some(idxs) = snap.inbound_struct_adj.get(&curr) {
+            for &i in idxs {
+                let rel = &snap.structural_edges[i];
+                if allow_flow_edge(snap, target.allow_modules, &rel.source_iri, &rel.target_iri)
+                    && visited.insert(rel.source_iri.clone())
+                {
+                    caller_distances.insert(rel.source_iri.clone(), d + 1);
+                    queue.push_back((rel.source_iri.clone(), d + 1));
+                }
+            }
+        }
+        if let Some(idxs) = snap.inbound_contract_adj.get(&curr) {
+            for &i in idxs {
+                let ce = &snap.contract_edges[i];
+                if allow_flow_edge(snap, target.allow_modules, &ce.source_iri, &ce.target_iri)
+                    && visited.insert(ce.source_iri.clone())
+                {
+                    caller_distances.insert(ce.source_iri.clone(), d + 1);
+                    queue.push_back((ce.source_iri.clone(), d + 1));
                 }
             }
         }
@@ -1509,10 +1575,8 @@ fn compute_impact_analysis(
             .then_with(|| a.entity_iri.cmp(&b.entity_iri))
     });
 
-    let all_invariants = load_worktree_invariants(worktree_root)
-        .map_err(|msg| (StatusCode::INTERNAL_SERVER_ERROR, msg))?;
     let applicable_invariants: Vec<ArchitecturalInvariantSummary> = all_invariants
-        .into_iter()
+        .iter()
         .filter(|inv| {
             inv.target_classes.is_empty()
                 || inv
@@ -1520,6 +1584,7 @@ fn compute_impact_analysis(
                     .iter()
                     .any(|tc| impacted_classes.contains(tc))
         })
+        .cloned()
         .collect();
 
     let cap_n = affected_capabilities.len();
