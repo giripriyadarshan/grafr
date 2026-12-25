@@ -1,5 +1,5 @@
 import { MarkerType, Position, type Edge, type Node } from '@xyflow/react';
-import { friendlyEdgeVerb, type StudioMode } from './audience';
+import { displayNodeName, friendlyBadgeLabel, friendlyEdgeVerb, type StudioMode } from './audience';
 import type { ElkWorkerRequest, ElkWorkerResponse } from './elkWorker';
 import type {
   C4Level,
@@ -20,6 +20,87 @@ export const EXPLORER_NODE_HEIGHT = 204;
 
 export function nodeHeightForMode(mode: StudioMode): number {
   return mode === 'explorer' ? EXPLORER_NODE_HEIGHT : ARCHITECT_NODE_HEIGHT;
+}
+
+const ARCHITECT_BADGE_LABELS: Record<HealthBadge, string> = {
+  curated: 'Curated',
+  inferred: 'Inferred',
+  pending_change: 'Pending Change',
+  drifted: 'Drifted',
+  gate_failed: 'Gate Failed',
+};
+
+export function estimateC4NodeHeight(params: {
+  node: HierarchyNode;
+  mode: StudioMode;
+  flowRole?: FlowRole;
+}): number {
+  const { node, mode } = params;
+  const isExplorer = mode === 'explorer';
+  const paddingV = isExplorer ? 24 : 20;
+  const borderV = 3;
+  const rowGap = isExplorer ? 6 : 5;
+  const fontBufferV = 12;
+
+  let rowCount = 0;
+  let rowsHeight = 0;
+
+  // Row 1: .c4-node-top (single non-wrapping pill strip).
+  rowCount += 1;
+  rowsHeight += 22;
+
+  // Row 2: .c4-node-title (13px bold, line-height 1.35, clamped to 2 lines).
+  const titleText = isExplorer ? displayNodeName(node) : node.label;
+  const titleLines = !titleText.includes('\n') && titleText.length <= 30 ? 1 : 2;
+  rowCount += 1;
+  rowsHeight += titleLines * 18;
+
+  // Row 3: .c4-node-summary (Explorer) or .c4-node-signature (Architect), clamped to 2 lines.
+  if (isExplorer && node.summary) {
+    const summaryLines = !node.summary.includes('\n') && node.summary.length <= 36 ? 1 : 2;
+    rowCount += 1;
+    rowsHeight += summaryLines * 16;
+  } else if (!isExplorer && node.signature) {
+    const sigLines = !node.signature.includes('\n') && node.signature.length <= 34 ? 1 : 2;
+    rowCount += 1;
+    rowsHeight += sigLines * 16;
+  }
+
+  // Row 4: .c4-node-counts.
+  if (node.member_module_count > 0 || node.member_entity_count > 0) {
+    rowCount += 1;
+    rowsHeight += 16;
+  }
+
+  // Row 5: .c4-badge-row (wrapping against 252px inner row width).
+  if (node.badges.length > 0) {
+    const maxRowWidth = 252;
+    const badgeGap = 4;
+    let badgeRows = 1;
+    let rowWidth = 0;
+    for (const badge of node.badges) {
+      const label = isExplorer
+        ? friendlyBadgeLabel(badge)
+        : (ARCHITECT_BADGE_LABELS[badge] ?? badge);
+      const badgeWidth = Math.ceil(label.length * 6.2) + 16;
+      if (rowWidth > 0 && rowWidth + badgeGap + badgeWidth > maxRowWidth) {
+        badgeRows += 1;
+        rowWidth = badgeWidth;
+      } else {
+        rowWidth = rowWidth === 0 ? badgeWidth : rowWidth + badgeGap + badgeWidth;
+      }
+    }
+    rowCount += 1;
+    rowsHeight += badgeRows * 22 + (badgeRows - 1) * 4;
+  }
+
+  // Row 6: .c4-node-actions (buttons + 2px top padding).
+  rowCount += 1;
+  rowsHeight += 32;
+
+  const total = paddingV + borderV + rowsHeight + (rowCount - 1) * rowGap + fontBufferV;
+  const floored = Math.max(nodeHeightForMode(mode), total);
+  return Math.ceil(floored / 4) * 4;
 }
 
 type ElkGraph = ElkWorkerRequest['graph'];
@@ -98,14 +179,13 @@ async function getInProcessElk(): Promise<ElkInstance> {
 
 function buildLayoutCacheKey(
   direction: 'DOWN' | 'RIGHT',
-  nodeHeight: number,
+  heightById: Map<string, number>,
   cappedNodes: HierarchyNode[],
   cappedEdges: HierarchyEdge[],
 ): string {
   return JSON.stringify([
     direction,
-    nodeHeight,
-    cappedNodes.map((n) => n.id),
+    cappedNodes.map((n) => [n.id, heightById.get(n.id) ?? 0]),
     cappedEdges.map((e) => [e.source, e.target]),
   ]);
 }
@@ -546,6 +626,11 @@ export async function computeDeterministicC4Layout(params: {
     clientHiddenEdges,
   } = enforceClientUnder150Cap(params.nodes, params.edges);
 
+  const heightById = new Map<string, number>();
+  for (const n of cappedNodes) {
+    heightById.set(n.id, estimateC4NodeHeight({ node: n, mode }));
+  }
+
   const elkGraph: ElkGraph = {
     id: 'grafr-c4-root',
     layoutOptions: {
@@ -560,7 +645,7 @@ export async function computeDeterministicC4Layout(params: {
     children: cappedNodes.map((n, index) => ({
       id: n.id,
       width: NODE_WIDTH,
-      height: nodeHeight,
+      height: heightById.get(n.id) ?? nodeHeight,
       layoutOptions: {
         'org.eclipse.elk.portConstraints': 'FIXED_ORDER',
       },
@@ -576,13 +661,14 @@ export async function computeDeterministicC4Layout(params: {
     })),
   };
 
-  const cacheKey = buildLayoutCacheKey('DOWN', nodeHeight, cappedNodes, cappedEdges);
+  const cacheKey = buildLayoutCacheKey('DOWN', heightById, cappedNodes, cappedEdges);
   const posById = await runElkLayoutWithCache(cacheKey, elkGraph);
 
   const rfNodes: Array<Node<C4NodeData, 'c4Node'>> = cappedNodes.map((node, idx) => {
+    const height = heightById.get(node.id) ?? nodeHeight;
     const pos = posById.get(node.id) ?? {
       x: (idx % 4) * (NODE_WIDTH + 56),
-      y: Math.floor(idx / 4) * (nodeHeight + 88),
+      y: Math.floor(idx / 4) * (height + 88),
     };
     const canDrillDown =
       (params.level === 1 &&
@@ -600,7 +686,7 @@ export async function computeDeterministicC4Layout(params: {
       type: 'c4Node',
       position: pos,
       width: NODE_WIDTH,
-      height: nodeHeight,
+      height,
       handles: [
         {
           type: 'target',
@@ -614,7 +700,7 @@ export async function computeDeterministicC4Layout(params: {
           type: 'source',
           position: Position.Bottom,
           x: NODE_WIDTH / 2 - 4,
-          y: nodeHeight - 8,
+          y: height - 8,
           width: 8,
           height: 8,
         },
@@ -725,6 +811,18 @@ export async function computeDeterministicFlowLayout(params: {
   const flowRoleMap = inferFlowRoleMap(params.nodes, cappedEdges, params.focalIri);
 
   const nodeHeight = nodeHeightForMode(params.mode);
+  const heightById = new Map<string, number>();
+  for (const n of cappedNodes) {
+    heightById.set(
+      n.id,
+      estimateC4NodeHeight({
+        node: n,
+        mode: params.mode,
+        flowRole: flowRoleMap.get(n.id) ?? 'downstream',
+      }),
+    );
+  }
+
   const elkGraph: ElkGraph = {
     id: 'grafr-flow-root',
     layoutOptions: {
@@ -739,7 +837,7 @@ export async function computeDeterministicFlowLayout(params: {
     children: cappedNodes.map((n, index) => ({
       id: n.id,
       width: NODE_WIDTH,
-      height: nodeHeight,
+      height: heightById.get(n.id) ?? nodeHeight,
       layoutOptions: {
         'org.eclipse.elk.portConstraints': 'FIXED_ORDER',
       },
@@ -755,27 +853,29 @@ export async function computeDeterministicFlowLayout(params: {
     })),
   };
 
-  const cacheKey = buildLayoutCacheKey('RIGHT', nodeHeight, cappedNodes, cappedEdges);
+  const cacheKey = buildLayoutCacheKey('RIGHT', heightById, cappedNodes, cappedEdges);
   const posById = await runElkLayoutWithCache(cacheKey, elkGraph);
 
   const rfNodes: Array<Node<C4NodeData, 'c4Node'>> = cappedNodes.map((node, idx) => {
+    const height = heightById.get(node.id) ?? nodeHeight;
     const pos = posById.get(node.id) ?? {
       x: Math.floor(idx / 4) * (NODE_WIDTH + 104),
-      y: (idx % 4) * (nodeHeight + 56),
+      y: (idx % 4) * (height + 56),
     };
     const flowRole = flowRoleMap.get(node.id) ?? 'downstream';
+    const handleY = Math.round(height / 2 - 4);
     return {
       id: node.id,
       type: 'c4Node',
       position: pos,
       width: NODE_WIDTH,
-      height: nodeHeight,
+      height,
       handles: [
         {
           type: 'target',
           position: Position.Left,
           x: 0,
-          y: nodeHeight / 2 - 4,
+          y: handleY,
           width: 8,
           height: 8,
         },
@@ -783,7 +883,7 @@ export async function computeDeterministicFlowLayout(params: {
           type: 'source',
           position: Position.Right,
           x: NODE_WIDTH - 8,
-          y: nodeHeight / 2 - 4,
+          y: handleY,
           width: 8,
           height: 8,
         },

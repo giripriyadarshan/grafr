@@ -382,7 +382,8 @@ body,
 /* Custom C4 Node Card */
 .c4-node-card {
   width: 280px;
-  height: 148px;
+  height: 100%;
+  min-height: 148px;
   overflow: hidden;
   contain: layout style paint;
   background: var(--bg-card);
@@ -397,7 +398,7 @@ body,
 }
 
 .c4-node-card.c4-node-explorer {
-  height: 204px;
+  min-height: 204px;
   padding: 12px;
   gap: 6px;
 }
@@ -468,7 +469,11 @@ body,
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  overflow: hidden;
+  min-height: 20px;
+  line-height: 1.2;
 }
 
 .c4-kind-pill,
@@ -483,6 +488,19 @@ body,
   color: var(--text-muted);
 }
 
+.c4-kind-pill {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c4-lang-pill,
+.c4-match-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .c4-match-pill {
   background: rgba(250, 204, 21, 0.2);
   color: #fde047;
@@ -490,31 +508,42 @@ body,
 }
 
 .c4-node-title {
+  flex-shrink: 0;
   font-size: 13px;
   font-weight: 600;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .c4-node-signature {
+  flex-shrink: 0;
   font-size: 11px;
+  line-height: 1.35;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .c4-node-counts {
   display: flex;
+  flex-shrink: 0;
   gap: 8px;
   font-size: 11px;
+  line-height: 1.3;
   color: var(--text-muted);
 }
 
 .c4-badge-row {
   display: flex;
+  flex-shrink: 0;
   flex-wrap: wrap;
   gap: 4px;
 }
@@ -559,8 +588,10 @@ body,
 
 .c4-node-actions {
   display: flex;
+  flex-shrink: 0;
   gap: 6px;
   margin-top: auto;
+  padding-top: 2px;
 }
 
 button,
@@ -795,6 +826,7 @@ textarea {
 }
 
 .c4-node-summary {
+  flex-shrink: 0;
   font-size: 11.5px;
   line-height: 1.35;
   color: var(--text-muted);
@@ -802,6 +834,7 @@ textarea {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .c4-flow-upstream {
@@ -821,6 +854,8 @@ textarea {
 }
 
 .c4-flow-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 10px;
   font-weight: 600;
   padding: 2px 6px;

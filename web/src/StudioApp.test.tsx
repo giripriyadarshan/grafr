@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearLayoutPositionCache,
   computeDeterministicC4Layout,
+  computeDeterministicFlowLayout,
+  estimateC4NodeHeight,
   getLayoutRunCount,
 } from './layout';
 import { StudioApp } from './StudioApp';
@@ -3868,5 +3870,120 @@ describe('Explorer (PM) Mode & Dual-Audience Studio', () => {
     expect(l1Fetches).toBe(1);
     expect(l2Fetches).toBe(1);
     expect(getLayoutRunCount()).toBe(runsAfterL2);
+  });
+
+  it('expands dynamic card heights for multi-line titles, signatures, summaries, and wrapped badges without overlap', async () => {
+    clearLayoutPositionCache();
+
+    const compactNode = {
+      id: 'urn:grafr:entity:src/a.rs',
+      kind: 'module',
+      entity_kind: 'Module',
+      label: 'src/a.rs',
+      in_parent_scope: true,
+      member_module_count: 0,
+      member_entity_count: 0,
+      badges: [] as HealthBadge[],
+    };
+
+    const denseModuleNode = {
+      id: 'urn:grafr:entity:crates/grafr-core/src/daemon/client.rs',
+      kind: 'module',
+      entity_kind: 'Module',
+      label: 'crates/grafr-core/src/daemon/client.rs',
+      signature: 'module crates/grafr-core/src/daemon/client.rs',
+      in_parent_scope: true,
+      member_module_count: 1,
+      member_entity_count: 29,
+      badges: ['inferred'] as HealthBadge[],
+    };
+
+    const multiBadgeNode = {
+      ...denseModuleNode,
+      id: 'urn:grafr:entity:crates/grafr-core/src/daemon/server.rs',
+      label: 'crates/grafr-core/src/daemon/server.rs',
+      signature: 'module crates/grafr-core/src/daemon/server.rs',
+      summary:
+        'Coordinates authenticated loopback requests, watches files on disk, and fans out live graph invalidation events.',
+      badges: ['curated', 'pending_change', 'drifted', 'gate_failed'] as HealthBadge[],
+    };
+
+    const compactHeight = estimateC4NodeHeight({ node: compactNode, mode: 'architect' });
+    const denseHeight = estimateC4NodeHeight({ node: denseModuleNode, mode: 'architect' });
+    const multiBadgeHeight = estimateC4NodeHeight({ node: multiBadgeNode, mode: 'architect' });
+    const explorerMultiBadgeHeight = estimateC4NodeHeight({
+      node: multiBadgeNode,
+      mode: 'explorer',
+    });
+
+    expect(compactHeight).toBe(148);
+    expect(denseHeight).toBeGreaterThan(compactHeight);
+    expect(multiBadgeHeight).toBeGreaterThan(denseHeight);
+    expect(explorerMultiBadgeHeight).toBeGreaterThan(204);
+
+    const c4Res = await computeDeterministicC4Layout({
+      level: 2,
+      mode: 'architect',
+      nodes: [denseModuleNode, multiBadgeNode],
+      edges: [
+        {
+          id: 'edge:depends_on:client->server',
+          source: denseModuleNode.id,
+          target: multiBadgeNode.id,
+          kind: 'depends_on',
+          confidence: 'resolved',
+          weight: 1,
+        },
+      ],
+      serverTruncated: false,
+      serverHiddenNodes: 0,
+      serverHiddenEdges: 0,
+      plan: null,
+      highlightedIris: new Set(),
+      selectedNodeId: null,
+      onDrillDown: () => {},
+      onInspect: () => {},
+    });
+
+    const sourceNode = c4Res.nodes.find((n) => n.id === denseModuleNode.id)!;
+    const targetNode = c4Res.nodes.find((n) => n.id === multiBadgeNode.id)!;
+    expect(sourceNode.height).toBe(denseHeight);
+    expect(targetNode.height).toBe(multiBadgeHeight);
+    expect(sourceNode.handles?.find((h) => h.type === 'source')?.y).toBe(denseHeight - 8);
+    expect(targetNode.handles?.find((h) => h.type === 'source')?.y).toBe(multiBadgeHeight - 8);
+    expect(targetNode.position.y).toBeGreaterThanOrEqual(sourceNode.position.y + sourceNode.height!);
+
+    const flowRes = await computeDeterministicFlowLayout({
+      nodes: [
+        { ...denseModuleNode, step_distance: 0 },
+        { ...multiBadgeNode, step_distance: 1 },
+      ],
+      edges: [
+        {
+          id: 'edge:depends_on:client->server',
+          source: denseModuleNode.id,
+          target: multiBadgeNode.id,
+          kind: 'depends_on',
+          confidence: 'resolved',
+          weight: 1,
+          verb_label: 'uses',
+        },
+      ],
+      focalIri: denseModuleNode.id,
+      mode: 'explorer',
+      serverTruncated: false,
+      serverHiddenNodes: 0,
+      serverHiddenEdges: 0,
+      plan: null,
+      selectedNodeId: null,
+      onDrillDown: () => {},
+      onInspect: () => {},
+    });
+
+    const flowTarget = flowRes.nodes.find((n) => n.id === multiBadgeNode.id)!;
+    expect(flowTarget.height).toBe(explorerMultiBadgeHeight);
+    const expectedFlowHandleY = Math.round(flowTarget.height! / 2 - 4);
+    expect(flowTarget.handles?.find((h) => h.type === 'target')?.y).toBe(expectedFlowHandleY);
+    expect(flowTarget.handles?.find((h) => h.type === 'source')?.y).toBe(expectedFlowHandleY);
   });
 });
