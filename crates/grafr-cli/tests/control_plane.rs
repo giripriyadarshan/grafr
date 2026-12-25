@@ -1528,11 +1528,10 @@ fn daemon_stop_flushes_rocksdb_wal_and_waits_for_in_flight_indexing_without_lock
         thread::sleep(Duration::from_millis(10));
     }
 
-    let exe = ws.grafr_bin().to_path_buf();
     let wt_idx_path = wt_slow.path().to_path_buf();
     let idx_thread = thread::spawn(move || {
         let c = DaemonClient::for_worktree(&wt_idx_path);
-        let _ = c.send_or_spawn(&exe, IpcRequest::IndexWorktree);
+        let _ = c.send_no_spawn(&IpcRequest::IndexWorktree);
     });
 
     entered_rx

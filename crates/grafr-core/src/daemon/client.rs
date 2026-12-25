@@ -187,6 +187,15 @@ impl DaemonClient {
         Err(DaemonClientError::StartupTimeout(endpoint_desc))
     }
 
+    /// Sends a single IPC request to an already-running daemon over `.grafr/daemon.sock`
+    /// WITHOUT spawning a new daemon if none is reachable.
+    pub fn send_no_spawn(
+        &self,
+        request: &IpcRequest,
+    ) -> Result<Option<IpcPayload>, DaemonClientError> {
+        self.try_send_once(request)
+    }
+
     /// Queries daemon status over `.grafr/daemon.sock` WITHOUT spawning a new daemon if stopped.
     pub fn status_no_spawn(&self) -> Result<DaemonStatusReport, DaemonClientError> {
         match self.try_send_once(&IpcRequest::Status)? {
@@ -208,10 +217,7 @@ impl DaemonClient {
     /// if already stopped, waiting until RocksDB closes, metadata is removed, and the daemon exits.
     pub fn stop_no_spawn(&self) -> Result<bool, DaemonClientError> {
         let lock_path = self.grafr_dir.join("daemon.lock");
-        let meta_pid = fs::read_to_string(self.metadata_path())
-            .ok()
-            .and_then(|s| serde_json::from_str::<DaemonMetadata>(&s).ok())
-            .map(|m| m.pid);
+        let meta_pid = self.read_metadata_pid();
         let initial_probe = inspect_daemon_lock(&lock_path);
         let mut tracked_pid = meta_pid.or(initial_probe.pid);
         let deadline = Instant::now() + stop_wait_timeout();
@@ -283,25 +289,42 @@ impl DaemonClient {
         })
     }
 
+    fn read_metadata_pid(&self) -> Option<u32> {
+        fs::read_to_string(self.metadata_path())
+            .ok()
+            .and_then(|s| serde_json::from_str::<DaemonMetadata>(&s).ok())
+            .map(|m| m.pid)
+    }
+
     fn wait_for_daemon_exit(
         &self,
         lock_path: &Path,
         mut tracked_pid: Option<u32>,
         deadline: Instant,
     ) -> Result<(), DaemonClientError> {
-        loop {
+        let is_stopped = |tracked_pid: &mut Option<u32>, proc_gone_fn: &dyn Fn(u32) -> bool| {
             #[cfg(unix)]
             let files_gone = !self.socket_path().exists() && !self.metadata_path().exists();
             #[cfg(not(unix))]
             let files_gone = !self.metadata_path().exists();
             let probe = inspect_daemon_lock(lock_path);
+            let current_meta_pid = self.read_metadata_pid();
             if tracked_pid.is_none() {
-                tracked_pid = probe.pid;
+                *tracked_pid = probe.pid.or(current_meta_pid);
             }
-            let proc_gone =
-                tracked_pid.is_none_or(|pid| pid == std::process::id() || !is_pid_running(pid));
+            let proc_gone = tracked_pid.is_none_or(proc_gone_fn);
+            let replaced_by_new_daemon = tracked_pid.is_some_and(|prior| {
+                let lock_replaced = probe.held && probe.pid.is_some_and(|cur| cur != prior);
+                let meta_replaced = current_meta_pid.is_some_and(|cur| cur != prior);
+                (lock_replaced || meta_replaced) && proc_gone
+            });
+            (files_gone && !probe.held && proc_gone) || replaced_by_new_daemon
+        };
 
-            if files_gone && !probe.held && proc_gone {
+        loop {
+            if is_stopped(&mut tracked_pid, &|pid| {
+                pid == std::process::id() || !is_pid_running(pid)
+            }) {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -316,13 +339,7 @@ impl DaemonClient {
             send_sigterm_if_other_process(pid);
             let grace_deadline = Instant::now() + Duration::from_secs(3);
             while Instant::now() < grace_deadline {
-                #[cfg(unix)]
-                let files_gone = !self.socket_path().exists() && !self.metadata_path().exists();
-                #[cfg(not(unix))]
-                let files_gone = !self.metadata_path().exists();
-                let probe = inspect_daemon_lock(lock_path);
-                let proc_gone = !is_pid_running(pid);
-                if files_gone && !probe.held && proc_gone {
+                if is_stopped(&mut tracked_pid, &|p| !is_pid_running(p)) {
                     return Ok(());
                 }
                 thread::sleep(Duration::from_millis(10));
@@ -757,5 +774,59 @@ fn is_pid_running(pid: u32) -> bool {
         };
         let text = String::from_utf8_lossy(&out.stdout);
         text.contains(&format!("\"{pid}\""))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_for_daemon_exit_succeeds_when_new_daemon_replaces_stopped_pid() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let grafr_dir = temp.path().join(".grafr");
+        fs::create_dir_all(&grafr_dir).expect("create .grafr");
+        let lock_path = grafr_dir.join("daemon.lock");
+
+        let dead_pid = (999_999_000u32..999_999_999u32)
+            .find(|&pid| pid != std::process::id() && !is_pid_running(pid))
+            .expect("find dead PID");
+
+        let mut lock_file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(true)
+            .open(&lock_path)
+            .expect("open daemon.lock");
+        lock_file.try_lock().expect("acquire daemon.lock");
+        write!(lock_file, "pid={}\nstate=running\n", std::process::id())
+            .expect("write lock metadata");
+        lock_file.flush().expect("flush lock metadata");
+
+        let client = DaemonClient::for_worktree(temp.path());
+        let meta = DaemonMetadata {
+            pid: std::process::id(),
+            port: 7878,
+            socket: client.socket_path(),
+            token: "replacement-token".to_string(),
+        };
+        fs::write(
+            client.metadata_path(),
+            serde_json::to_vec(&meta).expect("serialize metadata"),
+        )
+        .expect("write daemon.json");
+
+        let started = Instant::now();
+        let res = client.wait_for_daemon_exit(
+            &lock_path,
+            Some(dead_pid),
+            Instant::now() + Duration::from_secs(2),
+        );
+        assert!(res.is_ok(), "expected Ok when replaced by new PID: {res:?}");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "expected prompt exit when replacement PID owns daemon.lock"
+        );
     }
 }
