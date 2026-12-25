@@ -102,9 +102,12 @@ function buildLayoutCacheKey(
   cappedNodes: HierarchyNode[],
   cappedEdges: HierarchyEdge[],
 ): string {
-  return `${direction}|${nodeHeight}|${cappedNodes.map((n) => n.id).join(',')}|${cappedEdges
-    .map((e) => `${e.source}>${e.target}`)
-    .join(',')}`;
+  return JSON.stringify([
+    direction,
+    nodeHeight,
+    cappedNodes.map((n) => n.id),
+    cappedEdges.map((e) => [e.source, e.target]),
+  ]);
 }
 
 function readCachedPositions(key: string): Map<string, { x: number; y: number }> | null {

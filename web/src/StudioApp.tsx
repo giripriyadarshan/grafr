@@ -800,7 +800,7 @@ export function StudioApp() {
   const handleInstallShapeTemplate = useCallback(
     async (req: InstallShapeTemplateRequest) => {
       await studioApi.installShapeTemplate(req);
-      scheduleRefresh({ shapes: true, plan: true });
+      scheduleRefresh({ graph: true, shapes: true, plan: true });
     },
     [scheduleRefresh],
   );
@@ -1015,8 +1015,8 @@ export function StudioApp() {
           });
           if (cancelled) return;
           laidOutEdgesRef.current = { view: 'flow', edges: result.cappedEdges };
-          setRfNodes(result.nodes);
-          setRfEdges(result.edges);
+          setRfNodes(applySparqlHighlightsToNodes(result.nodes, EMPTY_HIGHLIGHTED_IRIS, 3));
+          setRfEdges(decorateFlowEdges(result.cappedEdges as FlowEdge[], planRef.current, mode));
           setLayoutMeta({
             truncated: result.truncated,
             hiddenNodeCount: result.hiddenNodeCount,
@@ -1067,8 +1067,10 @@ export function StudioApp() {
         });
         if (cancelled) return;
         laidOutEdgesRef.current = { view: 'hierarchy', edges: result.cappedEdges };
-        setRfNodes(result.nodes);
-        setRfEdges(result.edges);
+        setRfNodes(
+          applySparqlHighlightsToNodes(result.nodes, highlightedIrisRef.current, hierarchy.level),
+        );
+        setRfEdges(decorateC4Edges(result.cappedEdges, planRef.current, mode));
         setLayoutMeta({
           truncated: result.truncated,
           hiddenNodeCount: result.hiddenNodeCount,

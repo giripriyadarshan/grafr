@@ -152,6 +152,7 @@ async fn serve_embeds_production_studio_spa_bundle_immutable_assets_and_operates
         );
     }
 
+    let mut combined_css = String::new();
     for css_path in &stylesheet_hrefs {
         let css_res = client
             .get(format!("{base}{css_path}"))
@@ -183,10 +184,16 @@ async fn serve_embeds_production_studio_spa_bundle_immutable_assets_and_operates
         );
         let css_body = css_res.text().await.expect("read CSS body");
         assert!(
-            css_body.contains(".react-flow") && css_body.contains(".c4-node-card"),
-            "embedded CSS bundle must include both @xyflow/react and Grafr Studio styles"
+            !css_body.trim().is_empty(),
+            "embedded CSS asset {css_path} must be non-empty"
         );
+        combined_css.push_str(&css_body);
+        combined_css.push('\n');
     }
+    assert!(
+        combined_css.contains(".react-flow") && combined_css.contains(".c4-node-card"),
+        "embedded CSS bundle must include both @xyflow/react and Grafr Studio styles"
+    );
 
     // Extensionless client-side SPA routes fall back to embedded `index.html`, whereas missing `/assets/*` 404s.
     let fallback_res = client
