@@ -8,7 +8,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::{
@@ -180,7 +180,7 @@ struct SharedDaemonState {
     port: u16,
     token: String,
     started_at: Instant,
-    store: Mutex<Option<GrafrStore>>,
+    store: RwLock<Option<GrafrStore>>,
     indexer: Arc<dyn WorktreeIndexer>,
     mcp_stdio_handler: Option<McpStdioHandler>,
     needs_initial_index: AtomicBool,
@@ -189,6 +189,7 @@ struct SharedDaemonState {
     events_tx: broadcast::Sender<ControlPlaneEvent>,
     event_seq: AtomicU64,
     cached_verification: Mutex<CachedVerificationSummary>,
+    verification_generation: AtomicU64,
     watcher_running: AtomicBool,
     watcher_dirty: AtomicBool,
     watcher_pending_paths: Mutex<BTreeSet<PathBuf>>,
@@ -269,6 +270,44 @@ impl DaemonHandle {
             .cached_verification
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = summary;
+        self.state
+            .verification_generation
+            .fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Returns the monotonic counter incremented every time `set_cached_verification` runs.
+    pub fn verification_generation(&self) -> u64 {
+        self.state.verification_generation.load(Ordering::SeqCst)
+    }
+
+    /// Acquires shared in-process read access to the daemon's `GrafrStore`, dropping the read
+    /// guard and upgrading to a write lock only when initial indexing or canonical graph reload
+    /// is required, using a caller-specified error type `E`.
+    pub fn with_store_read_typed<R, E>(
+        &self,
+        ensure_indexed: bool,
+        map_daemon_err: impl FnOnce(String) -> E,
+        f: impl FnOnce(&GrafrStore) -> Result<R, E>,
+    ) -> Result<R, E> {
+        self.state.activity.touch();
+        match with_state_store_read_typed(&self.state, ensure_indexed, f) {
+            Ok(val) => Ok(val),
+            Err(StoreReadErr::ShuttingDown) => {
+                Err(map_daemon_err("daemon is shutting down".to_string()))
+            }
+            Err(StoreReadErr::Sync(msg)) => Err(map_daemon_err(msg)),
+            Err(StoreReadErr::Inner(err)) => Err(err),
+        }
+    }
+
+    /// Acquires shared in-process read access to the daemon's `GrafrStore`, optionally running
+    /// initial/branch-reload indexing under a write lock first.
+    pub fn with_store_read<R>(
+        &self,
+        ensure_indexed: bool,
+        f: impl FnOnce(&GrafrStore) -> Result<R, String>,
+    ) -> Result<R, String> {
+        self.with_store_read_typed(ensure_indexed, |err| err, f)
     }
 
     /// Acquires exclusive in-process access to the daemon's `GrafrStore`, optionally running
@@ -280,7 +319,7 @@ impl DaemonHandle {
         f: impl FnOnce(&GrafrStore) -> Result<R, E>,
     ) -> Result<R, E> {
         self.state.activity.touch();
-        let guard = self.state.store.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = self.state.store.write().unwrap_or_else(|p| p.into_inner());
         let Some(store) = guard.as_ref() else {
             return Err(map_daemon_err("daemon is shutting down".to_string()));
         };
@@ -303,6 +342,58 @@ impl DaemonHandle {
     ) -> Result<R, String> {
         self.with_store_typed(ensure_indexed, |err| err, f)
     }
+}
+
+enum StoreReadErr<E> {
+    ShuttingDown,
+    Sync(String),
+    Inner(E),
+}
+
+fn with_state_store_read_typed<R, E>(
+    state: &SharedDaemonState,
+    ensure_indexed: bool,
+    f: impl FnOnce(&GrafrStore) -> Result<R, E>,
+) -> Result<R, StoreReadErr<E>> {
+    for _ in 0..2 {
+        {
+            let guard = state.store.read().unwrap_or_else(|p| p.into_inner());
+            let Some(store) = guard.as_ref() else {
+                return Err(StoreReadErr::ShuttingDown);
+            };
+            let needs_sync = (ensure_indexed && state.needs_initial_index.load(Ordering::SeqCst))
+                || store.canonical_files_changed_on_disk();
+            if !needs_sync {
+                return f(store).map_err(StoreReadErr::Inner);
+            }
+        }
+        // Drop read guard before acquiring write lock to avoid deadlock.
+        let guard = state.store.write().unwrap_or_else(|p| p.into_inner());
+        let Some(store) = guard.as_ref() else {
+            return Err(StoreReadErr::ShuttingDown);
+        };
+        if ensure_indexed {
+            ensure_initial_index(state, store).map_err(StoreReadErr::Sync)?;
+        } else if store.canonical_files_changed_on_disk() {
+            store
+                .reload_canonical_graphs()
+                .map_err(|err| StoreReadErr::Sync(err.to_string()))?;
+        }
+        // Drop write guard before re-acquiring read lock on the next iteration.
+    }
+
+    let guard = state.store.write().unwrap_or_else(|p| p.into_inner());
+    let Some(store) = guard.as_ref() else {
+        return Err(StoreReadErr::ShuttingDown);
+    };
+    if ensure_indexed {
+        ensure_initial_index(state, store).map_err(StoreReadErr::Sync)?;
+    } else if store.canonical_files_changed_on_disk() {
+        store
+            .reload_canonical_graphs()
+            .map_err(|err| StoreReadErr::Sync(err.to_string()))?;
+    }
+    f(store).map_err(StoreReadErr::Inner)
 }
 
 fn emit_daemon_event(
@@ -446,7 +537,7 @@ async fn run_worktree_daemon_inner(
         port: bound_port,
         token,
         started_at: Instant::now(),
-        store: Mutex::new(Some(store)),
+        store: RwLock::new(Some(store)),
         indexer,
         mcp_stdio_handler,
         needs_initial_index: AtomicBool::new(true),
@@ -455,6 +546,7 @@ async fn run_worktree_daemon_inner(
         events_tx,
         event_seq: AtomicU64::new(0),
         cached_verification: Mutex::new(CachedVerificationSummary::default()),
+        verification_generation: AtomicU64::new(0),
         watcher_running: AtomicBool::new(false),
         watcher_dirty: AtomicBool::new(false),
         watcher_pending_paths: Mutex::new(BTreeSet::new()),
@@ -591,7 +683,7 @@ async fn run_worktree_daemon_inner(
     // `lock_file` (releasing `.grafr/daemon.lock`).
     let close_state = Arc::clone(&state);
     let _ = tokio::task::spawn_blocking(move || {
-        let mut guard = close_state.store.lock().unwrap_or_else(|p| p.into_inner());
+        let mut guard = close_state.store.write().unwrap_or_else(|p| p.into_inner());
         if let Some(store) = guard.take() {
             let _ = store.flush();
             drop(store);
@@ -969,7 +1061,7 @@ fn handle_watched_filesystem_batch(state: &SharedDaemonState, changed_paths: &[P
         return;
     }
 
-    let guard = state.store.lock().unwrap_or_else(|p| p.into_inner());
+    let guard = state.store.write().unwrap_or_else(|p| p.into_inner());
     let Some(store) = guard.as_ref() else {
         return;
     };
@@ -1002,22 +1094,7 @@ fn shutting_down_ipc_response() -> IpcResponse {
 fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcResponse, bool) {
     match request {
         IpcRequest::Status => {
-            let guard = state.store.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(store) = guard.as_ref() else {
-                return (shutting_down_ipc_response(), false);
-            };
-            if store.canonical_files_changed_on_disk()
-                && let Err(err) = store.reload_canonical_graphs()
-            {
-                return (
-                    IpcResponse::Error {
-                        code: "reload_failed".to_string(),
-                        message: err.to_string(),
-                    },
-                    false,
-                );
-            }
-            match store.quad_counts() {
+            match with_state_store_read_typed(state, false, |store| store.quad_counts()) {
                 Ok(counts) => (
                     IpcResponse::Ok {
                         payload: IpcPayload::DaemonStatus(DaemonStatusReport {
@@ -1032,7 +1109,15 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
                     },
                     false,
                 ),
-                Err(err) => (
+                Err(StoreReadErr::ShuttingDown) => (shutting_down_ipc_response(), false),
+                Err(StoreReadErr::Sync(message)) => (
+                    IpcResponse::Error {
+                        code: "reload_failed".to_string(),
+                        message,
+                    },
+                    false,
+                ),
+                Err(StoreReadErr::Inner(err)) => (
                     IpcResponse::Error {
                         code: "store_error".to_string(),
                         message: err.to_string(),
@@ -1051,7 +1136,7 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
                     false,
                 );
             }
-            let guard = state.store.lock().unwrap_or_else(|p| p.into_inner());
+            let guard = state.store.write().unwrap_or_else(|p| p.into_inner());
             let Some(store) = guard.as_ref() else {
                 return (shutting_down_ipc_response(), false);
             };
@@ -1089,7 +1174,7 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
                     false,
                 );
             }
-            let guard = state.store.lock().unwrap_or_else(|p| p.into_inner());
+            let guard = state.store.write().unwrap_or_else(|p| p.into_inner());
             let Some(store) = guard.as_ref() else {
                 return (shutting_down_ipc_response(), false);
             };
@@ -1124,27 +1209,24 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
             }
         }
         IpcRequest::QuerySparql { query, format } => {
-            let guard = state.store.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(store) = guard.as_ref() else {
-                return (shutting_down_ipc_response(), false);
-            };
-            if let Err(err) = ensure_initial_index(state, store) {
-                return (
-                    IpcResponse::Error {
-                        code: "index_failed".to_string(),
-                        message: err,
-                    },
-                    false,
-                );
-            }
-            match store.execute_query(&query, format) {
+            match with_state_store_read_typed(state, true, |store| {
+                store.execute_query(&query, format)
+            }) {
                 Ok(output) => (
                     IpcResponse::Ok {
                         payload: IpcPayload::QueryOutput { output },
                     },
                     false,
                 ),
-                Err(err) => (
+                Err(StoreReadErr::ShuttingDown) => (shutting_down_ipc_response(), false),
+                Err(StoreReadErr::Sync(message)) => (
+                    IpcResponse::Error {
+                        code: "index_failed".to_string(),
+                        message,
+                    },
+                    false,
+                ),
+                Err(StoreReadErr::Inner(err)) => (
                     IpcResponse::Error {
                         code: "query_failed".to_string(),
                         message: err.to_string(),
@@ -1154,7 +1236,7 @@ fn dispatch_ipc_request(state: &SharedDaemonState, request: IpcRequest) -> (IpcR
             }
         }
         IpcRequest::UpdateSparql { update } => {
-            let guard = state.store.lock().unwrap_or_else(|p| p.into_inner());
+            let guard = state.store.write().unwrap_or_else(|p| p.into_inner());
             let Some(store) = guard.as_ref() else {
                 return (shutting_down_ipc_response(), false);
             };
@@ -1458,4 +1540,112 @@ fn generate_cryptographic_token() -> Result<String, std::io::Error> {
         hex.push_str(&format!("{b:02x}"));
     }
     Ok(hex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Condvar;
+
+    struct NoopIndexer;
+
+    impl WorktreeIndexer for NoopIndexer {
+        fn index_worktree(
+            &self,
+            _worktree_root: &Path,
+            _store: &GrafrStore,
+        ) -> Result<IndexSummary, String> {
+            Ok(IndexSummary::default())
+        }
+    }
+
+    fn make_test_handle(worktree_root: &Path) -> DaemonHandle {
+        let store = GrafrStore::open_worktree(worktree_root).expect("open store");
+        let (shutdown_tx, _) = watch::channel(false);
+        let (events_tx, _) = broadcast::channel(16);
+        let state = Arc::new(SharedDaemonState {
+            worktree_root: worktree_root.to_path_buf(),
+            socket_path: worktree_root.join(".grafr/daemon.sock"),
+            pid: std::process::id(),
+            port: 0,
+            token: "test-token".to_string(),
+            started_at: Instant::now(),
+            store: RwLock::new(Some(store)),
+            indexer: Arc::new(NoopIndexer),
+            mcp_stdio_handler: None,
+            needs_initial_index: AtomicBool::new(false),
+            activity: Arc::new(ActivityTracker::new(Duration::from_secs(60), true)),
+            shutdown_tx,
+            events_tx,
+            event_seq: AtomicU64::new(0),
+            cached_verification: Mutex::new(CachedVerificationSummary::default()),
+            verification_generation: AtomicU64::new(0),
+            watcher_running: AtomicBool::new(false),
+            watcher_dirty: AtomicBool::new(false),
+            watcher_pending_paths: Mutex::new(BTreeSet::new()),
+        });
+        DaemonHandle { state }
+    }
+
+    #[test]
+    fn with_store_read_allows_concurrent_readers_and_reloads_on_change() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let handle = make_test_handle(dir.path());
+
+        let sync_pair = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let mut threads = Vec::new();
+        for _ in 0..2 {
+            let h = handle.clone();
+            let pair = Arc::clone(&sync_pair);
+            threads.push(std::thread::spawn(move || {
+                h.with_store_read(false, |store| {
+                    let _ = store.quad_counts().map_err(|err| err.to_string())?;
+                    let (lock, cvar) = &*pair;
+                    let mut inside = lock.lock().expect("lock inside");
+                    *inside += 1;
+                    cvar.notify_all();
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while *inside < 2 {
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        if rem.is_zero() {
+                            return Err("readers did not execute concurrently".to_string());
+                        }
+                        let (next, _) = cvar.wait_timeout(inside, rem).expect("wait_timeout");
+                        inside = next;
+                    }
+                    Ok(())
+                })
+            }));
+        }
+        for t in threads {
+            t.join()
+                .expect("reader thread panicked")
+                .expect("concurrent read failed");
+        }
+
+        // Slow path: canonical file change drops read guard, reloads under write guard, and reads.
+        let grafr_dir = dir.path().join(".grafr");
+        fs::create_dir_all(&grafr_dir).expect("mkdir .grafr");
+        fs::write(
+            grafr_dir.join("vocabulary.ttl"),
+            "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n<urn:grafr:concept:billing> a skos:Concept ; skos:prefLabel \"Billing\" .\n",
+        )
+        .expect("write vocabulary.ttl");
+
+        let vocab_count = handle
+            .with_store_read(false, |store| {
+                store
+                    .count_graph_quads(crate::iri::GraphKind::Vocabulary)
+                    .map_err(|err| err.to_string())
+            })
+            .expect("slow-path reload read");
+        assert_eq!(vocab_count, 2);
+
+        // verification_generation increments on each set_cached_verification call.
+        assert_eq!(handle.verification_generation(), 0);
+        handle.set_cached_verification(CachedVerificationSummary::default());
+        assert_eq!(handle.verification_generation(), 1);
+        handle.set_cached_verification(CachedVerificationSummary::default());
+        assert_eq!(handle.verification_generation(), 2);
+    }
 }

@@ -1,9 +1,12 @@
 //! Five-Graph Oxigraph quadstore wrapper with write-through canonical RDF serialization.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use grafr_kernel::sparql_guard::{
     SparqlGuardViolation, UpdateOperationSummary, UpdateWriteTarget, validate_update_operations,
@@ -78,12 +81,36 @@ pub struct GraphQuadCounts {
     pub desired: usize,
 }
 
+/// Monotonic per-graph mutation generation counters across the five Named Graphs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct GraphGenerations {
+    pub ontology: u64,
+    pub vocabulary: u64,
+    pub actual: u64,
+    pub semantic: u64,
+    pub desired: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CanonicalFileStamp {
+    len: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    digest: blake3::Hash,
+}
+
 /// Exclusive daemon-owned Oxigraph quadstore paired with write-through `.grafr/` persistence.
 pub struct GrafrStore {
     grafr_dir: PathBuf,
     store: Store,
-    last_canonical_digests: Mutex<BTreeMap<PathBuf, blake3::Hash>>,
+    last_canonical_stamps: RwLock<BTreeMap<PathBuf, CanonicalFileStamp>>,
     cached_actual_quad_count: Mutex<Option<usize>>,
+    cached_actual_digest: Mutex<Option<[u8; 32]>>,
+    gen_ontology: AtomicU64,
+    gen_vocabulary: AtomicU64,
+    gen_actual: AtomicU64,
+    gen_semantic: AtomicU64,
+    gen_desired: AtomicU64,
 }
 
 impl GrafrStore {
@@ -98,11 +125,77 @@ impl GrafrStore {
         let this = Self {
             grafr_dir,
             store,
-            last_canonical_digests: Mutex::new(BTreeMap::new()),
+            last_canonical_stamps: RwLock::new(BTreeMap::new()),
             cached_actual_quad_count: Mutex::new(None),
+            cached_actual_digest: Mutex::new(None),
+            gen_ontology: AtomicU64::new(0),
+            gen_vocabulary: AtomicU64::new(0),
+            gen_actual: AtomicU64::new(0),
+            gen_semantic: AtomicU64::new(0),
+            gen_desired: AtomicU64::new(0),
         };
         this.reload_canonical_graphs()?;
         Ok(this)
+    }
+
+    fn bump_generation(&self, kind: GraphKind) {
+        let counter = match kind {
+            GraphKind::Ontology => &self.gen_ontology,
+            GraphKind::Vocabulary => &self.gen_vocabulary,
+            GraphKind::Actual => &self.gen_actual,
+            GraphKind::Semantic => &self.gen_semantic,
+            GraphKind::Desired => &self.gen_desired,
+        };
+        counter.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Returns a snapshot of the monotonic per-graph generation counters.
+    pub fn graph_generations(&self) -> GraphGenerations {
+        GraphGenerations {
+            ontology: self.gen_ontology.load(Ordering::SeqCst),
+            vocabulary: self.gen_vocabulary.load(Ordering::SeqCst),
+            actual: self.gen_actual.load(Ordering::SeqCst),
+            semantic: self.gen_semantic.load(Ordering::SeqCst),
+            desired: self.gen_desired.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Returns the most recently recorded in-memory BLAKE3 digest for `urn:grafr:graph:actual`.
+    pub fn cached_actual_quads_digest(&self) -> Option<[u8; 32]> {
+        *self
+            .cached_actual_digest
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Returns `true` in O(1) when the specified Named Graph contains zero quads.
+    pub fn is_graph_empty(&self, kind: GraphKind) -> Result<bool, StoreError> {
+        let graph_ref = GraphNameRef::NamedNode(NamedNodeRef::new_unchecked(kind.iri()));
+        match self
+            .store
+            .quads_for_pattern(None, None, None, Some(graph_ref))
+            .next()
+        {
+            None => Ok(true),
+            Some(Ok(_)) => Ok(false),
+            Some(Err(err)) => Err(StoreError::Storage(err)),
+        }
+    }
+
+    /// Streams every quad in `kind` directly from Oxigraph without sorting or allocating a `Vec<Quad>`.
+    pub fn for_each_graph_quad(
+        &self,
+        kind: GraphKind,
+        mut f: impl FnMut(Quad) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let graph_ref = GraphNameRef::NamedNode(NamedNodeRef::new_unchecked(kind.iri()));
+        for item in self
+            .store
+            .quads_for_pattern(None, None, None, Some(graph_ref))
+        {
+            f(item?)?;
+        }
+        Ok(())
     }
 
     /// Returns `true` when any Git-tracked canonical RDF file under `.grafr/` (`ontology.ttl`,
@@ -110,19 +203,60 @@ impl GrafrStore {
     /// most recently loaded or atomically written-through state (e.g., after `git switch`,
     /// `git pull`, or `git merge`).
     pub fn canonical_files_changed_on_disk(&self) -> bool {
-        let on_disk = compute_canonical_grafr_digests(&self.grafr_dir);
+        let current_files = list_canonical_grafr_files(&self.grafr_dir);
         let recorded = self
-            .last_canonical_digests
-            .lock()
+            .last_canonical_stamps
+            .read()
             .unwrap_or_else(|p| p.into_inner());
-        on_disk != *recorded
+        if current_files.len() != recorded.len() {
+            return true;
+        }
+        let now = SystemTime::now();
+        for (rel, (abs_path, meta)) in current_files {
+            let Some(prev) = recorded.get(&rel) else {
+                return true;
+            };
+            let (len, mtime_opt, modified_opt) = metadata_len_mtime(&meta);
+            if len != prev.len {
+                return true;
+            }
+            let Some((mtime_secs, mtime_nanos)) = mtime_opt else {
+                let Ok(bytes) = fs::read(&abs_path) else {
+                    return true;
+                };
+                if blake3::hash(&bytes) != prev.digest {
+                    return true;
+                }
+                continue;
+            };
+            if mtime_secs != prev.mtime_secs || mtime_nanos != prev.mtime_nanos {
+                return true;
+            }
+            let needs_hash = (mtime_secs == 0 && mtime_nanos == 0)
+                || match modified_opt {
+                    None => true,
+                    Some(mtime_sys) => match now.duration_since(mtime_sys) {
+                        Ok(age) => age <= Duration::from_secs(2),
+                        Err(_) => true,
+                    },
+                };
+            if needs_hash {
+                let Ok(bytes) = fs::read(&abs_path) else {
+                    return true;
+                };
+                if blake3::hash(&bytes) != prev.digest {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn record_canonical_digests(&self) {
-        let on_disk = compute_canonical_grafr_digests(&self.grafr_dir);
+        let on_disk = compute_canonical_grafr_stamps(&self.grafr_dir);
         *self
-            .last_canonical_digests
-            .lock()
+            .last_canonical_stamps
+            .write()
             .unwrap_or_else(|p| p.into_inner()) = on_disk;
     }
 
@@ -371,16 +505,38 @@ impl GrafrStore {
         let post_semantic = collect_tx_graph_quads(&tx, GraphKind::Semantic)?;
         let post_desired = collect_tx_graph_quads(&tx, GraphKind::Desired)?;
 
+        let ontology_changed = post_ontology != snap_ontology;
+        let actual_changed = post_actual_digest != pre_actual_digest;
+        let vocabulary_changed = post_vocabulary != snap_vocabulary;
+        let semantic_changed = post_semantic != snap_semantic;
+        let desired_changed = post_desired != snap_desired;
+
         tx.commit()?;
 
+        if ontology_changed {
+            self.bump_generation(GraphKind::Ontology);
+        }
+        if actual_changed {
+            self.bump_generation(GraphKind::Actual);
+        }
+        if vocabulary_changed {
+            self.bump_generation(GraphKind::Vocabulary);
+        }
+        if semantic_changed {
+            self.bump_generation(GraphKind::Semantic);
+        }
+        if desired_changed {
+            self.bump_generation(GraphKind::Desired);
+        }
+
         let write_res: Result<(), StoreError> = (|| {
-            if post_vocabulary != snap_vocabulary {
+            if vocabulary_changed {
                 self.write_through_vocabulary(&post_vocabulary)?;
             }
-            if post_semantic != snap_semantic {
+            if semantic_changed {
                 self.write_through_semantic(&post_semantic)?;
             }
-            if post_desired != snap_desired {
+            if desired_changed {
                 self.write_through_desired(&post_desired)?;
             }
             Ok(())
@@ -409,13 +565,18 @@ impl GrafrStore {
         self.grafr_dir.join("db").join("actual_quads.blake3")
     }
 
-    /// Removes the cached `urn:grafr:graph:actual` BLAKE3 digest file inside `.grafr/db/`.
+    /// Removes the cached `urn:grafr:graph:actual` BLAKE3 digest file inside `.grafr/db/`
+    /// and clears the in-memory digest cache.
     pub fn clear_actual_quads_digest(&self) {
         let _ = fs::remove_file(self.actual_digest_path());
+        *self
+            .cached_actual_digest
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     /// Atomically persists the BLAKE3 digest and quad count of `urn:grafr:graph:actual` inside
-    /// `.grafr/db/` (best-effort) and updates the in-memory actual quad count cache.
+    /// `.grafr/db/` (best-effort) and updates the in-memory actual quad count and digest caches.
     pub fn record_actual_quads_digest(&self, digest: &[u8; 32], count: usize) {
         let content = format!("{} {count}\n", blake3::Hash::from_bytes(*digest).to_hex());
         let _ = atomic_write_str(&self.actual_digest_path(), &content);
@@ -423,6 +584,10 @@ impl GrafrStore {
             .cached_actual_quad_count
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some(count);
+        *self
+            .cached_actual_digest
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(*digest);
     }
 
     /// Returns `true` when `.grafr/db/actual_quads.blake3` matches `(expected_digest, expected_count)`
@@ -474,6 +639,7 @@ impl GrafrStore {
             tx.insert(q.as_ref());
         }
         tx.commit()?;
+        self.bump_generation(kind);
         Ok(())
     }
 
@@ -551,6 +717,7 @@ impl GrafrStore {
                 }
             }
             tx.commit()?;
+            self.bump_generation(GraphKind::Actual);
         }
 
         *self
@@ -601,6 +768,9 @@ impl GrafrStore {
         if cleared_existing {
             let _ = self.store.flush();
         }
+        if cleared_existing || !quads.is_empty() {
+            self.bump_generation(GraphKind::Actual);
+        }
         if known_unique_in_actual || quads.is_empty() {
             *self
                 .cached_actual_quad_count
@@ -616,6 +786,10 @@ impl GrafrStore {
         &self,
         sparql_update: &str,
     ) -> Result<(), StoreError> {
+        let parsed = SparqlEvaluator::new()
+            .parse_update(sparql_update)
+            .map_err(|err| StoreError::SparqlParse(err.to_string()))?;
+
         *self
             .cached_actual_quad_count
             .lock()
@@ -640,10 +814,6 @@ impl GrafrStore {
             }
             Ok(())
         };
-
-        let parsed = SparqlEvaluator::new()
-            .parse_update(sparql_update)
-            .map_err(|err| StoreError::SparqlParse(err.to_string()))?;
 
         if let Err(err) = parsed.on_store(&self.store).execute() {
             let _ = restore_all();
@@ -692,6 +862,7 @@ impl GrafrStore {
             }
         }
 
+        self.bump_generation(GraphKind::Actual);
         Ok(())
     }
 
@@ -954,12 +1125,23 @@ fn spargebra_graph_target(target: &GraphTarget) -> UpdateWriteTarget<'_> {
     }
 }
 
-fn compute_canonical_grafr_digests(grafr_dir: &Path) -> BTreeMap<PathBuf, blake3::Hash> {
+fn metadata_len_mtime(meta: &fs::Metadata) -> (u64, Option<(u64, u32)>, Option<SystemTime>) {
+    let modified = meta.modified().ok();
+    let mtime = modified.and_then(|t| {
+        let dur = t.duration_since(UNIX_EPOCH).ok()?;
+        Some((dur.as_secs(), dur.subsec_nanos()))
+    });
+    (meta.len(), mtime, modified)
+}
+
+fn list_canonical_grafr_files(grafr_dir: &Path) -> BTreeMap<PathBuf, (PathBuf, fs::Metadata)> {
     let mut map = BTreeMap::new();
     for rel in ["ontology.ttl", "vocabulary.ttl", "desired.trig"] {
         let p = grafr_dir.join(rel);
-        if let Ok(bytes) = fs::read(&p) {
-            map.insert(PathBuf::from(rel), blake3::hash(&bytes));
+        if let Ok(meta) = fs::metadata(&p)
+            && meta.is_file()
+        {
+            map.insert(PathBuf::from(rel), (p, meta));
         }
     }
     let semantic_dir = grafr_dir.join("semantic");
@@ -969,9 +1151,35 @@ fn compute_canonical_grafr_digests(grafr_dir: &Path) -> BTreeMap<PathBuf, blake3
             if path.extension().and_then(|s| s.to_str()) == Some("trig")
                 && let Some(fname) = path.file_name().and_then(|s| s.to_str())
                 && !fname.starts_with(".tmp")
-                && let Ok(bytes) = fs::read(&path)
+                && let Ok(meta) = fs::metadata(&path)
+                && meta.is_file()
             {
-                map.insert(Path::new("semantic").join(fname), blake3::hash(&bytes));
+                map.insert(Path::new("semantic").join(fname), (path, meta));
+            }
+        }
+    }
+    map
+}
+
+fn compute_canonical_grafr_stamps(grafr_dir: &Path) -> BTreeMap<PathBuf, CanonicalFileStamp> {
+    let mut map = BTreeMap::new();
+    for (rel, (abs_path, _)) in list_canonical_grafr_files(grafr_dir) {
+        if let Ok(mut file) = File::open(&abs_path)
+            && let Ok(meta) = file.metadata()
+        {
+            let mut bytes = Vec::new();
+            if file.read_to_end(&mut bytes).is_ok() {
+                let (len, mtime_opt, _) = metadata_len_mtime(&meta);
+                let (mtime_secs, mtime_nanos) = mtime_opt.unwrap_or((0, 0));
+                map.insert(
+                    rel,
+                    CanonicalFileStamp {
+                        len,
+                        mtime_secs,
+                        mtime_nanos,
+                        digest: blake3::hash(&bytes),
+                    },
+                );
             }
         }
     }
@@ -1133,5 +1341,215 @@ fn format_results_turtle(results: QueryResults<'_>) -> Result<String, StoreError
         _ => Err(StoreError::OutputFormat(
             "Turtle output format is only valid for CONSTRUCT or DESCRIBE queries".to_string(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::iri::{RDF_TYPE_IRI, gr_node};
+    use oxigraph::model::NamedNode;
+
+    fn sample_quad(kind: GraphKind, entity: &str, class_name: &str) -> Quad {
+        Quad::new(
+            NamedNode::new(entity).expect("entity iri"),
+            NamedNode::new(RDF_TYPE_IRI).expect("rdf:type"),
+            gr_node(class_name),
+            kind.named_node(),
+        )
+    }
+
+    #[test]
+    fn graph_generations_and_actual_digest_cache_track_mutations() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = GrafrStore::open_worktree(dir.path()).expect("open store");
+        let initial = store.graph_generations();
+
+        assert!(store.is_graph_empty(GraphKind::Desired).expect("empty"));
+        assert!(store.is_graph_empty(GraphKind::Actual).expect("empty"));
+        assert_eq!(store.cached_actual_quads_digest(), None);
+
+        // No-op replace on empty graph must not bump generation.
+        store
+            .replace_named_graph(GraphKind::Desired, &[])
+            .expect("noop replace");
+        assert_eq!(store.graph_generations().desired, initial.desired);
+
+        // Real replace bumps only the modified graph.
+        let q1 = sample_quad(GraphKind::Desired, "urn:grafr:entity:src/a.rs", "Module");
+        store
+            .replace_named_graph(GraphKind::Desired, std::slice::from_ref(&q1))
+            .expect("insert desired");
+        let after_desired = store.graph_generations();
+        assert_eq!(after_desired.desired, initial.desired + 1);
+        assert_eq!(after_desired.actual, initial.actual);
+        assert_eq!(after_desired.vocabulary, initial.vocabulary);
+        assert!(!store.is_graph_empty(GraphKind::Desired).expect("non-empty"));
+
+        // Identical replace must not bump generation.
+        store
+            .replace_named_graph(GraphKind::Desired, std::slice::from_ref(&q1))
+            .expect("idempotent replace");
+        assert_eq!(store.graph_generations().desired, after_desired.desired);
+
+        // Bulk replace actual + digest cache.
+        let a1 = sample_quad(GraphKind::Actual, "urn:grafr:entity:src/a.rs", "Module");
+        store
+            .bulk_replace_actual_graph(std::slice::from_ref(&a1))
+            .expect("bulk replace");
+        assert_eq!(store.graph_generations().actual, initial.actual + 1);
+        assert_eq!(store.cached_actual_quads_digest(), None);
+
+        let digest = [7u8; 32];
+        store.record_actual_quads_digest(&digest, 1);
+        assert_eq!(store.cached_actual_quads_digest(), Some(digest));
+
+        // Empty incremental diff must not bump generation or clear digest.
+        store
+            .apply_incremental_actual_diff(&[], &[], 1)
+            .expect("empty diff");
+        assert_eq!(store.graph_generations().actual, initial.actual + 1);
+        assert_eq!(store.cached_actual_quads_digest(), Some(digest));
+
+        // Non-empty incremental diff bumps generation and clears digest.
+        let a2 = sample_quad(GraphKind::Actual, "urn:grafr:entity:src/b.rs", "Module");
+        store
+            .apply_incremental_actual_diff(&[], &[&a2], 2)
+            .expect("incremental insert");
+        assert_eq!(store.graph_generations().actual, initial.actual + 2);
+        assert_eq!(store.cached_actual_quads_digest(), None);
+
+        // Confirmed SPARQL update bumps only the mutated graph.
+        let pre_update = store.graph_generations();
+        let update = format!(
+            "INSERT DATA {{ GRAPH <{}> {{ <urn:grafr:concept:orders> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2004/02/skos/core#Concept> . }} }}",
+            GraphKind::Vocabulary.iri()
+        );
+        store
+            .execute_confirmed_update(&update)
+            .expect("confirmed update");
+        let post_update = store.graph_generations();
+        assert_eq!(post_update.vocabulary, pre_update.vocabulary + 1);
+        assert_eq!(post_update.semantic, pre_update.semantic);
+        assert_eq!(post_update.desired, pre_update.desired);
+        assert_eq!(post_update.actual, pre_update.actual);
+
+        // Materialization update bumps actual.
+        let pre_mat = store.graph_generations();
+        let mat_update = format!(
+            "INSERT DATA {{ GRAPH <{}> {{ <urn:grafr:entity:src/c.rs> <{}> <{}Module> . }} }}",
+            GraphKind::Actual.iri(),
+            RDF_TYPE_IRI,
+            GR_NAMESPACE
+        );
+        store
+            .execute_actual_materialization_update(&mat_update)
+            .expect("materialization update");
+        assert_eq!(store.graph_generations().actual, pre_mat.actual + 1);
+
+        // Rejected materialization update rolls back without leaving cached digest/count bogus.
+        store.record_actual_quads_digest(&[9u8; 32], 3);
+        let bad_mat = format!(
+            "INSERT DATA {{ GRAPH <{}> {{ <urn:grafr:entity:src/bad.rs> <{}> <{}Module> . }} }}",
+            GraphKind::Ontology.iri(),
+            RDF_TYPE_IRI,
+            GR_NAMESPACE
+        );
+        assert!(
+            store
+                .execute_actual_materialization_update(&bad_mat)
+                .is_err()
+        );
+        assert_eq!(store.cached_actual_quads_digest(), None);
+
+        // Failed bulk replace with blank node does not bump.
+        let pre_bad_bulk = store.graph_generations().actual;
+        let blank_quad = Quad::new(
+            NamedOrBlankNode::BlankNode(oxigraph::model::BlankNode::default()),
+            NamedNode::new(RDF_TYPE_IRI).expect("rdf:type"),
+            gr_node("Module"),
+            GraphKind::Actual.named_node(),
+        );
+        assert!(store.bulk_replace_actual_graph(&[blank_quad]).is_err());
+        assert_eq!(store.graph_generations().actual, pre_bad_bulk);
+
+        // Empty bulk replace when already empty does not bump.
+        store.bulk_replace_actual_graph(&[]).expect("clear actual");
+        let after_clear = store.graph_generations().actual;
+        store.bulk_replace_actual_graph(&[]).expect("clear again");
+        assert_eq!(store.graph_generations().actual, after_clear);
+    }
+
+    #[test]
+    fn for_each_graph_quad_streams_exact_quads_without_sorting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = GrafrStore::open_worktree(dir.path()).expect("open store");
+        let q1 = sample_quad(GraphKind::Actual, "urn:grafr:entity:src/b.rs", "Module");
+        let q2 = sample_quad(GraphKind::Actual, "urn:grafr:entity:src/a.rs", "Module");
+        store
+            .bulk_replace_actual_graph(&[q1.clone(), q2.clone()])
+            .expect("bulk replace");
+
+        let mut streamed = Vec::new();
+        store
+            .for_each_graph_quad(GraphKind::Actual, |q| {
+                streamed.push(q);
+                Ok(())
+            })
+            .expect("stream quads");
+        streamed.sort_by(cmp_quads);
+        let mut expected = vec![q1, q2];
+        expected.sort_by(cmp_quads);
+        assert_eq!(streamed, expected);
+        assert!(
+            store
+                .for_each_graph_quad(GraphKind::Desired, |_| Ok(()))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn canonical_files_changed_on_disk_detects_rapid_same_length_rewrite() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let grafr_dir = dir.path().join(".grafr");
+        fs::create_dir_all(&grafr_dir).expect("mkdir .grafr");
+        let vocab_path = grafr_dir.join("vocabulary.ttl");
+
+        let first = "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n<urn:grafr:concept:a> a skos:Concept ; skos:prefLabel \"Alpha\" .\n";
+        let second = "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n<urn:grafr:concept:a> a skos:Concept ; skos:prefLabel \"Bravo\" .\n";
+        assert_eq!(first.len(), second.len());
+
+        fs::write(&vocab_path, first).expect("write first");
+        let store = GrafrStore::open_worktree(dir.path()).expect("open store");
+        assert!(!store.canonical_files_changed_on_disk());
+
+        // Overwrite within the same sub-second window with identical byte length.
+        fs::write(&vocab_path, second).expect("write second");
+        assert!(
+            store.canonical_files_changed_on_disk(),
+            "rapid same-length canonical rewrite must be detected via BLAKE3"
+        );
+
+        store.reload_canonical_graphs().expect("reload");
+        assert!(!store.canonical_files_changed_on_disk());
+
+        // Also verify stable (>2s old) files match with zero drift and detect new shard files.
+        let old_time = SystemTime::now() - Duration::from_secs(10);
+        File::options()
+            .write(true)
+            .open(&vocab_path)
+            .expect("open vocab")
+            .set_modified(old_time)
+            .expect("backdate mtime");
+        store.reload_canonical_graphs().expect("reload backdated");
+        assert!(!store.canonical_files_changed_on_disk());
+
+        let semantic_dir = grafr_dir.join("semantic");
+        fs::create_dir_all(&semantic_dir).expect("mkdir semantic");
+        // Temporary files starting with `.tmp` must be ignored.
+        fs::write(semantic_dir.join(".tmp_part.trig"), "").expect("write tmp");
+        assert!(!store.canonical_files_changed_on_disk());
+        fs::write(semantic_dir.join("src.trig"), "").expect("write shard");
+        assert!(store.canonical_files_changed_on_disk());
     }
 }
