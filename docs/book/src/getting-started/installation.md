@@ -74,7 +74,7 @@ Add the signed Pacman repository (see [`giripriyadarshan/arch-repo`](https://git
 
 ```sh
 curl -fsSL https://giripriyadarshan.github.io/arch-repo/public.gpg | sudo pacman-key --add -
-sudo pacman-key --lsign-key CED6C117CF32AC79EDBDF3193A34B258F6DA2BBB
+sudo pacman-key --lsign-key C0CD62BDFA1D478E12A9AE41EFC45376F3331ABD
 ```
 
 Add to `/etc/pacman.conf`:
