@@ -1,14 +1,66 @@
-# Grafr
+<div align="center">
 
-Local-first W3C semantic codebase graph, architectural control plane, and verification oracle for polyglot repositories and external coding agents.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/grafr-banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/grafr-banner-light.svg">
+  <img alt="Grafr — Local-first semantic codebase graph, architectural control plane, and verification oracle" src="docs/assets/grafr-banner-dark.svg" width="880">
+</picture>
 
-Grafr ships as a single native Rust binary combining:
-- Statically bundled two-pass `tree-sitter` extraction (`Rust`, `TypeScript`/`TSX`/`JavaScript`, `Python`, package manifests, and `SQL`) with explicit **Resolved** vs. **Heuristic** edge confidence.
-- Five epistemic W3C RDF 1.1 Named Graphs (`ontology`, `vocabulary`, `actual`, `semantic`, `desired`) backed by write-through, zero-blank-identifier Turtle/TriG files and a semantic 3-way Git merge driver (`grafr merge-driver`).
-- An auto-spawned per-worktree background daemon isolating local Oxigraph/RocksDB caches, live file/branch synchronization, authenticated loopback HTTP/WebSocket APIs, and `stdio` + `/mcp` Streamable HTTP MCP endpoints.
-- A three-stage verification gate (**Governance Artifact** integrity, SHACL + **Change Plan** **Semantic Gate**, and trusted **Behavioral Gate**) alongside an embedded C4 hierarchical visual studio.
+<p><strong>Verifiable architectural ground truth and tamper-proof verification oracle for coding agents — with an embedded C4 visual studio for humans.</strong></p>
+
+<p>
+  <a href="https://github.com/giripriyadarshan/grafr/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/giripriyadarshan/grafr/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white"></a>
+  <a href="https://github.com/giripriyadarshan/grafr/actions/workflows/formal-verify.yml"><img alt="Kani Proofs" src="https://img.shields.io/github/actions/workflow/status/giripriyadarshan/grafr/formal-verify.yml?branch=main&label=Kani%20Proofs&logo=rust&logoColor=white"></a>
+  <a href="https://github.com/giripriyadarshan/grafr/actions/workflows/security-audit.yml"><img alt="Security Audit" src="https://img.shields.io/github/actions/workflow/status/giripriyadarshan/grafr/security-audit.yml?branch=main&label=Security%20Audit&logo=dependabot&logoColor=white"></a>
+  <a href="https://crates.io/crates/grafr-cli"><img alt="crates.io" src="https://img.shields.io/crates/v/grafr-cli?logo=rust&logoColor=white"></a>
+  <a href="https://github.com/giripriyadarshan/grafr/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/giripriyadarshan/grafr?logo=github"></a>
+  <a href="https://grafr.giripriyadarshan.com/"><img alt="Documentation" src="https://img.shields.io/badge/docs-mdBook-0ea5e9?logo=mdbook&logoColor=white"></a>
+  <a href="LICENSE"><img alt="License: MITNC-1.0" src="https://img.shields.io/badge/license-MITNC--1.0-64748b"></a>
+</p>
+
+<p>
+  <a href="https://grafr.giripriyadarshan.com/">Documentation</a> &nbsp;·&nbsp;
+  <a href="#quickstart">Quickstart</a> &nbsp;·&nbsp;
+  <a href="#visual-graph-studio">Visual Studio</a> &nbsp;·&nbsp;
+  <a href="#connect-your-coding-agent">MCP for Agents</a> &nbsp;·&nbsp;
+  <a href="#how-it-works">How It Works</a> &nbsp;·&nbsp;
+  <a href="SECURITY.md">Security</a>
+</p>
+
+</div>
+
+---
+
+## Why Grafr?
+
+Coding agents navigate repositories by grep and heuristics — drifting across layer boundaries, inventing parallel abstractions, or even weakening tests and configs to pass. Meanwhile, hand-drawn architecture diagrams rot the day after they are written.
+
+> **Grafr never edits your source code.** External coding agents own code edits; Grafr owns the architectural specification, semantic context, and tamper-proof verification oracle.
+
+- **Deterministic polyglot graph** — Statically bundled two-pass `tree-sitter` extraction (`Rust`, `TypeScript`/`TSX`/`JavaScript`, `Python`, package manifests, and `SQL`) tags every edge as **Resolved** or **Heuristic**, materializes Architectural Roles, and links cross-language boundaries with **Contract Links**. Zero LLM tokens required.
+- **Tamper-proof agent control plane (MCP)** — Express pending work as typed **Change Plans** and standing rules as **SHACL Architectural Invariants**. Agents inspect context and run `verify_changes` over `stdio` or Streamable HTTP while Stage 1 Governance checks fail closed on unauthorized edits to rules or config.
+- **Git-native shared domain memory** — Five W3C RDF 1.1 Named Graphs persist as canonical, blank-node-free Turtle/TriG files, merged semantically across branches with `grafr merge-driver`. BLAKE3 **Interface Fingerprints** protect human-curated concepts from overwrite and flag drift automatically.
+- **Embedded Visual Graph Studio** — Compiled straight into the single Rust binary (`grafr serve`). Opens in plain-English **Explorer Mode** (capabilities, search, flow trace, blast-radius impact, change briefs) and switches to **Architect Mode** (SPARQL workbench, SHACL shapes, Change Plan authoring, live WebSocket updates).
+
+## Visual Graph Studio
+
+Below is **Grafr visualizing its own dogfooded repository** (`grafr serve`) — exploring curated business capabilities, `Verified` status badges, and the plain-English inspector directly from `.grafr/`:
+
+![Grafr Visual Graph Studio — Explorer Mode visualizing Grafr itself](docs/assets/studio-explorer.png)
+
+<details>
+<summary>View Architect Mode (Role / Layer lens, resolved edges & engineering drawers)</summary>
+<br>
+
+![Grafr Visual Graph Studio — Architect Mode Role / Layer view visualizing Grafr itself](docs/assets/studio-architect.png)
+
+</details>
+
+See the [Visual Graph Studio guide](https://grafr.giripriyadarshan.com/latest/guides/studio.html) for lenses, flow tracing, change-request briefs, and live WebSocket updates.
 
 ## Installation
+
+Grafr ships as a **single native Rust binary** — no database server, no Docker, and no external language toolchains.
 
 ```sh
 # macOS / Linux (Homebrew)
@@ -31,21 +83,101 @@ scoop bucket add giripriyadarshan https://github.com/giripriyadarshan/scoop-buck
 scoop install grafr
 ```
 
-Linux packages (`.deb` APT, `.rpm` DNF/Zypper, and Arch Linux Pacman repository / `PKGBUILD`) are also published on every release — see the [Installation guide](https://grafr.giripriyadarshan.com/latest/getting-started/installation.html).
+Signed Linux packages (`.deb` APT, `.rpm` DNF/Zypper, Arch Pacman), SLSA provenance checks (`gh attestation verify`), and pinned-version installs are documented in the [Installation guide](https://grafr.giripriyadarshan.com/latest/getting-started/installation.html).
 
 ## Quickstart
 
 ```sh
+# 1. Scaffold .grafr/, wire the semantic Git merge driver, and index your repo
 grafr init
-grafr serve
+
+# 2. Enforce a standing architectural boundary (or author an ephemeral Change Plan)
+grafr shapes add-template forbid-dependency --from src/billing --to-external cargo:sqlx
+git add .grafr .gitattributes && git commit -m "Initialize Grafr & billing boundary"
+
+# 3. Run the three-stage verification gate (Governance -> Semantic -> Behavioral)
 grafr verify --ci
-grafr mcp
+
+# 4. Explore the codebase visually in your browser
+grafr serve
 ```
+
+For a full walkthrough covering SPARQL queries, Change Plans, and catching a real violation, see the [Quickstart guide](https://grafr.giripriyadarshan.com/latest/getting-started/quickstart.html).
+
+## Connect Your Coding Agent
+
+Grafr exposes an MCP server over `stdio` (`grafr mcp`, which auto-starts the per-worktree daemon) and authenticated Streamable HTTP (`http://127.0.0.1:<port>/mcp`).
+
+**Codex CLI** (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.grafr]
+command = "grafr"
+args = ["mcp"]
+```
+
+**Gemini CLI** (`.gemini/settings.json`) / **Cursor** (`.cursor/mcp.json`):
+
+```json
+{ "mcpServers": { "grafr": { "command": "grafr", "args": ["mcp"] } } }
+```
+
+Any other MCP client works by registering a `stdio` server with command `grafr` and argument `mcp`.
+
+```mermaid
+flowchart LR
+    Plan["Human commits<br/>Change Plan & SHACL"] --> Read["Agent calls<br/>get_reconciliation_plan<br/>& get_semantic_context"]
+    Read --> Edit["Agent edits code &<br/>bind_change_operation"]
+    Edit --> Gate{"verify_changes<br/>3-Stage Gate"}
+    Gate -- "Diagnostics" --> Edit
+    Gate -- "Pass" --> Done["Human reviews &<br/>grafr plan complete"]
+```
+
+See [Connecting Coding Agents](https://grafr.giripriyadarshan.com/latest/guides/agents.html) and the [MCP Tools & Resources reference](https://grafr.giripriyadarshan.com/latest/reference/mcp.html) for all 7 tools, 3 resources, and `AGENTS.md` prompt instructions.
+
+## How It Works
+
+Each Git worktree gets its own auto-spawned loopback daemon that owns the disposable Oxigraph/RocksDB cache and atomically writes canonical RDF files back to `.grafr/`:
+
+```mermaid
+flowchart LR
+    CLI["CLI & stdio MCP<br/>(grafr query / verify / mcp)"] -->|".grafr/daemon.sock"| Daemon
+    HTTP["HTTP MCP Clients<br/>(Bearer token)"] -->|"/mcp"| Daemon
+    Browser["Browser<br/>Visual Graph Studio"] -->|"/ & /api/v1 (REST + WS)"| Daemon
+
+    subgraph Daemon["Per-Worktree Grafr Daemon (127.0.0.1)"]
+        Core["Live File Watcher · Tree-Sitter Indexer<br/>SHACL Engine · Verification Gates"]
+        Cache[("Oxigraph / RocksDB<br/>.grafr/db/ (cache)")]
+        Core <--> Cache
+    end
+
+    Daemon -->|"atomic write-through"| Files[".grafr/*.ttl & .grafr/semantic/*.trig<br/>(Git-tracked · semantic 3-way merge)"]
+```
+
+| Named Graph | Purpose | Owner | Stored In |
+| :--- | :--- | :--- | :--- |
+| `ontology` | Closed metamodel of entity kinds, roles, and relations | Humans *(Governance)* | `.grafr/ontology.ttl` |
+| `vocabulary` | Open SKOS **Domain Concepts** | Proposed (`inferred`) / Human (`curated`) | `.grafr/vocabulary.ttl` |
+| `actual` | Code Entities, relations, roles, and Contract Links | Indexer (automatic) | `.grafr/db/` *(gitignored)* |
+| `semantic` | **Semantic Bindings** with Interface Fingerprints | Enrichment, agents, curation | `.grafr/semantic/*.trig` |
+| `desired` | Ephemeral active **Change Plan** | Humans *(Governance)* | `.grafr/desired.trig` |
+
+### Security, Formal Verification & Dogfooding
+
+- **Formally verified policy kernel:** Pure HTTP/auth guards, SPARQL write isolation, path containment, governance integrity, curation protection, and 3-way RDF merge algebra live in the `#![forbid(unsafe_code)]`, zero-FFI [`crates/grafr-kernel`](crates/grafr-kernel/src/lib.rs) crate — verified by **31 Kani bounded model checking proofs** (blocking in CI) and **Stateright** explicit-state protocol models ([ADR-0008](docs/adr/0008-verified-zero-ffi-policy-kernel.md)).
+- **Defense in depth:** Loopback-only daemon with anti-DNS-rebinding checks and `0600` session tokens; external Behavioral Gate trust ledger (`grafr trust --yes`); OS-native keyring (`grafr secret`); and optional enrichment via local `ollama`, BYOK HTTP providers, or CLI-isolated local agents. See [SECURITY.md](SECURITY.md).
+- **Grafr dogfoods itself:** Inspect [`.grafr/`](.grafr/) in this repository — **24 curated SKOS Domain Concepts** across 7 top-level capabilities, **1,851 curated Semantic Bindings** across Rust/TypeScript/Python, and **54 SHACL `NodeShape` invariants** (including [`kernel-purity.shacl.ttl`](.grafr/shapes/kernel-purity.shacl.ttl)), gated on every PR via `grafr verify --ci` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ## Documentation
 
-- User guide & reference (mdBook): <https://grafr.giripriyadarshan.com/> — source in [docs/book/](./docs/book/); build locally with `mdbook serve docs/book --open`
-- Release & backport runbook: [docs/releasing.md](./docs/releasing.md)
-- Domain vocabulary: [GLOSSARY.md](./GLOSSARY.md)
-- Engineering blueprint: [BLUEPRINT.md](./BLUEPRINT.md)
-- Architectural Decision Records: [docs/adr/](./docs/adr/)
+| Topic | Link |
+| :--- | :--- |
+| Full User Guide (mdBook) | [grafr.giripriyadarshan.com](https://grafr.giripriyadarshan.com/) |
+| Architecture & Data Model | [Architecture](https://grafr.giripriyadarshan.com/latest/concepts/architecture.html) · [Data Model](https://grafr.giripriyadarshan.com/latest/concepts/data-model.html) · [Verification Gates](https://grafr.giripriyadarshan.com/latest/concepts/verification.html) |
+| Reference | [CLI](https://grafr.giripriyadarshan.com/latest/reference/cli.html) · [MCP Tools & Resources](https://grafr.giripriyadarshan.com/latest/reference/mcp.html) · [REST & WebSocket API](https://grafr.giripriyadarshan.com/latest/reference/rest-api.html) |
+| Guides | [Invariants (SHACL)](https://grafr.giripriyadarshan.com/latest/guides/invariants.html) · [Enrichment & Curation](https://grafr.giripriyadarshan.com/latest/guides/enrichment.html) · [Git Merging](https://grafr.giripriyadarshan.com/latest/guides/git.html) · [CI](https://grafr.giripriyadarshan.com/latest/guides/ci.html) |
+| Design & Project | [GLOSSARY.md](GLOSSARY.md) · [ADRs](docs/adr/) · [BLUEPRINT.md](BLUEPRINT.md) · [Releasing](docs/releasing.md) |
+
+## License
+
+Licensed under the **MIT + NO CLAUDE License (`MITNC-1.0`)**. See [LICENSE](LICENSE) for full terms and restrictions.
