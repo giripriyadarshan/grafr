@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 220" width="880" height="220" role="img" aria-labelledby="grafr-banner-light-title grafr-banner-light-desc">
+  <title id="grafr-banner-light-title">Grafr</title>
+  <desc id="grafr-banner-light-desc">Semantic codebase graph, architectural control plane, and verification oracle.</desc>
+  <defs>
+    <linearGradient id="bg-light" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="55%" stop-color="#f1f5f9"/>
+      <stop offset="100%" stop-color="#eef2f7"/>
+    </linearGradient>
+    <linearGradient id="border-light" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#cbd5e1"/>
+      <stop offset="60%" stop-color="#cbd5e1"/>
+      <stop offset="100%" stop-color="#0891b2" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="edge-ec-light" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#16a34a"/>
+      <stop offset="100%" stop-color="#0891b2"/>
+    </linearGradient>
+    <linearGradient id="edge-cb-light" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0891b2"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="edge-ba-light" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+    <radialGradient id="glow-emerald-light" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#16a34a" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#16a34a" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-cyan-light" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#0891b2" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#0891b2" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots-light" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#94a3b8" fill-opacity="0.32"/>
+    </pattern>
+    <clipPath id="card-clip-light">
+      <rect x="10" y="10" width="860" height="200" rx="18"/>
+    </clipPath>
+  </defs>
+
+  <!-- Card frame -->
+  <rect x="10" y="10" width="860" height="200" rx="18" fill="url(#bg-light)"/>
+  <g clip-path="url(#card-clip-light)">
+    <rect x="10" y="10" width="860" height="200" fill="url(#dots-light)"/>
+
+    <!-- Ambient semantic glows -->
+    <circle cx="152" cy="110" r="155" fill="url(#glow-emerald-light)"/>
+    <circle cx="790" cy="48" r="160" fill="url(#glow-cyan-light)"/>
+
+    <!-- Subtle right-side constellation motif -->
+    <g stroke="#94a3b8" stroke-width="1.25" stroke-opacity="0.45" fill="none">
+      <path d="M 730 34 L 786 68 L 844 38"/>
+      <path d="M 786 68 L 802 132 L 856 158"/>
+      <path d="M 744 178 L 802 132"/>
+      <path d="M 786 68 L 728 112"/>
+    </g>
+    <g fill-opacity="0.58">
+      <circle cx="730" cy="34" r="3" fill="#16a34a"/>
+      <circle cx="786" cy="68" r="4" fill="#0891b2"/>
+      <circle cx="844" cy="38" r="3" fill="#2563eb"/>
+      <circle cx="802" cy="132" r="3.5" fill="#d97706"/>
+      <circle cx="856" cy="158" r="2.5" fill="#2563eb"/>
+      <circle cx="744" cy="178" r="2.5" fill="#16a34a"/>
+      <circle cx="728" cy="112" r="2.5" fill="#64748b"/>
+    </g>
+
+    <!-- Subtle top accent bar -->
+    <rect x="10" y="10" width="860" height="2.5" fill="url(#edge-cb-light)" fill-opacity="0.65"/>
+  </g>
+  <rect x="10" y="10" width="860" height="200" rx="18" fill="none" stroke="url(#border-light)" stroke-width="1.5"/>
+
+  <!-- Geometric Grafr directed-graph emblem (centered around x=142, y=110) -->
+  <g transform="translate(142, 110)">
+    <circle cx="0" cy="0" r="64" fill="#ffffff" fill-opacity="0.82" stroke="#cbd5e1" stroke-width="1.5"/>
+    <polygon points="0,-54 47,-27 47,27 0,54 -47,27 -47,-27"
+             fill="#ffffff" fill-opacity="0.96"
+             stroke="#94a3b8" stroke-width="1.75" stroke-linejoin="round"/>
+
+    <!-- Directed semantic edges -->
+    <g fill="none" stroke-width="2.6" stroke-linecap="round">
+      <line x1="0" y1="-34" x2="29" y2="-16" stroke="url(#edge-ec-light)"/>
+      <line x1="0" y1="-34" x2="-29" y2="-16" stroke="#16a34a" stroke-opacity="0.85"/>
+      <line x1="-29" y1="-16" x2="0" y2="2" stroke="#0891b2" stroke-opacity="0.85"/>
+      <line x1="29" y1="-16" x2="0" y2="2" stroke="url(#edge-cb-light)"/>
+      <line x1="0" y1="2" x2="29" y2="24" stroke="url(#edge-ba-light)"/>
+      <line x1="0" y1="2" x2="-29" y2="24" stroke="#2563eb" stroke-opacity="0.85"/>
+      <line x1="-29" y1="24" x2="29" y2="24" stroke="#94a3b8" stroke-width="1.75" stroke-dasharray="3 4"/>
+    </g>
+
+    <!-- Five Named Graph / semantic nodes -->
+    <circle cx="0" cy="-34" r="9.5" fill="#ffffff" stroke="#16a34a" stroke-width="2.75"/>
+    <circle cx="0" cy="-34" r="3.6" fill="#16a34a"/>
+
+    <circle cx="-29" cy="-16" r="8" fill="#ffffff" stroke="#0891b2" stroke-width="2.4"/>
+    <circle cx="-29" cy="-16" r="2.8" fill="#0891b2"/>
+
+    <circle cx="29" cy="-16" r="8" fill="#ffffff" stroke="#0891b2" stroke-width="2.4"/>
+    <circle cx="29" cy="-16" r="2.8" fill="#0891b2"/>
+
+    <!-- Center nexus (verification core) -->
+    <circle cx="0" cy="2" r="12" fill="#0f172a" stroke="#2563eb" stroke-width="2.8"/>
+    <path d="M -4.2 2.2 L -1.2 5.2 L 4.8 -1.4" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <circle cx="-29" cy="24" r="8" fill="#ffffff" stroke="#2563eb" stroke-width="2.4"/>
+    <circle cx="-29" cy="24" r="2.8" fill="#2563eb"/>
+
+    <circle cx="29" cy="24" r="8.5" fill="#ffffff" stroke="#d97706" stroke-width="2.5"/>
+    <circle cx="29" cy="24" r="3.1" fill="#d97706"/>
+  </g>
+
+  <!-- Wordmark, subtitle & semantic pills -->
+  <g transform="translate(244, 0)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="0" y="99" font-size="62" font-weight="800" fill="#0f172a" letter-spacing="-2">Grafr</text>
+    <text x="2" y="132" font-size="16" font-weight="500" fill="#475569" letter-spacing="0.1">Local-first semantic codebase graph, control plane &amp; verification oracle</text>
+
+    <!-- Micro capability pills -->
+    <g transform="translate(2, 152)" font-size="11.5" font-weight="600">
+      <rect x="0" y="0" width="80" height="24" rx="12" fill="#ffffff" stroke="#16a34a" stroke-opacity="0.45" stroke-width="1"/>
+      <circle cx="15" cy="12" r="3.5" fill="#16a34a"/>
+      <text x="25" y="16" fill="#0f172a">RDF 1.1</text>
+
+      <rect x="90" y="0" width="76" height="24" rx="12" fill="#ffffff" stroke="#0891b2" stroke-opacity="0.45" stroke-width="1"/>
+      <circle cx="105" cy="12" r="3.5" fill="#0891b2"/>
+      <text x="115" y="16" fill="#0f172a">SHACL</text>
+
+      <rect x="176" y="0" width="64" height="24" rx="12" fill="#ffffff" stroke="#2563eb" stroke-opacity="0.45" stroke-width="1"/>
+      <circle cx="191" cy="12" r="3.5" fill="#2563eb"/>
+      <text x="201" y="16" fill="#0f172a">MCP</text>
+
+      <rect x="250" y="0" width="110" height="24" rx="12" fill="#ffffff" stroke="#d97706" stroke-opacity="0.45" stroke-width="1"/>
+      <circle cx="265" cy="12" r="3.5" fill="#d97706"/>
+      <text x="275" y="16" fill="#0f172a">Kani-Verified</text>
+    </g>
+  </g>
+</svg>
