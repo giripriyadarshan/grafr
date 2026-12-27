@@ -2,15 +2,17 @@
 
 ## Supported Versions
 
-During `0.x`, only the latest `0.<minor>` release line is actively maintained (with a brief
-overlap while stabilizing the next minor line). Starting at `1.0`, the latest two minor
-release lines receive security and critical bugfix backports. Older documentation versions
-remain hosted with an end-of-life (EOL) banner.
+Every released minor version receives security and CVE fixes for up to **2 years** from its
+initial release date. Only the latest minor line receives new features and general bugfixes;
+previous minor lines enter **Security / CVE fixes only** mode (feature EOL) for the remainder
+of their 2-year window, after which they reach full end-of-life (EOL). Older documentation
+versions remain hosted with an EOL banner.
 
 | Version | Supported |
 | :--- | :--- |
-| `0.1.x` / `release/0.1` | Yes (current `0.x` stable line) |
-| `main` | Yes (unreleased development) |
+| `0.2.x` / `release/0.2` | Active (features, bugfixes & security updates) |
+| `0.1.x` / `release/0.1` | Security / CVE fixes only (feature EOL; supported up to 2 years from `v0.1.0`, through Dec 2028) |
+| `main` | Active (unreleased development) |
 | `< 0.1` | No |
 
 ## Reporting a Vulnerability

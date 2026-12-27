@@ -1,10 +1,11 @@
-# Label-driven backport workflow for merged PRs targeting `main`.
+# Label-driven backport workflow for merged same-repo PRs targeting `main` (fork PRs are backported
+# manually via `git cherry-pick -x -S`).
 # Uses native `git cherry-pick -x` and `actions/checkout@v7` for SHA-256 Git compatibility.
 # NOTE: All untrusted event metadata is passed via `env:`, never interpolated into shell text.
 name: Backport
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed, labeled]
 
 permissions:

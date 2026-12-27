@@ -1,9 +1,9 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/grafr-banner-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/grafr-banner-light.svg">
-  <img alt="Grafr — Local-first semantic codebase graph, architectural control plane, and verification oracle" src="docs/assets/grafr-banner-dark.svg" width="880">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/giripriyadarshan/grafr/main/docs/assets/grafr-banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/giripriyadarshan/grafr/main/docs/assets/grafr-banner-light.svg">
+  <img alt="Grafr — Local-first semantic codebase graph, architectural control plane, and verification oracle" src="https://raw.githubusercontent.com/giripriyadarshan/grafr/main/docs/assets/grafr-banner-dark.svg" width="880">
 </picture>
 
 <p><strong>Verifiable architectural ground truth and tamper-proof verification oracle for coding agents — with an embedded C4 visual studio for humans.</strong></p>
@@ -15,7 +15,7 @@
   <a href="https://crates.io/crates/grafr-cli"><img alt="crates.io" src="https://img.shields.io/crates/v/grafr-cli?logo=rust&logoColor=white"></a>
   <a href="https://github.com/giripriyadarshan/grafr/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/giripriyadarshan/grafr?logo=github"></a>
   <a href="https://grafr.giripriyadarshan.com/"><img alt="Documentation" src="https://img.shields.io/badge/docs-mdBook-0ea5e9?logo=mdbook&logoColor=white"></a>
-  <a href="LICENSE"><img alt="License: MITNC-1.0" src="https://img.shields.io/badge/license-MITNC--1.0-64748b"></a>
+  <a href="https://github.com/giripriyadarshan/grafr/blob/main/LICENSE"><img alt="License: MITNC-1.0" src="https://img.shields.io/badge/license-MITNC--1.0-64748b"></a>
 </p>
 
 <p>
@@ -24,7 +24,7 @@
   <a href="#visual-graph-studio">Visual Studio</a> &nbsp;·&nbsp;
   <a href="#connect-your-coding-agent">MCP for Agents</a> &nbsp;·&nbsp;
   <a href="#how-it-works">How It Works</a> &nbsp;·&nbsp;
-  <a href="SECURITY.md">Security</a>
+  <a href="https://github.com/giripriyadarshan/grafr/blob/main/SECURITY.md">Security</a>
 </p>
 
 </div>
@@ -166,7 +166,7 @@ flowchart LR
 
 - **Formally verified policy kernel:** Pure HTTP/auth guards, SPARQL write isolation, path containment, governance integrity, curation protection, and 3-way RDF merge algebra live in the `#![forbid(unsafe_code)]`, zero-FFI [`crates/grafr-kernel`](crates/grafr-kernel/src/lib.rs) crate — verified by **31 Kani bounded model checking proofs** (blocking in CI) and **Stateright** explicit-state protocol models ([ADR-0008](docs/adr/0008-verified-zero-ffi-policy-kernel.md)).
 - **Defense in depth:** Loopback-only daemon with anti-DNS-rebinding checks and `0600` session tokens; external Behavioral Gate trust ledger (`grafr trust --yes`); OS-native keyring (`grafr secret`); and optional enrichment via local `ollama`, BYOK HTTP providers, or CLI-isolated local agents. See [SECURITY.md](SECURITY.md).
-- **Grafr dogfoods itself:** Inspect [`.grafr/`](.grafr/) in this repository — **24 curated SKOS Domain Concepts** across 7 top-level capabilities, **1,851 curated Semantic Bindings** across Rust/TypeScript/Python, and **54 SHACL `NodeShape` invariants** (including [`kernel-purity.shacl.ttl`](.grafr/shapes/kernel-purity.shacl.ttl)), gated on every PR via `grafr verify --ci` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+- **Grafr dogfoods itself:** Inspect [`.grafr/`](.grafr/) in this repository — **24 curated SKOS Domain Concepts** across 7 top-level capabilities, **1,814 curated Semantic Bindings** across Rust/TypeScript/Python, and **54 SHACL `NodeShape` invariants** (including [`kernel-purity.shacl.ttl`](.grafr/shapes/kernel-purity.shacl.ttl)), gated on every PR via `grafr verify --ci` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ## Documentation
 

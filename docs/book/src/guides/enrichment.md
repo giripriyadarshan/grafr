@@ -82,11 +82,21 @@ Nothing is sent to the provider during a dry run.
 ```sh
 grafr enrich --module src/billing        # one module (alias: --scope)
 grafr enrich --drifted-only              # only entities whose public interface changed
+grafr enrich --unmapped-only             # only entities without an existing Semantic Binding
+grafr enrich --include-tests             # include test, fixture, mock, benchmark, and example files
+grafr enrich --two-pass --batch-size 40  # lock a global capability tree before classifying batches
 grafr enrich --provider anthropic --yes  # skip interactive cost confirmation prompt
 grafr enrich --provider agy --yes        # run via local Antigravity CLI (CLI-only)
 grafr enrich --command "python3 ./scripts/enrich.py" --yes  # custom direct-argv CLI (no shell)
 grafr enrich --json                      # machine-readable report
 ```
+
+By default, test suites, fixtures, mocks, benchmarks, and example files are excluded from
+enrichment (pass `--include-tests` to include them). Large repositories are processed in batches
+of up to **60 Code Entities** (`--batch-size <N>` to override), and `--unmapped-only` lets you
+resume or finish remaining unbound entities incrementally. Passing `--two-pass` forces two-pass
+mode, where Pass 1 induces a locked global capability tree before Pass 2 classifies each batch
+against it.
 
 When using a paid external BYOK provider or any local CLI agent, Grafr prints the target and
 token/cost estimate and asks for confirmation before executing. In non-interactive shells, it

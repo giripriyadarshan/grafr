@@ -332,15 +332,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:8e2b99d1e20c79d349ca1e17acc52336" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-server/src/graph.rs#collect_shape_ttl_files> .
-	<urn:grafr:binding:03b22ae281911f855075e87f9c8118e1> a gr:SemanticBinding ;
-		rdfs:comment "Sample TypeScript telemetry class in the polyglot golden test fixture used to test frontend class extraction." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:cc64690d5017b3e1008e2211b2e0edac" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/src/telemetry.ts#BrowserTelemetry> .
 	<urn:grafr:binding:03cec85a694a838fce352b88d72fdbba> a gr:SemanticBinding ;
 		rdfs:comment "Adapts an RDF term value into the kernel's sortable ordering representation." ;
 		prov:generatedAtTime "2026-12-27T18:53:34Z"^^xsd:dateTime ;
@@ -1160,15 +1151,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:f3a5d469d5eecd8940a6879cf9a46210" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-test-support/src/lib.rs#WorktreeHandle::git> .
-	<urn:grafr:binding:103362d0ecee67c9bfd9593fbe1b5367> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust audit journal struct in the polyglot golden test fixture used to test Rust struct extraction." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:29d9a55bc3dad50788f3e248973fda3d" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/audit.rs#InHouseAuditJournal> .
 	<urn:grafr:binding:10475ddaa4b2b0167f1543a9694a525a> a gr:SemanticBinding ;
 		rdfs:comment "Returns the configured simulated provider identifier used by the fake AI provider in tests." ;
 		prov:generatedAtTime "2026-12-27T19:06:45Z"^^xsd:dateTime ;
@@ -1421,15 +1403,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:414cf2c21f9568096dee59fdb39dc881" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-core/src/store.rs#GrafrStore::write_through_desired> .
-	<urn:grafr:binding:13b55db3eccd1a692cf461fcacc0fc1a> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust audit insertion method in the polyglot golden test fixture used to test SQL DML contract linking." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:a8bd3c60a47003c7f91f3bd4a8c0bf43" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/repository.rs#OrderRepository::insert_audit_event> .
 	<urn:grafr:binding:13ddc9c8622b7e8a17bf5402a3821523> a gr:SemanticBinding ;
 		rdfs:comment "Resolves the filesystem path to the curated polyglot golden fixture directory for test setup." ;
 		prov:generatedAtTime "2026-12-27T19:27:56Z"^^xsd:dateTime ;
@@ -1484,15 +1457,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:83c586e8b85581b69b73c42307854fa3" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-extract/src/model.rs#ExtractedFile> .
-	<urn:grafr:binding:14d15bb2ef782f3939a0e1b2345e914b> a gr:SemanticBinding ;
-		rdfs:comment "Sample npm package manifest in the polyglot golden test fixture declaring React and HTTP client dependencies for extraction tests." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:b7456a9dead5705c77320aa27c86ba2c" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/package.json> .
 	<urn:grafr:binding:14d3839c5c66299fbf631b56a0382e9a> a gr:SemanticBinding ;
 		rdfs:comment "Test helper that extracts the numeric HTTP status code from a raw HTTP response string." ;
 		prov:generatedAtTime "2026-12-27T19:28:49Z"^^xsd:dateTime ;
@@ -1655,15 +1619,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:df9205a3735b8fbdd2632aec79c6386c" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-core/src/adapters.rs#DomainConceptProposal> .
-	<urn:grafr:binding:1687d97aed0fc2dc42b3ed91c1e35a86> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust crate root module in the polyglot golden test fixture tying together the fixture's backend submodules for extraction tests." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:202bfc1c0c8b55dc2beb0bf001afb311" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/lib.rs> .
 	<urn:grafr:binding:16b82f67349290b3cdddfe86a577865d> a gr:SemanticBinding ;
 		rdfs:comment "Integration test verifying that Python overloaded function extraction preserves the concrete implementation and its body call edges." ;
 		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
@@ -2231,15 +2186,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:026fed626c0afeee27bdf1333df7a5b0" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-core/src/store.rs#normalize_quads_into_graph> .
-	<urn:grafr:binding:21008f156fbbaf4dacda7b8603f01766> a gr:SemanticBinding ;
-		rdfs:comment "Defines a sample method for recording queue lag in the polyglot golden test fixture's Python worker." ;
-		prov:generatedAtTime "2026-12-27T19:27:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:8fa374f9f8f768ce06d3cb853c730dd2" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/worker/metrics.py#WorkerLagRecorder::record_worker_lag> .
 	<urn:grafr:binding:21106162d42c84b1e9c8795f8dbe8359> a gr:SemanticBinding ;
 		rdfs:comment "Validates that vocabulary and semantic triples contain no blank nodes and writes them to the knowledge store." ;
 		prov:generatedAtTime "2026-12-27T19:01:38Z"^^xsd:dateTime ;
@@ -2816,15 +2762,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:c3563c46a55cb2c2e0c83e029c50ce8e" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-semantic/src/curate.rs#parse_curation_state> .
-	<urn:grafr:binding:2ae1facb4be9f0d01eaa49f9564e0163> a gr:SemanticBinding ;
-		rdfs:comment "Sample SQL refunds table definition in the polyglot golden test fixture used to test database schema extraction." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:8f7258eb2a8ce39bef2ebbd5b1df5b19" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/migrations/001_init.sql#refunds> .
 	<urn:grafr:binding:2af40f5b54e4c8a8c6748c7f42b1cc39> a gr:SemanticBinding ;
 		rdfs:comment "Represents an intermediate structural relationship with its source, target, kind, and confidence level during relation filtering." ;
 		prov:generatedAtTime "2026-12-27T19:08:38Z"^^xsd:dateTime ;
@@ -3266,15 +3203,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:7e6f01ad9406a3941b34eb4b22716320" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-extract/src/languages/queries.rs#apply_custom_scm_queries> .
-	<urn:grafr:binding:3165bf246691d50dab6d4be9dbac8eed> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust compliance logging method in the polyglot golden test fixture used to test Rust method extraction." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:68cda256de2745db923b108a4ba49293" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/audit.rs#InHouseAuditJournal::append_compliance_frame> .
 	<urn:grafr:binding:319afe94d80c9ef576970ef9886a1cf2> a gr:SemanticBinding ;
 		rdfs:comment "Summarizes overall change plan convergence, including active state, satisfaction counts, and per-operation evaluation results." ;
 		prov:generatedAtTime "2026-12-27T19:07:55Z"^^xsd:dateTime ;
@@ -3860,15 +3788,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:dc119b194a478438ebe95e492232698d" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-semantic/src/cli_providers.rs#truncate_snippet> .
-	<urn:grafr:binding:3bb2a232299d3012f1d761ca1b76ef81> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust refund orchestration method in the polyglot golden test fixture used to test multi-target call and event resolution." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:8a5212e405add9db376612723f3d886c" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/billing.rs#BillingService::process_refund> .
 	<urn:grafr:binding:3bd10c3b8b9b799ffba8d430506fc45c> a gr:SemanticBinding ;
 		rdfs:comment "Constructs a deterministic canonical identifier for an external dependency symbol from its ecosystem, package, and optional symbol name." ;
 		prov:generatedAtTime "2026-12-27T18:53:00Z"^^xsd:dateTime ;
@@ -4229,15 +4148,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:cbf2ef4eb2517841431701ff15f66f1b" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-semantic/src/cli_providers.rs#CliAgentProvider::estimate_tokens> .
-	<urn:grafr:binding:423409f162823572c58ab46872824a83> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust order lookup method in the polyglot golden test fixture used to test cross-module repository call resolution." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:e3b735b5f4d13ce494aeb668ce889ebd" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/billing.rs#BillingService::load_order_detail> .
 	<urn:grafr:binding:42717b9364899fcc09ca224132745674> a gr:SemanticBinding ;
 		rdfs:comment "Checks whether a simulated verification mode permits governance edits during oracle model checking." ;
 		prov:generatedAtTime "2026-12-27T19:30:01Z"^^xsd:dateTime ;
@@ -4418,15 +4328,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:7ddf1ca19663405d160baa4a822dc189" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-core/src/store.rs#GrafrStore::reload_canonical_graphs> .
-	<urn:grafr:binding:47601d76d00a96fcf3dedfdb4dcd15fc> a gr:SemanticBinding ;
-		rdfs:comment "Specifies sample Python package dependencies (celery, httpx, pydantic) in the polyglot golden test fixture for manifest parsing tests." ;
-		prov:generatedAtTime "2026-12-27T19:27:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:7ecb4121d9d8743c15f30124f80b6825" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/worker/pyproject.toml> .
 	<urn:grafr:binding:47a61d445f1d033c909371bd778a4f22> a gr:SemanticBinding ;
 		rdfs:comment "Resolves the active daemon inactivity timeout by checking environment overrides before falling back to config file defaults." ;
 		prov:generatedAtTime "2026-12-27T18:50:13Z"^^xsd:dateTime ;
@@ -4850,15 +4751,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:5f892afd6ad3df2cd4de4b0a06bed9ba" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-server/src/graph.rs#SnapshotCacheKey> .
-	<urn:grafr:binding:50e095da690b2d3c77ce3352c65ea3ec> a gr:SemanticBinding ;
-		rdfs:comment "Sample SQL audit_events table definition in the polyglot golden test fixture used to test database schema extraction." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:0767983e874d45da975be8b54df06321" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/migrations/001_init.sql#audit_events> .
 	<urn:grafr:binding:513192e190414f321bae1d305d1aeea7> a gr:SemanticBinding ;
 		rdfs:comment "Summarizes how many proposed business concepts and semantic bindings were written versus skipped to protect curated records." ;
 		prov:generatedAtTime "2026-12-27T19:02:09Z"^^xsd:dateTime ;
@@ -5201,15 +5093,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:ffe91e73684e204ccfc6181f69399b38" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-core/src/store.rs#GraphGenerations> .
-	<urn:grafr:binding:5831f46a0f4e3e27ecc0f9f571a0596e> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust Cargo manifest in the polyglot golden test fixture declaring web, Kafka, serialization, and SQL dependencies for extraction tests." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:a165146e188147297fa354b71b759347" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/Cargo.toml> .
 	<urn:grafr:binding:58c48ae647fbae2dcf77dcaf45459cd9> a gr:SemanticBinding ;
 		rdfs:comment "Compares two graph names using the canonical hierarchy (DefaultGraph before NamedNode before BlankNode) to ensure reproducible graph ordering." ;
 		prov:generatedAtTime "2026-12-27T18:59:58Z"^^xsd:dateTime ;
@@ -5264,15 +5147,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:830f8124d1963880b017159e9496ff15" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/mcp_reconciliation.rs#mcp_cold_start_idle_keepalive_direct_entity_matching_and_plan_force_complete> .
-	<urn:grafr:binding:59f004b2d30a50a2fffda3df9caa97b8> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust database query method in the polyglot golden test fixture used to test SQL table contract linking." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:7459861f5e065ed0033256dec14d7d6b" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/repository.rs#OrderRepository::find_order> .
 	<urn:grafr:binding:5a10e3ba8eba318ec3525e90a8b67e32> a gr:SemanticBinding ;
 		rdfs:comment "Defines randomized seed inputs for generating semantic binding test cases with varying curation states and rationales." ;
 		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
@@ -5543,15 +5417,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:66f70165b4610957d26e2427b0ac59b8" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-server/src/explore.rs#load_worktree_invariants> .
-	<urn:grafr:binding:5ed411d93022fbae9a0b3c32734c367e> a gr:SemanticBinding ;
-		rdfs:comment "Sample TypeScript order data transfer interface in the polyglot golden test fixture used to verify frontend type extraction." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:a3ad3dee991dc5d0c8f0b93558d2e193" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/src/api/ordersClient.ts#OrderDto> .
 	<urn:grafr:binding:5ed9b7f053603c64127d4f111e3258df> a gr:SemanticBinding ;
 		rdfs:comment "Normalizes a target path hint into a consistent display string for conflict diagnostics." ;
 		prov:generatedAtTime "2026-12-27T18:53:00Z"^^xsd:dateTime ;
@@ -6299,15 +6164,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:bd37b5143f214c56662e146fcd82af78" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-server/src/lib.rs#ServerAdapters> .
-	<urn:grafr:binding:6ab5329d83f8e54ce4aa50c86980beeb> a gr:SemanticBinding ;
-		rdfs:comment "Simulates refund settlement reconciliation using RefundEventPayload in the polyglot golden test fixture." ;
-		prov:generatedAtTime "2026-12-27T19:27:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:47741dcaf99f46ad3c81cca549f24c9b" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/worker/reconciler.py#reconcile_refund_settlement> .
 	<urn:grafr:binding:6abc798dfb5f91897a3dc09287fde3d8> a gr:SemanticBinding ;
 		rdfs:comment "Provides the compiled built-in tree-sitter query used to locate Rust declarations and imports." ;
 		prov:generatedAtTime "2026-12-27T18:55:43Z"^^xsd:dateTime ;
@@ -6605,15 +6461,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:a635ad4ea3e1421e6498c90b9306bed6" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-kernel/src/enrichment_guard.rs#evaluate_enrichment_policy> .
-	<urn:grafr:binding:6faa8ef38a807d8e054858807bb412fc> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust database repository struct in the polyglot golden test fixture used to test SQLx persistence extraction." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:c9c389d0afd481f9e05e53ac8a11bb8c" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/repository.rs#OrderRepository> .
 	<urn:grafr:binding:6fad94f623c1408a4e65182c047febfd> a gr:SemanticBinding ;
 		rdfs:comment "Evaluates whether protected governance files in a worktree match either a blake3 baseline or a git commit baseline unless governance edits are explicitly allowed." ;
 		prov:generatedAtTime "2026-12-27T19:07:11Z"^^xsd:dateTime ;
@@ -7523,15 +7370,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:f8941b0a61d504e0761dd86b051cf539" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-verify/src/shacl_gate.rs#tests::filters_warning_and_info_severities_while_reporting_violations> .
-	<urn:grafr:binding:7da8f5d4d1ff7a0ff1aca2b3f4bb022e> a gr:SemanticBinding ;
-		rdfs:comment "Defines the sample HTTP router in the polyglot golden test fixture using Axum GET and POST routes to exercise route indexing." ;
-		prov:generatedAtTime "2026-12-27T19:27:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:2f029d669fc15e33a2bb014f5196fae2" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/routes.rs#build_api_router> .
 	<urn:grafr:binding:7e176219aa3cf4073f92c63f8d4e55e3> a gr:SemanticBinding ;
 		rdfs:comment "Determines the filesystem directory where child Rust submodules live relative to a given Rust source file." ;
 		prov:generatedAtTime "2026-12-27T18:57:04Z"^^xsd:dateTime ;
@@ -7640,15 +7478,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:303c685aba5ebcde706378ea15874258" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-server/src/spa.rs#tests::embedded_index_html_is_compiled_into_binary> .
-	<urn:grafr:binding:814695ff7de9944038cdb41f50acafa4> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust billing service struct in the polyglot golden test fixture used to test service-layer extraction." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:7a6a3873ff07c4bfddc28e049eddcde1" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/billing.rs#BillingService> .
 	<urn:grafr:binding:818e615873c038b114553ee00b2b272e> a gr:SemanticBinding ;
 		rdfs:comment "Integration test verifying that the entity source endpoint rejects path traversal and symlink escapes with HTTP 403." ;
 		prov:generatedAtTime "2026-12-27T19:28:49Z"^^xsd:dateTime ;
@@ -7883,15 +7712,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:9b31dca65a17176abbd11582a6b6055f" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-semantic/src/cli_providers.rs#tests::sample_estimated> .
-	<urn:grafr:binding:8623619a1a75d092b0258c1019f18246> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust database row struct in the polyglot golden test fixture used to test data model extraction." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:c39e9085e1837609c41057f75c899d9d" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/repository.rs#OrderRow> .
 	<urn:grafr:binding:8650c53fc86a7129e5c94d544d677e6c> a gr:SemanticBinding ;
 		rdfs:comment "Returns the filesystem root path of the worktree managed by this daemon." ;
 		prov:generatedAtTime "2026-12-27T18:51:49Z"^^xsd:dateTime ;
@@ -8387,15 +8207,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:8780b3bd09a13dd1c71c76226d81fa72" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-server/src/graph.rs#HierarchyLens::as_str> .
-	<urn:grafr:binding:90bf9b38f7a47edbad31d6cf8d8d02f7> a gr:SemanticBinding ;
-		rdfs:comment "Sample React component in the polyglot golden test fixture used to verify TSX extraction and cross-file client call resolution." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:273b665f07f83d23477c5b847c4c0a20" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/src/components/OrderPanel.tsx#OrderPanel> .
 	<urn:grafr:binding:90f69b570cbda2a87d7788e10094bd0e> a gr:SemanticBinding ;
 		rdfs:comment "Formally verifies that CLI-based AI agents are never allowed to execute live enrichment requests over the HTTP API." ;
 		prov:generatedAtTime "2026-12-27T18:57:46Z"^^xsd:dateTime ;
@@ -8963,15 +8774,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:1982698a3474cf3de67de86a6e85abe0" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-semantic/src/secrets.rs#platform::set_secret%28super%231%29> .
-	<urn:grafr:binding:9c296a2d7f1b0e8fbb612ee359d0b914> a gr:SemanticBinding ;
-		rdfs:comment "Defines a Pydantic refund event payload model in the polyglot golden test fixture to test external Python dependency resolution." ;
-		prov:generatedAtTime "2026-12-27T19:27:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:7eda9d2c1ac25415bf4b87d4961358bf" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/worker/models.py#RefundEventPayload> .
 	<urn:grafr:binding:9cce126c1f215fe6c42c9b3d83ea7596> a gr:SemanticBinding ;
 		rdfs:comment "Splits a filesystem path into string components for safe path validation before reading entity source files." ;
 		prov:generatedAtTime "2026-12-27T19:03:58Z"^^xsd:dateTime ;
@@ -9656,15 +9458,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:a9af518156c6d2ec031be144735b329b" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-kernel/tests/protocol_models.rs#ReqVersion::prompt_iri> .
-	<urn:grafr:binding:a783db2424d702e49e42d2d59d0db82b> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust audit sink struct in the polyglot golden test fixture used to test Rust struct extraction." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:473eb7a1d90914e7c1ce264e5b419f80" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/audit.rs#AuditSink> .
 	<urn:grafr:binding:a7a7adbadf929506a54caef7e7353196> a gr:SemanticBinding ;
 		rdfs:comment "Parses raw Turtle or TriG merge input text into canonical RDF quads." ;
 		prov:generatedAtTime "2026-12-27T18:53:00Z"^^xsd:dateTime ;
@@ -10421,15 +10214,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:ba07e7f1b34139bde361c038dca374b9" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-core/src/config.rs#EnrichmentConfig::default> .
-	<urn:grafr:binding:b4dfdd1612ec68b4bf40ed58023def3b> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust refund insertion method in the polyglot golden test fixture used to test SQL DML contract linking." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:c3eec95313e373ad7ea3fc8bcf91aefd" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/repository.rs#OrderRepository::insert_refund> .
 	<urn:grafr:binding:b4fe11bf95bcbe023b21677611fd5896> a gr:SemanticBinding ;
 		rdfs:comment "Holds the per-worktree daemon alive while an IPC, MCP, or HTTP request or session is in flight." ;
 		prov:generatedAtTime "2026-12-27T18:51:49Z"^^xsd:dateTime ;
@@ -10556,15 +10340,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:daf9babfcc10715a8d9d6e0c1453ccb7" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-semantic/src/enrich.rs#run_enrichment> .
-	<urn:grafr:binding:b732463b526032c49559013d773a6f07> a gr:SemanticBinding ;
-		rdfs:comment "Implements a sample order lookup endpoint in the polyglot golden test fixture that delegates to BillingService and OrderRepository for cross-file reference testing." ;
-		prov:generatedAtTime "2026-12-27T19:27:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:3fe945b29a045c0dd05e49e587196282" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/routes.rs#get_order_handler> .
 	<urn:grafr:binding:b777d2c24786fc1d32d5c12057cfa8d4> a gr:SemanticBinding ;
 		rdfs:comment "Integration test verifying drifted-only enrichment, bulk curation, and injected adapter seams end-to-end." ;
 		prov:generatedAtTime "2026-12-27T19:28:49Z"^^xsd:dateTime ;
@@ -11537,15 +11312,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:a19e0fff48a9e1bea2396bf408778f4b" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-core/src/daemon/server.rs#tests::NoopIndexer::index_worktree> .
-	<urn:grafr:binding:c6be96e612ca3c7eec7942cf4125c0e5> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust Kafka event publisher function in the polyglot golden test fixture used to test messaging contract extraction." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:cefd4aee96f2ab3a71cbbe9b7fa616df" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/events.rs#publish_refund_created> .
 	<urn:grafr:binding:c73fc7d10eeccf4ba87d93283876f078> a gr:SemanticBinding ;
 		rdfs:comment "Removes language-specific line and block comments from a code fragment while preserving string literals." ;
 		prov:generatedAtTime "2026-12-27T18:55:00Z"^^xsd:dateTime ;
@@ -11771,15 +11537,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:6325132f6cba1270389d7955954f4ab6" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-verify/src/report.rs#VerificationOptions> .
-	<urn:grafr:binding:cb7ed8c827d30697ffda79d9a8c520d4> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust audit trace method in the polyglot golden test fixture used to test Rust method extraction." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:d279088cf868fb22c01c66983c1cdcfa" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/audit.rs#AuditSink::record_audit_trace> .
 	<urn:grafr:binding:cb8321d880f483982eb870a0f47e318a> a gr:SemanticBinding ;
 		rdfs:comment "Tests three-way set merging and conflict detection across base, local, and remote knowledge edits." ;
 		prov:generatedAtTime "2026-12-27T18:59:21Z"^^xsd:dateTime ;
@@ -11978,15 +11735,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:e2785a6497e86af681db84789970eff6" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-extract/src/resolve.rs#lookup_entity_in_file> .
-	<urn:grafr:binding:ce288e507c450f84a98b94d6e814d0d8> a gr:SemanticBinding ;
-		rdfs:comment "Sample Rust legacy refund authorization function in the polyglot golden test fixture used to test cross-file call extraction." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:acbe0798698d4aa1e29a3768cd010fa7" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/legacy_refunds.rs#authorize_legacy_refund> .
 	<urn:grafr:binding:ce330d8341f418ebb682787da6853d81> a gr:SemanticBinding ;
 		rdfs:comment "Evaluates the repository's configured behavioral verification commands and produces a gate pass/fail report." ;
 		prov:generatedAtTime "2026-12-27T19:06:45Z"^^xsd:dateTime ;
@@ -12113,15 +11861,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:949c2e75b6b4409d4decdd46be228c86" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-server/src/brief.rs#format_op_detail> .
-	<urn:grafr:binding:d11c8b350b218fdd514d8e93d1bf45a3> a gr:SemanticBinding ;
-		rdfs:comment "Sample TypeScript API client function in the polyglot golden test fixture used to test HTTP contract linking." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:196c8d4f4acca9c01f61aacc2a06ca54" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/src/api/ordersClient.ts#fetchOrderById> .
 	<urn:grafr:binding:d144dd6150c92f7dedeefed5dead2dab> a gr:SemanticBinding ;
 		rdfs:comment "Specifies which programming languages to index and which directory patterns to exclude." ;
 		prov:generatedAtTime "2026-12-27T18:50:13Z"^^xsd:dateTime ;
@@ -12635,15 +12374,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:4a1ae493e84b0f90f48dabf36c77d856" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-core/src/rdf.rs#to_quad_order> .
-	<urn:grafr:binding:da4fe38705640954b382e6e34ab3c9bc> a gr:SemanticBinding ;
-		rdfs:comment "Declares the Python background refund reconciliation and event worker package within the polyglot golden test fixture." ;
-		prov:generatedAtTime "2026-12-27T19:27:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:d0aced050bac76bb023edaed4545ff94" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/worker/__init__.py> .
 	<urn:grafr:binding:da8c885ee8172c2a1923635dcaeb910d> a gr:SemanticBinding ;
 		rdfs:comment "Walks Rust module path segments against indexed files to locate the target source file and any trailing symbol." ;
 		prov:generatedAtTime "2026-12-27T18:57:04Z"^^xsd:dateTime ;
@@ -13292,15 +13022,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:768bd975c97c917d31efa234c423ffd0" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-core/src/merge_driver.rs#merge_rdf_files> .
-	<urn:grafr:binding:e63a1171ae8a13a7dc576be6505f71ee> a gr:SemanticBinding ;
-		rdfs:comment "Implements a sample refund submission endpoint in the polyglot golden test fixture that calls BillingService and publishes Kafka events via FutureProducer." ;
-		prov:generatedAtTime "2026-12-27T19:27:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:7bc174cc53f27bd7149479f2a64c3081" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/routes.rs#post_refund_handler> .
 	<urn:grafr:binding:e66048f1a37914b4f6f06feff069e682> a gr:SemanticBinding ;
 		rdfs:comment "Defines the Unix socket stream type used by clients to exchange synchronous messages with the worktree background service." ;
 		prov:generatedAtTime "2026-12-27T18:50:54Z"^^xsd:dateTime ;
@@ -13643,15 +13364,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:209ca007c5902ab87ef7b04ef6bc75d4" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/verification.rs#governance_artifact_integrity_blocks_tampering_allows_realized_by_bindings_and_honors_baseline_and_override> .
-	<urn:grafr:binding:eb7404835032aba39b43f126c248ee2d> a gr:SemanticBinding ;
-		rdfs:comment "Provides a sample Python worker lag recorder class in the polyglot golden test fixture for verifying Python type extraction." ;
-		prov:generatedAtTime "2026-12-27T19:27:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:58b64c21f93a62051266a13d7242d108" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/worker/metrics.py#WorkerLagRecorder> .
 	<urn:grafr:binding:eb9381104fe20eb42ba1316031df2f4c> a gr:SemanticBinding ;
 		rdfs:comment "MCP tool handler that records AI-proposed domain concepts and semantic bindings into the repository's semantic graph." ;
 		prov:generatedAtTime "2026-12-27T19:00:48Z"^^xsd:dateTime ;
@@ -13769,15 +13481,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:6d5a4e90c86fb6131ae3059c008bae06" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-core/src/daemon/server.rs#start_worktree_watcher> .
-	<urn:grafr:binding:ed762654a4ffac45d1f708ab23a7aeda> a gr:SemanticBinding ;
-		rdfs:comment "Sample TypeScript refund submission function in the polyglot golden test fixture used to test HTTP POST contract linking." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:f33ca959c078d6fd61176acf13e74d52" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/src/api/ordersClient.ts#requestOrderRefund> .
 	<urn:grafr:binding:ed785de14140b323d12cb7d88fa8faf4> a gr:SemanticBinding ;
 		rdfs:comment "Releases an active session reference when the guard is dropped so idle shutdown tracking stays accurate." ;
 		prov:generatedAtTime "2026-12-27T18:51:49Z"^^xsd:dateTime ;
@@ -14138,15 +13841,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:5308050be3bddb3d60d9781638474878" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-core/src/store.rs#GrafrStore::cached_actual_quads_digest> .
-	<urn:grafr:binding:f45fd3a4392db42728ddaefd16b87e34> a gr:SemanticBinding ;
-		rdfs:comment "Sample TypeScript telemetry method in the polyglot golden test fixture used to test class method extraction." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:1e25534ef2a711f6c2c010ef95e7882d" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/src/telemetry.ts#BrowserTelemetry::trackClientLatency> .
 	<urn:grafr:binding:f46ccecec8791de6e0a185d0eb1e0a7a> a gr:SemanticBinding ;
 		rdfs:comment "Exposes the worktree structural indexer configured on the daemon." ;
 		prov:generatedAtTime "2026-12-27T18:51:49Z"^^xsd:dateTime ;
@@ -14300,15 +13994,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:e9289abf5527967e6badf459944202a8" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-semantic/src/secrets.rs#EnvAndKeyringSecretStore::new> .
-	<urn:grafr:binding:f8e7bd078c2c824b869b8bf094df1d82> a gr:SemanticBinding ;
-		rdfs:comment "Sample SQL orders table definition in the polyglot golden test fixture used to test database schema extraction and contract linking." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:ae9828b4cbd917d6f94433b91fbc7716" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/migrations/001_init.sql#orders> .
 	<urn:grafr:binding:f8f4659ddc9edb27f2fa3258900eab34> a gr:SemanticBinding ;
 		rdfs:comment "Checks whether a simulated working-tree realization state represents a duplicate, invalid, or unauthorized binding." ;
 		prov:generatedAtTime "2026-12-27T19:30:01Z"^^xsd:dateTime ;
@@ -14489,15 +14174,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:8d26a5043cc361bb609a5b4c3873affc" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-verify/src/lib.rs#verify_worktree> .
-	<urn:grafr:binding:fc5e0b66f8d53ddceb4d6997ea0204d3> a gr:SemanticBinding ;
-		rdfs:comment "Defines a sample Celery task in the polyglot golden test fixture that handles refund creation events, calls HTTP endpoints, and invokes settlement reconciliation." ;
-		prov:generatedAtTime "2026-12-27T19:27:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:265026f83e9f45bc17364f7a04aedca4" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/worker/tasks.py#handle_refund_created> .
 	<urn:grafr:binding:fc740beac76a8c9d086e39b108c01a2a> a gr:SemanticBinding ;
 		rdfs:comment "Integration test verifying that cross-file resolution separates exact imported symbol references from heuristic receiver calls." ;
 		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
@@ -14597,15 +14273,6 @@
 		gr:driftState "verified" ;
 		gr:interfaceFingerprint "blake3:01631ac9d452cfdcd3dcd480f685eb84" ;
 		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/semantic.rs#module_level_curate_promote_and_reject_expand_to_member_entity_bindings> .
-	<urn:grafr:binding:fd6dd00bcac402f70098f39b4cb0acb4> a gr:SemanticBinding ;
-		rdfs:comment "Sample TypeScript refund request interface in the polyglot golden test fixture used to verify frontend type extraction." ;
-		prov:generatedAtTime "2026-12-27T19:26:56Z"^^xsd:dateTime ;
-		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
-		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
-		gr:curationState "curated" ;
-		gr:driftState "drifted" ;
-		gr:interfaceFingerprint "blake3:270522801009595d4e02f2165699d4ac" ;
-		gr:subjectEntity <urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/src/api/ordersClient.ts#RefundRequestDto> .
 	<urn:grafr:binding:fd6f6578fba38a831e09e3bcd28484a6> a gr:SemanticBinding ;
 		rdfs:comment "Reads the opening docstring inside a Python class or function body as its documentation summary." ;
 		prov:generatedAtTime "2026-12-27T18:55:00Z"^^xsd:dateTime ;
@@ -14845,43 +14512,6 @@
 	<urn:grafr:entity:crates/grafr-cli/tests/extraction.rs#syntax_errors_in_wip_files_preserve_valid_sibling_entities_and_flag_module_has_parse_error> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
 	<urn:grafr:entity:crates/grafr-cli/tests/extraction.rs#tier2_materializes_architectural_roles_and_executes_custom_sparql_query_overrides> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
 	<urn:grafr:entity:crates/grafr-cli/tests/extraction.rs#tier2_materializes_cross_language_contract_links_for_http_routes_rpc_schemas_and_sql_tables> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/Cargo.toml> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/package.json> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/src/api/ordersClient.ts#OrderDto> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/src/api/ordersClient.ts#RefundRequestDto> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/src/api/ordersClient.ts#fetchOrderById> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/src/api/ordersClient.ts#requestOrderRefund> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/src/components/OrderPanel.tsx#OrderPanel> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/src/telemetry.ts#BrowserTelemetry> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/frontend/src/telemetry.ts#BrowserTelemetry::trackClientLatency> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/migrations/001_init.sql#audit_events> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/migrations/001_init.sql#orders> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/migrations/001_init.sql#refunds> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/audit.rs#AuditSink> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/audit.rs#AuditSink::record_audit_trace> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/audit.rs#InHouseAuditJournal> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/audit.rs#InHouseAuditJournal::append_compliance_frame> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/billing.rs#BillingService> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/billing.rs#BillingService::load_order_detail> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/billing.rs#BillingService::process_refund> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/events.rs#publish_refund_created> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/legacy_refunds.rs#authorize_legacy_refund> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/lib.rs> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/repository.rs#OrderRepository> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/repository.rs#OrderRepository::find_order> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/repository.rs#OrderRepository::insert_audit_event> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/repository.rs#OrderRepository::insert_refund> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/repository.rs#OrderRow> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/routes.rs#build_api_router> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/routes.rs#get_order_handler> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/src/routes.rs#post_refund_handler> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/worker/__init__.py> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/worker/metrics.py#WorkerLagRecorder> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/worker/metrics.py#WorkerLagRecorder::record_worker_lag> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/worker/models.py#RefundEventPayload> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/worker/pyproject.toml> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/worker/reconciler.py#reconcile_refund_settlement> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
-	<urn:grafr:entity:crates/grafr-cli/tests/fixtures/polyglot_golden/worker/tasks.py#handle_refund_created> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
 	<urn:grafr:entity:crates/grafr-cli/tests/golden_corpus.rs#assert_all_grafr_rdf_files_zero_blank_nodes> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
 	<urn:grafr:entity:crates/grafr-cli/tests/golden_corpus.rs#assert_zero_blank_nodes_in_trig> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
 	<urn:grafr:entity:crates/grafr-cli/tests/golden_corpus.rs#assert_zero_blank_nodes_in_turtle> gr:implementsConcept <urn:grafr:concept:test-automation-support> .

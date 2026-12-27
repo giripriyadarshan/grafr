@@ -11,3 +11,5 @@ Architectural Decision Records (ADRs) capture the decisions that shape Grafr and
 | [0005](0005.md) | Make Git RDF Files Write-Through Canonical and Isolate RocksDB Behind Auto-Spawned Daemons |
 | [0006](0006.md) | Anchor Semantic Drift on Interface Fingerprints and Protect Curated Bindings |
 | [0007](0007.md) | Use a Single Hierarchical Drill-Down Canvas Instead of a Dual WebGL Overview |
+| [0008](0008.md) | Isolate Pure Policies in a Verified Zero-FFI Kernel Crate |
+| [0009](0009.md) | Dual-Audience Explorer Mode and Plain-English Narrative Layer |

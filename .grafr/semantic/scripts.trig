@@ -141,7 +141,7 @@
 		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
 		gr:curationState "curated" ;
 		gr:driftState "verified" ;
-		gr:interfaceFingerprint "blake3:28704500bef3be55c643b4b9d143728e" ;
+		gr:interfaceFingerprint "blake3:eb674e9c17e5933e5085ec1c90557669" ;
 		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestBumpVersion::test_check_and_bump_versions_on_temp_copy> .
 	<urn:grafr:binding:379880ce4d0fbd1ccde37f9a3add7516> a gr:SemanticBinding ;
 		rdfs:comment "Verifies release branch ancestry validation inside a SHA-256 git repository." ;

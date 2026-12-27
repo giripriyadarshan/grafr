@@ -213,8 +213,10 @@ class TestBumpVersion(unittest.TestCase):
             shutil.copy2(REPO_ROOT / "web" / "package.json", root / "web" / "package.json")
             shutil.copy2(REPO_ROOT / "web" / "package-lock.json", root / "web" / "package-lock.json")
 
+            expected_initial = classify_release.read_workspace_version(REPO_ROOT)
             initial = bump_version.check_versions(root)
-            self.assertEqual(initial, "0.1.2")
+            self.assertEqual(initial, expected_initial)
+            classify_release.parse_semver(initial, require_v_prefix=False)
 
             bump_version.bump_version(root, "0.2.0-dev", dry_run=False, skip_cargo_lock=True)
             self.assertEqual(bump_version.check_versions(root), "0.2.0-dev")
