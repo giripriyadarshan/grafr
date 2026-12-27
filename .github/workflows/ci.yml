@@ -1,5 +1,5 @@
-# Runs the Visual Graph Studio typecheck/build, Rust workspace test suite, and Studio Vitest
-# suite (including the live-daemon integration test) on pushes to main and pull requests.
+# Runs the Visual Graph Studio build, Grafr three-stage verification gate (`grafr verify --ci`),
+# crates.io packaging check, and fork-safe explicit test suites on pushes and pull requests.
 name: CI
 
 on:
@@ -25,6 +25,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Install Linux native build dependencies
         run: |
@@ -45,9 +47,6 @@ jobs:
       - name: Typecheck and build Studio bundle (`web/dist`)
         run: npm --prefix web run build
 
-      - name: Run Studio unit tests
-        run: npm --prefix web test -- src/StudioApp.test.tsx
-
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -55,14 +54,179 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Check Rust formatting (`cargo fmt`)
+      - name: Build `grafr` debug binary from HEAD
+        run: cargo build --bin grafr
+
+      - name: Determine Grafr Governance baseline
+        id: grafr_baseline
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          GOVERNANCE_APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'governance-approved') }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ] \
+            && git cat-file -e "origin/${BASE_REF}:.grafr/ontology.ttl" 2>/dev/null \
+            && [ "$GOVERNANCE_APPROVED" != "true" ]; then
+            echo "baseline=origin/${BASE_REF}" >> "$GITHUB_OUTPUT"
+          else
+            echo "baseline=HEAD" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Trust repository verification commands (same-repo only)
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GRAFR_TRUST_STORE_PATH: ${{ runner.temp }}/grafr-trust.json
+        run: ./target/debug/grafr trust --yes
+
+      - name: Verify repository with Grafr (`grafr verify --ci`)
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GRAFR_TRUST_STORE_PATH: ${{ runner.temp }}/grafr-trust.json
+          REPORT_PATH: ${{ runner.temp }}/grafr-report.json
+          BASELINE: ${{ steps.grafr_baseline.outputs.baseline }}
+        run: |
+          set +e
+          ./target/debug/grafr verify --ci --baseline "$BASELINE" --json > "$REPORT_PATH"
+          VERIFY_EXIT=$?
+          set -e
+          python3 - <<'PY' "$VERIFY_EXIT"
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          verify_exit = int(sys.argv[1])
+          report_path = Path(os.environ["REPORT_PATH"])
+          if not report_path.is_file() or not report_path.read_text(encoding="utf-8").strip():
+              print("::error::grafr-report.json is empty or missing", file=sys.stderr)
+              sys.exit(verify_exit or 1)
+
+          try:
+              report = json.loads(report_path.read_text(encoding="utf-8"))
+          except json.JSONDecodeError as exc:
+              print(f"::error::Failed to parse grafr-report.json: {exc}", file=sys.stderr)
+              print(report_path.read_text(encoding="utf-8", errors="replace"))
+              sys.exit(verify_exit or 1)
+
+          print(f"Grafr Verification: {'PASSED' if report.get('passed') else 'FAILED'} (baseline={report.get('baseline')})")
+          gov = report.get("governance") or {}
+          print(f"  Governance: {'PASS' if gov.get('passed') else 'FAIL'} ({len(gov.get('violations') or [])} violation(s))")
+          for v in gov.get("violations") or []:
+              print(f"    - {v.get('path')} ({v.get('kind')}): {v.get('message')}")
+
+          sem = report.get("semantic_gate") or {}
+          if sem.get("skipped"):
+              print("  Semantic Gate: SKIP")
+          else:
+              print(
+                  f"  Semantic Gate: {'PASS' if sem.get('passed') else 'FAIL'} "
+                  f"({len(sem.get('shapes_files') or [])} shape file(s), "
+                  f"{len(sem.get('unsatisfied_plan_operations') or [])} unsatisfied plan op(s), "
+                  f"{len(sem.get('violations') or [])} SHACL violation(s))"
+              )
+              for op in sem.get("unsatisfied_plan_operations") or []:
+                  print(f"    - plan_op={op.get('operation_iri')} ({op.get('kind')}): {op.get('message')}")
+              for v in sem.get("violations") or []:
+                  print(f"    - focus={v.get('focus_node')} component={v.get('constraint_component')} message={v.get('message')}")
+
+          beh = report.get("behavioral_gate") or {}
+          if beh.get("skipped"):
+              print(f"  Behavioral Gate: SKIP ({beh.get('trust_status')})")
+          else:
+              print(
+                  f"  Behavioral Gate: {'PASS' if beh.get('passed') else 'FAIL'} "
+                  f"(trust_status={beh.get('trust_status')}, {beh.get('configured_commands')} command(s))"
+              )
+              if beh.get("error"):
+                  print(f"    - {beh['error']}")
+              for res in beh.get("results") or []:
+                  status = "PASS" if res.get("passed") else "FAIL"
+                  print(f"    - [{status}] [{res.get('phase')}] `{res.get('command')}` (exit={res.get('exit_code')}, {res.get('duration_ms')}ms)")
+                  if not res.get("passed"):
+                      if res.get("stdout"):
+                          print(f"--- stdout ---\n{res['stdout']}")
+                      if res.get("stderr"):
+                          print(f"--- stderr ---\n{res['stderr']}")
+
+          if verify_exit != 0 or not report.get("passed"):
+              sys.exit(verify_exit or 1)
+          PY
+
+      - name: Check Rust formatting (`cargo fmt`) (fork PR)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
         run: cargo fmt --all -- --check
 
-      - name: Lint Rust workspace (`cargo clippy`)
+      - name: Lint Rust workspace (`cargo clippy`) (fork PR)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run Rust workspace tests
+      - name: Run Rust workspace tests (fork PR)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
         run: cargo test --workspace
+
+      - name: Run release & docs script tests and version consistency check (fork PR)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          python3 -m unittest discover -s scripts/tests -v
+          python3 scripts/release/bump_version.py --check
+
+      - name: Run Studio test suite (unit + live daemon) (fork PR)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: npm --prefix web test
+
+      - name: Verify Governance & Semantic Gate (fork PR, no trust)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        env:
+          GRAFR_TRUST_STORE_PATH: ${{ runner.temp }}/grafr-trust.json
+          REPORT_PATH: ${{ runner.temp }}/grafr-report.json
+          BASELINE: ${{ steps.grafr_baseline.outputs.baseline }}
+        run: |
+          ./target/debug/grafr verify --ci --baseline "$BASELINE" --json > "$REPORT_PATH" || true
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          report_path = Path(os.environ["REPORT_PATH"])
+          if not report_path.is_file() or not report_path.read_text(encoding="utf-8").strip():
+              print("::error::grafr-report.json is empty or missing", file=sys.stderr)
+              sys.exit(1)
+
+          report = json.loads(report_path.read_text(encoding="utf-8"))
+          gov = report.get("governance") or {}
+          sem = report.get("semantic_gate") or {}
+          beh = report.get("behavioral_gate") or {}
+
+          print(f"Governance: {'PASS' if gov.get('passed') else 'FAIL'}")
+          for v in gov.get("violations") or []:
+              print(f"  - {v.get('path')} ({v.get('kind')}): {v.get('message')}")
+
+          if sem.get("skipped"):
+              print("Semantic Gate: SKIP")
+          else:
+              print(
+                  f"Semantic Gate: {'PASS' if sem.get('passed') else 'FAIL'} "
+                  f"({len(sem.get('unsatisfied_plan_operations') or [])} unsatisfied plan op(s), "
+                  f"{len(sem.get('violations') or [])} SHACL violation(s))"
+              )
+              for op in sem.get("unsatisfied_plan_operations") or []:
+                  print(f"  - plan_op={op.get('operation_iri')} ({op.get('kind')}): {op.get('message')}")
+              for v in sem.get("violations") or []:
+                  print(f"  - focus={v.get('focus_node')} component={v.get('constraint_component')} message={v.get('message')}")
+
+          print(f"Behavioral Gate: trust_status={beh.get('trust_status')} (untrusted expected on fork PR)")
+          if not (gov.get("passed") and sem.get("passed")):
+              sys.exit(1)
+          PY
+
+      - name: Upload Grafr verification report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: grafr-report
+          path: ${{ runner.temp }}/grafr-report.json
+          if-no-files-found: ignore
 
       - name: Verify crates.io packaging with staged Studio bundle
         run: |
@@ -70,14 +234,3 @@ jobs:
           rm -rf crates/grafr-server/web-dist
           cp -R web/dist crates/grafr-server/web-dist
           cargo package --workspace --exclude grafr-test-support --no-verify --locked
-
-      - name: Ensure `grafr` debug binary is built for live Studio tests
-        run: cargo build --bin grafr
-
-      - name: Run release & docs script tests and version consistency check
-        run: |
-          python3 -m unittest discover -s scripts/tests -v
-          python3 scripts/release/bump_version.py --check
-
-      - name: Run Studio test suite (unit + live daemon)
-        run: npm --prefix web test

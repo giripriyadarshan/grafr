@@ -1,0 +1,194 @@
+@prefix gr: <https://grafr.dev/ontology/core#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<urn:grafr:concept:ai-agent-integration> a skos:Concept ;
+	skos:altLabel "Agent Context Engine" , "MCP Server" ;
+	skos:broader <urn:grafr:concept:developer-interfaces> ;
+	skos:definition "Exposing architectural context, change plans, and verification tools to AI coding assistants via standard protocols." ;
+	skos:prefLabel "AI Assistant Integration" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:ai-semantic-enrichment> a skos:Concept ;
+	skos:altLabel "Automated Concept Induction" , "LLM Enrichment" ;
+	skos:broader <urn:grafr:concept:domain-semantics> ;
+	skos:definition "Using AI providers and secure credential storage to automatically propose business concepts and link them to code modules." ;
+	skos:prefLabel "AI Semantic Enrichment" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:background-daemon> a skos:Concept ;
+	skos:altLabel "Daemon Service" , "IPC Client & Server" ;
+	skos:broader <urn:grafr:concept:developer-interfaces> ;
+	skos:definition "Running a persistent per-worktree background service to coordinate fast queries, live updates, and safe database access." ;
+	skos:prefLabel "Worktree Background Daemon" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:build-and-packaging> a skos:Concept ;
+	skos:altLabel "Asset Bundling" , "Crate Manifests" ;
+	skos:broader <urn:grafr:concept:release-and-documentation> ;
+	skos:definition "Configuring workspace crates, build scripts, and frontend asset bundling for compilation and distribution." ;
+	skos:prefLabel "Build & Package Configuration" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:change-governance> a skos:Concept ;
+	skos:altLabel "Architecture Governance" , "Change Control" ;
+	skos:definition "Planning intended architecture changes, enforcing project rules and human trust approvals, and running automated checks before changes are accepted." ;
+	skos:prefLabel "Change Planning & Verification" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:change-planning> a skos:Concept ;
+	skos:altLabel "Change Briefs" , "Reconciliation Planning" ;
+	skos:broader <urn:grafr:concept:change-governance> ;
+	skos:definition "Defining, tracking, and summarizing planned architecture changes and checking whether the codebase has converged on them." ;
+	skos:prefLabel "Change Planning & Convergence" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:codebase-indexing> a skos:Concept ;
+	skos:altLabel "Polyglot Indexing" , "Structural Extraction" ;
+	skos:definition "Scanning software repositories across programming languages to build a structured map of code components, dependencies, and cross-service interfaces." ;
+	skos:prefLabel "Codebase Indexing & Analysis" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:command-line-interface> a skos:Concept ;
+	skos:altLabel "CLI Commands" , "Terminal Tooling" ;
+	skos:broader <urn:grafr:concept:developer-interfaces> ;
+	skos:definition "Offering terminal commands for indexing, querying, planning, verifying, and curating repository knowledge." ;
+	skos:prefLabel "Command-Line Interface" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:cross-boundary-contracts> a skos:Concept ;
+	skos:altLabel "Contract Materialization" , "Service Interface Linking" ;
+	skos:broader <urn:grafr:concept:codebase-indexing> ;
+	skos:definition "Identifying and linking shared API routes, database tables, and messaging interfaces across different languages and services in a codebase." ;
+	skos:prefLabel "Cross-Boundary Contract Linking" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:developer-interfaces> a skos:Concept ;
+	skos:altLabel "Agent Access" , "CLI & Daemon" ;
+	skos:definition "Providing command-line tools, background worktree services, and AI assistant integrations to interact with codebase knowledge and workflows." ;
+	skos:prefLabel "Developer & AI Agent Interfaces" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:domain-semantics> a skos:Concept ;
+	skos:altLabel "Domain Vocabulary" , "Semantic Layer" ;
+	skos:definition "Discovering, organizing, and maintaining plain-English business concepts linked to code components so teams and AI tools share a common vocabulary." ;
+	skos:prefLabel "Business Meaning & Curation" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:knowledge-storage-sync> a skos:Concept ;
+	skos:altLabel "Git Synchronization" , "Graph Persistence" ;
+	skos:definition "Storing, ordering, and safely merging shared architecture and domain knowledge files alongside normal version control workflows." ;
+	skos:prefLabel "Knowledge Storage & Version Sync" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:language-parsing> a skos:Concept ;
+	skos:altLabel "Package Manifest Extraction" , "Source Parsing" ;
+	skos:broader <urn:grafr:concept:codebase-indexing> ;
+	skos:definition "Extracting code structure, documentation summaries, and references from specific programming languages and project dependency files." ;
+	skos:prefLabel "Language & Manifest Parsing" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:project-configuration> a skos:Concept ;
+	skos:altLabel "Config Schema" , "Workspace Settings" ;
+	skos:broader <urn:grafr:concept:developer-interfaces> ;
+	skos:definition "Loading, validating, and safely saving repository settings for indexing, background services, AI enrichment, and verification checks while blocking embedded secrets." ;
+	skos:prefLabel "Project & Workspace Configuration" ;
+	prov:generatedAtTime "2026-12-27T18:50:13Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:rdf-data-and-identifiers> a skos:Concept ;
+	skos:altLabel "Canonical Identifiers" , "Deterministic Serialization" ;
+	skos:broader <urn:grafr:concept:knowledge-storage-sync> ;
+	skos:definition "Managing canonical identifiers, deterministic ordering, write protections, and atomic file storage for knowledge graph data." ;
+	skos:prefLabel "Knowledge Identifiers & Storage" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:release-and-docs-automation> a skos:Concept ;
+	skos:altLabel "Docs Site Builder" , "Version Management" ;
+	skos:broader <urn:grafr:concept:release-and-documentation> ;
+	skos:definition "Automating version bumps, release channel classification, and versioned documentation site generation." ;
+	skos:prefLabel "Release & Documentation Automation" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:release-and-documentation> a skos:Concept ;
+	skos:altLabel "Build & Release" , "Quality Tooling" ;
+	skos:definition "Managing software builds, package manifests, versioned documentation publishing, release classification, and automated testing utilities." ;
+	skos:prefLabel "Release, Packaging & Testing" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:studio-web-backend> a skos:Concept ;
+	skos:altLabel "Graph Query API" , "HTTP & WebSocket Server" ;
+	skos:broader <urn:grafr:concept:visual-studio> ;
+	skos:definition "Serving the web application, live event streams, graph search, neighborhood exploration, and query workbench APIs." ;
+	skos:prefLabel "Studio Web Backend & API" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:studio-web-frontend> a skos:Concept ;
+	skos:altLabel "Diagram Canvas" , "React UI" ;
+	skos:broader <urn:grafr:concept:visual-studio> ;
+	skos:definition "Rendering interactive architecture canvases, search bars, inspection drawers, and plain-English views in the browser." ;
+	skos:prefLabel "Studio Web Frontend" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:test-automation-support> a skos:Concept ;
+	skos:altLabel "Fake Providers" , "Test Harness" ;
+	skos:broader <urn:grafr:concept:release-and-documentation> ;
+	skos:definition "Providing reusable test harnesses, command runners, and simulated AI providers for automated verification." ;
+	skos:prefLabel "Test Automation Support" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:three-way-graph-merging> a skos:Concept ;
+	skos:altLabel "Conflict Detection" , "Git Merge Driver" ;
+	skos:broader <urn:grafr:concept:knowledge-storage-sync> ;
+	skos:definition "Resolving concurrent edits to shared knowledge files during version control merges without losing data or creating silent contradictions." ;
+	skos:prefLabel "Three-Way Knowledge Merging" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:verification-and-trust> a skos:Concept ;
+	skos:altLabel "Repository Trust Ledger" , "Verification Oracle" ;
+	skos:broader <urn:grafr:concept:change-governance> ;
+	skos:definition "Validating architectural rules, behavioral test commands, governance file integrity, and explicit human trust approvals for repositories." ;
+	skos:prefLabel "Verification Gates & Trust" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:visual-studio> a skos:Concept ;
+	skos:altLabel "Interactive Explorer" , "Web Studio" ;
+	skos:definition "Providing an interactive web interface for exploring codebase architecture diagrams, inspecting dependencies, curating business concepts, and reviewing change plans." ;
+	skos:prefLabel "Visual Architecture Studio" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .
+<urn:grafr:concept:vocabulary-curation-drift> a skos:Concept ;
+	skos:altLabel "Concept Curation" , "Semantic Drift Detection" ;
+	skos:broader <urn:grafr:concept:domain-semantics> ;
+	skos:definition "Reviewing, merging, promoting, or rejecting business concept links and detecting when code changes or file moves cause them to fall out of date." ;
+	skos:prefLabel "Vocabulary Curation & Drift Tracking" ;
+	prov:generatedAtTime "2026-12-27T18:48:35Z"^^xsd:dateTime ;
+	prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+	gr:curationState "curated" .

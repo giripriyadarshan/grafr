@@ -16,6 +16,17 @@ Single-context (`GLOSSARY.md` + `docs/adr/` at the repo root). See `docs/agents/
 - **Allowed Fakes Only at External-World Boundaries:** Fake/stub **only** the `LlmProvider` seam (deterministic offline structured Domain Concept / Semantic Binding responses & token counts) and `SecretStore` seam (in-memory keyring replacement in headless tests). Always use real `tree-sitter`, real Oxigraph persistence & Turtle/TriG serialization, real SHACL validation, and real subprocess execution.
 - **Secondary Seam — Visual Graph Studio UI Seam:** Test the React Flow + `elkjs` C4 hierarchical studio via DOM/browser behavior against the `/api/v1` + WebSocket contract.
 
+## Architecture & Verification (Grafr)
+
+This repository dogfoods Grafr under `.grafr/` (committed W3C RDF 1.1 graphs, SHACL Architectural Invariants, and `.gitattributes` semantic merge driver).
+
+- **Local onboarding (humans):** After cloning or creating a new worktree, run `grafr init` (wires the local `grafr-rdf` Git merge driver) and, after inspecting `.grafr/config.toml`, run `grafr trust --yes` to authorize Behavioral Gate commands. Connect MCP clients via `grafr mcp`.
+- **Before editing:** Read the `grafr://shapes` MCP resource (or `.grafr/shapes/*.ttl`) and call `get_semantic_context` for the files you plan to touch.
+- **Reconciliation:** If a Change Plan is active (`get_reconciliation_plan`), implement it and call `bind_change_operation` for every new entity a `RequireEntity` operation asks for.
+- **Before finishing:** Run `verify_changes` (MCP) or `grafr verify` (CLI) and resolve every diagnostic.
+- **Governance Artifact protection:** Never edit `.grafr/config.toml`, `.grafr/ontology.ttl`, `.grafr/shapes/**`, or requirements in `.grafr/desired.trig` unless explicitly authorized by the human. If a standing invariant blocks your change, stop and ask.
+- **Domain vocabulary reuse:** Before proposing new domain concepts via `propose_semantic_annotations`, call `list_domain_concepts` and reuse existing curated terms aligned with `GLOSSARY.md`.
+
 ## Code Quality & Linting
 
 - Run `cargo fmt --all` and ensure `cargo fmt --all -- --check` passes cleanly before committing.

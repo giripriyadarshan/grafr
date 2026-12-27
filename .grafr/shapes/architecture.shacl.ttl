@@ -1,0 +1,282 @@
+@prefix gr: <https://grafr.dev/ontology/core#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+gr:ForbidDependency_crates_grafr_cli_src_To_module_crates_grafr_test_support_416d5f15_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-cli/src' to layer/module 'crates/grafr-test-support'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-cli/src\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-cli/src/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-cli/src#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-test-support\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-test-support/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-test-support#\")))\n}" .
+gr:ForbidDependency_crates_grafr_cli_src_To_module_crates_grafr_test_support_416d5f15_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_cli_src_To_module_crates_grafr_test_support_416d5f15_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_cli_a26084c8_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-core' to layer/module 'crates/grafr-cli'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-core\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-core/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-core#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-cli\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-cli/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-cli#\")))\n}" .
+gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_cli_a26084c8_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_cli_a26084c8_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_extract_d575a12f_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-core' to layer/module 'crates/grafr-extract'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-core\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-core/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-core#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-extract\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-extract/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-extract#\")))\n}" .
+gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_extract_d575a12f_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_extract_d575a12f_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_mcp_79c69c03_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-core' to layer/module 'crates/grafr-mcp'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-core\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-core/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-core#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-mcp\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-mcp/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-mcp#\")))\n}" .
+gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_mcp_79c69c03_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_mcp_79c69c03_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_semantic_87f9e077_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-core' to layer/module 'crates/grafr-semantic'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-core\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-core/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-core#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-semantic\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-semantic/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-semantic#\")))\n}" .
+gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_semantic_87f9e077_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_semantic_87f9e077_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_server_733e5bd8_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-core' to layer/module 'crates/grafr-server'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-core\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-core/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-core#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-server\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-server/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-server#\")))\n}" .
+gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_server_733e5bd8_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_server_733e5bd8_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_test_support_cc984001_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-core' to layer/module 'crates/grafr-test-support'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-core\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-core/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-core#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-test-support\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-test-support/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-test-support#\")))\n}" .
+gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_test_support_cc984001_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_test_support_cc984001_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_verify_e3492d1e_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-core' to layer/module 'crates/grafr-verify'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-core\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-core/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-core#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-verify\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-verify/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-verify#\")))\n}" .
+gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_verify_e3492d1e_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_core_To_module_crates_grafr_verify_e3492d1e_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_extract_To_ext_cargo_axum_8374f97a_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-extract' to external package 'cargo:axum'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-extract\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:ext:cargo:axum\" || STRSTARTS(STR(?target), \"urn:grafr:ext:cargo:axum#\") || STRSTARTS(STR(?target), \"urn:grafr:ext:cargo:axum/\")))\n}" .
+gr:ForbidDependency_crates_grafr_extract_To_ext_cargo_axum_8374f97a_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_extract_To_ext_cargo_axum_8374f97a_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_extract_To_ext_cargo_oxigraph_4ca55f06_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-extract' to external package 'cargo:oxigraph'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-extract\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:ext:cargo:oxigraph\" || STRSTARTS(STR(?target), \"urn:grafr:ext:cargo:oxigraph#\") || STRSTARTS(STR(?target), \"urn:grafr:ext:cargo:oxigraph/\")))\n}" .
+gr:ForbidDependency_crates_grafr_extract_To_ext_cargo_oxigraph_4ca55f06_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_extract_To_ext_cargo_oxigraph_4ca55f06_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_extract_To_ext_cargo_reqwest_6f5d6413_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-extract' to external package 'cargo:reqwest'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-extract\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:ext:cargo:reqwest\" || STRSTARTS(STR(?target), \"urn:grafr:ext:cargo:reqwest#\") || STRSTARTS(STR(?target), \"urn:grafr:ext:cargo:reqwest/\")))\n}" .
+gr:ForbidDependency_crates_grafr_extract_To_ext_cargo_reqwest_6f5d6413_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_extract_To_ext_cargo_reqwest_6f5d6413_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_cli_c44cc799_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-extract' to layer/module 'crates/grafr-cli'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-extract\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-cli\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-cli/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-cli#\")))\n}" .
+gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_cli_c44cc799_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_cli_c44cc799_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_mcp_57b1ecee_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-extract' to layer/module 'crates/grafr-mcp'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-extract\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-mcp\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-mcp/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-mcp#\")))\n}" .
+gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_mcp_57b1ecee_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_mcp_57b1ecee_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_semantic_85bc3381_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-extract' to layer/module 'crates/grafr-semantic'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-extract\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-semantic\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-semantic/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-semantic#\")))\n}" .
+gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_semantic_85bc3381_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_semantic_85bc3381_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_server_ee1b7898_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-extract' to layer/module 'crates/grafr-server'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-extract\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-server\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-server/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-server#\")))\n}" .
+gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_server_ee1b7898_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_server_ee1b7898_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_test_support_f2c715ea_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-extract' to layer/module 'crates/grafr-test-support'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-extract\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-test-support\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-test-support/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-test-support#\")))\n}" .
+gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_test_support_f2c715ea_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_test_support_f2c715ea_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_verify_f44236c2_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-extract' to layer/module 'crates/grafr-verify'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-extract\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-extract#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-verify\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-verify/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-verify#\")))\n}" .
+gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_verify_f44236c2_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_extract_To_module_crates_grafr_verify_f44236c2_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_mcp_To_module_crates_grafr_cli_8dd18f39_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-mcp' to layer/module 'crates/grafr-cli'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-mcp\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-mcp/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-mcp#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-cli\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-cli/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-cli#\")))\n}" .
+gr:ForbidDependency_crates_grafr_mcp_To_module_crates_grafr_cli_8dd18f39_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_mcp_To_module_crates_grafr_cli_8dd18f39_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_mcp_To_module_crates_grafr_server_1d74ca80_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-mcp' to layer/module 'crates/grafr-server'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-mcp\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-mcp/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-mcp#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-server\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-server/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-server#\")))\n}" .
+gr:ForbidDependency_crates_grafr_mcp_To_module_crates_grafr_server_1d74ca80_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_mcp_To_module_crates_grafr_server_1d74ca80_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_mcp_To_module_crates_grafr_test_support_1ecb1c76_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-mcp' to layer/module 'crates/grafr-test-support'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-mcp\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-mcp/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-mcp#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-test-support\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-test-support/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-test-support#\")))\n}" .
+gr:ForbidDependency_crates_grafr_mcp_To_module_crates_grafr_test_support_1ecb1c76_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_mcp_To_module_crates_grafr_test_support_1ecb1c76_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_semantic_To_ext_cargo_axum_77912adf_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-semantic' to external package 'cargo:axum'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-semantic\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-semantic/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-semantic#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:ext:cargo:axum\" || STRSTARTS(STR(?target), \"urn:grafr:ext:cargo:axum#\") || STRSTARTS(STR(?target), \"urn:grafr:ext:cargo:axum/\")))\n}" .
+gr:ForbidDependency_crates_grafr_semantic_To_ext_cargo_axum_77912adf_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_semantic_To_ext_cargo_axum_77912adf_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_semantic_To_module_crates_grafr_cli_b27892f5_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-semantic' to layer/module 'crates/grafr-cli'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-semantic\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-semantic/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-semantic#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-cli\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-cli/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-cli#\")))\n}" .
+gr:ForbidDependency_crates_grafr_semantic_To_module_crates_grafr_cli_b27892f5_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_semantic_To_module_crates_grafr_cli_b27892f5_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_semantic_To_module_crates_grafr_mcp_4784730d_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-semantic' to layer/module 'crates/grafr-mcp'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-semantic\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-semantic/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-semantic#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-mcp\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-mcp/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-mcp#\")))\n}" .
+gr:ForbidDependency_crates_grafr_semantic_To_module_crates_grafr_mcp_4784730d_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_semantic_To_module_crates_grafr_mcp_4784730d_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_semantic_To_module_crates_grafr_server_54e913bf_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-semantic' to layer/module 'crates/grafr-server'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-semantic\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-semantic/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-semantic#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-server\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-server/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-server#\")))\n}" .
+gr:ForbidDependency_crates_grafr_semantic_To_module_crates_grafr_server_54e913bf_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_semantic_To_module_crates_grafr_server_54e913bf_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_semantic_To_module_crates_grafr_test_support_8c78da7e_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-semantic' to layer/module 'crates/grafr-test-support'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-semantic\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-semantic/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-semantic#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-test-support\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-test-support/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-test-support#\")))\n}" .
+gr:ForbidDependency_crates_grafr_semantic_To_module_crates_grafr_test_support_8c78da7e_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_semantic_To_module_crates_grafr_test_support_8c78da7e_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_semantic_To_module_crates_grafr_verify_2bf10987_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-semantic' to layer/module 'crates/grafr-verify'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-semantic\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-semantic/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-semantic#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-verify\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-verify/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-verify#\")))\n}" .
+gr:ForbidDependency_crates_grafr_semantic_To_module_crates_grafr_verify_2bf10987_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_semantic_To_module_crates_grafr_verify_2bf10987_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_server_To_module_crates_grafr_cli_80c8fcbe_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-server' to layer/module 'crates/grafr-cli'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-server\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-server/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-server#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-cli\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-cli/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-cli#\")))\n}" .
+gr:ForbidDependency_crates_grafr_server_To_module_crates_grafr_cli_80c8fcbe_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_server_To_module_crates_grafr_cli_80c8fcbe_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_server_To_module_crates_grafr_extract_ef810935_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-server' to layer/module 'crates/grafr-extract'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-server\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-server/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-server#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-extract\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-extract/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-extract#\")))\n}" .
+gr:ForbidDependency_crates_grafr_server_To_module_crates_grafr_extract_ef810935_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_server_To_module_crates_grafr_extract_ef810935_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_server_To_module_crates_grafr_test_support_5f77b584_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-server' to layer/module 'crates/grafr-test-support'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-server\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-server/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-server#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-test-support\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-test-support/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-test-support#\")))\n}" .
+gr:ForbidDependency_crates_grafr_server_To_module_crates_grafr_test_support_5f77b584_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_server_To_module_crates_grafr_test_support_5f77b584_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_verify_To_ext_cargo_axum_de5a4047_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-verify' to external package 'cargo:axum'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-verify\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:ext:cargo:axum\" || STRSTARTS(STR(?target), \"urn:grafr:ext:cargo:axum#\") || STRSTARTS(STR(?target), \"urn:grafr:ext:cargo:axum/\")))\n}" .
+gr:ForbidDependency_crates_grafr_verify_To_ext_cargo_axum_de5a4047_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_verify_To_ext_cargo_axum_de5a4047_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_verify_To_ext_cargo_reqwest_46783e70_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-verify' to external package 'cargo:reqwest'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-verify\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:ext:cargo:reqwest\" || STRSTARTS(STR(?target), \"urn:grafr:ext:cargo:reqwest#\") || STRSTARTS(STR(?target), \"urn:grafr:ext:cargo:reqwest/\")))\n}" .
+gr:ForbidDependency_crates_grafr_verify_To_ext_cargo_reqwest_46783e70_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_verify_To_ext_cargo_reqwest_46783e70_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_cli_ede9e4db_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-verify' to layer/module 'crates/grafr-cli'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-verify\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-cli\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-cli/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-cli#\")))\n}" .
+gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_cli_ede9e4db_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_cli_ede9e4db_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_extract_2463781e_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-verify' to layer/module 'crates/grafr-extract'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-verify\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-extract\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-extract/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-extract#\")))\n}" .
+gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_extract_2463781e_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_extract_2463781e_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_mcp_b18d47dc_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-verify' to layer/module 'crates/grafr-mcp'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-verify\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-mcp\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-mcp/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-mcp#\")))\n}" .
+gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_mcp_b18d47dc_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_mcp_b18d47dc_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_semantic_4b99fda0_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-verify' to layer/module 'crates/grafr-semantic'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-verify\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-semantic\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-semantic/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-semantic#\")))\n}" .
+gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_semantic_4b99fda0_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_semantic_4b99fda0_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_server_0d5689cb_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-verify' to layer/module 'crates/grafr-server'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-verify\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-server\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-server/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-server#\")))\n}" .
+gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_server_0d5689cb_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_server_0d5689cb_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_test_support_2cd2fb6d_Constraint a sh:SPARQLConstraint ;
+	sh:message "Forbidden dependency from layer/module 'crates/grafr-verify' to layer/module 'crates/grafr-test-support'" ;
+	sh:prefixes gr:PrefixesDecl ;
+	sh:select "PREFIX gr: <https://grafr.dev/ontology/core#>\nSELECT DISTINCT $this\nWHERE {\n    FILTER (\n        STR($this) = \"urn:grafr:entity:crates/grafr-verify\"\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify/\")\n        || STRSTARTS(STR($this), \"urn:grafr:entity:crates/grafr-verify#\")\n    )\n    $this (gr:dependsOn|gr:calls) ?target .\n    FILTER ((STR(?target) = \"urn:grafr:entity:crates/grafr-test-support\" || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-test-support/\") || STRSTARTS(STR(?target), \"urn:grafr:entity:crates/grafr-test-support#\")))\n}" .
+gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_test_support_2cd2fb6d_Shape a sh:NodeShape ;
+	sh:sparql gr:ForbidDependency_crates_grafr_verify_To_module_crates_grafr_test_support_2cd2fb6d_Constraint ;
+	sh:targetClass gr:Callable , gr:CodeEntity , gr:DataStore , gr:Endpoint , gr:Module , gr:TypeDefinition .
+gr:PrefixGr a sh:PrefixDeclaration ;
+	sh:namespace "https://grafr.dev/ontology/core#"^^xsd:anyURI ;
+	sh:prefix "gr" .
+gr:PrefixesDecl a sh:PrefixDeclaration ;
+	sh:declare gr:PrefixGr .
+gr:SemanticBindingConceptPropertyShape a sh:PropertyShape ;
+	sh:minCount 1 ;
+	sh:path gr:boundConcept .
+gr:SemanticBindingIntegrityShape a sh:NodeShape ;
+	sh:property gr:SemanticBindingConceptPropertyShape , gr:SemanticBindingSubjectPropertyShape ;
+	sh:targetClass gr:SemanticBinding .
+gr:SemanticBindingSubjectPropertyShape a sh:PropertyShape ;
+	sh:minCount 1 ;
+	sh:path gr:subjectEntity .

@@ -1,0 +1,28 @@
+[project]
+languages = ["rust", "typescript", "javascript", "python", "sql"]
+exclude = ["target", "node_modules", ".venv", ".git", "dist", "web-dist", "book", "packaging", "fixtures"]
+
+[daemon]
+preferred_port = 7878
+idle_timeout_secs = 900
+
+[enrichment]
+provider = "ollama"
+model = "qwen2.5-coder:7b"
+endpoint = "http://127.0.0.1:11434"
+
+[verification]
+typecheck = [
+    "cargo check --workspace --all-targets",
+    "npm --prefix web run build",
+]
+lint = [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+]
+test = [
+    "cargo test --workspace",
+    "npm --prefix web test",
+    "python3 -m unittest discover -s scripts/tests -v",
+    "python3 scripts/release/bump_version.py --check",
+]
