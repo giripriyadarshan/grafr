@@ -79,6 +79,19 @@ pub struct WorktreeHandle {
     default_env: BTreeMap<String, String>,
 }
 
+const AMBIENT_GRAFR_ENV_OVERRIDES: &[&str] = &[
+    "GRAFR_TRUST_STORE_PATH",
+    "GRAFR_PREFERRED_PORT",
+    "GRAFR_DAEMON_IDLE_TIMEOUT_SECS",
+    "GRAFR_DAEMON_IDLE_TIMEOUT_MS",
+    "GRAFR_LLM_ENDPOINT",
+    "GRAFR_CLAUDE_CLI_BIN",
+    "GRAFR_CODEX_CLI_BIN",
+    "GRAFR_AGY_BIN",
+    "GRAFR_OPENCODE_CLI_BIN",
+    "GRAFR_CLI_ENRICH_TIMEOUT_SECS",
+];
+
 impl WorktreeHandle {
     pub fn path(&self) -> &Path {
         &self.path
@@ -115,6 +128,9 @@ impl WorktreeHandle {
     pub fn run_grafr_with_env(&self, args: &[&str], extra_env: &[(&str, &str)]) -> CommandOutput {
         let mut cmd = Command::new(&self.grafr_bin);
         cmd.current_dir(&self.path).args(args);
+        for var in AMBIENT_GRAFR_ENV_OVERRIDES {
+            cmd.env_remove(var);
+        }
         for (k, v) in &self.default_env {
             cmd.env(k, v);
         }
