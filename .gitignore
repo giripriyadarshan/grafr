@@ -8,3 +8,4 @@ node_modules/
 .grafr/daemon.sock
 .grafr/daemon.lock
 /docs/book/book/
+__pycache__/

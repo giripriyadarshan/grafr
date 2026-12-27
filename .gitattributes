@@ -1,0 +1,4 @@
+.grafr/*.ttl merge=grafr-rdf
+.grafr/**/*.ttl merge=grafr-rdf
+.grafr/*.trig merge=grafr-rdf
+.grafr/**/*.trig merge=grafr-rdf

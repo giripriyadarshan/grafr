@@ -1,0 +1,21 @@
+@prefix gr: <https://grafr.dev/ontology/core#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<urn:grafr:graph:semantic> {
+	<urn:grafr:binding:879c50ffe27aae12bc576579f4aee64c> a gr:SemanticBinding ;
+		rdfs:comment "Defines the root Cargo workspace manifest and shared external dependencies across all crates in the repository." ;
+		prov:generatedAtTime "2026-12-27T18:49:21Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:build-and-packaging> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:affa2fe57bb04f74722c283d268f3bea" ;
+		gr:subjectEntity <urn:grafr:entity:Cargo.toml> .
+	<urn:grafr:entity:Cargo.toml> gr:implementsConcept <urn:grafr:concept:build-and-packaging> .
+}

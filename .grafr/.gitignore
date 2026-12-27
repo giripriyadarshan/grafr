@@ -1,0 +1,4 @@
+/db/
+/daemon.json
+/daemon.sock
+/daemon.lock

@@ -1,0 +1,581 @@
+@prefix gr: <https://grafr.dev/ontology/core#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<urn:grafr:graph:semantic> {
+	<urn:grafr:binding:01e97b464dbac68891fc66582414b3c6> a gr:SemanticBinding ;
+		rdfs:comment "Formats the major-and-minor version line identifier used to group related releases." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:70715e13d60d3199e90ea13baccfcef6" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#SemVer::minor_line> .
+	<urn:grafr:binding:03906db934f5b449b018886858aa85f1> a gr:SemanticBinding ;
+		rdfs:comment "Lists existing git tags in the repository so release classification can evaluate prior versions." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:e1981e841f13e5602b3ec9721b39148c" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#git_list_tags> .
+	<urn:grafr:binding:06a0b05f852e8e2a98713a2a88a0c164> a gr:SemanticBinding ;
+		rdfs:comment "Provides client-side version switching behavior embedded into generated multi-version documentation pages." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:3d0d04dd0a128767c4330bc50da4391f" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/assets/version-switcher.js> .
+	<urn:grafr:binding:0fadaa8cc2583ba34ef0481a46197228> a gr:SemanticBinding ;
+		rdfs:comment "Checks that Cargo.toml workspace versions, internal pins, and web/package.json match the expected release version." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:d23ce0238bd844edcf623a1ce0d3c730" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#verify_manifests> .
+	<urn:grafr:binding:1169b8055692ee6ae7298a75e6e9b49d> a gr:SemanticBinding ;
+		rdfs:comment "Formats a semantic version into its corresponding git tag string." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:1d73d6460717284cad35c0e6619b571f" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#SemVer::tag_str> .
+	<urn:grafr:binding:16f0e37c766d455b2df5bba02c16f8df> a gr:SemanticBinding ;
+		rdfs:comment "Groups automated tests that verify versioned documentation site generation and manifest validation." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:e110aaf1df7c35bc41c32a34657e6d50" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestBuildVersionedDocs> .
+	<urn:grafr:binding:18ec74bd64734915b3bfa637003e3e8c> a gr:SemanticBinding ;
+		rdfs:comment "Validates the structure and fields of the versioned documentation manifest before starting a build." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:6c28e67b6bc211556b192e484f906649" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#validate_manifest> .
+	<urn:grafr:binding:1b89acb8e282b9cc24f29fa58f2f1990> a gr:SemanticBinding ;
+		rdfs:comment "Serves as the CLI entry point for verifying or updating release version numbers across the repository." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:e0a035fe2f62c019ce61b4ddef7163bc" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/bump_version.py#main> .
+	<urn:grafr:binding:1edb5c9620f57570ab031c2febe4c499> a gr:SemanticBinding ;
+		rdfs:comment "Checks that the generated documentation version-switcher script has valid syntax and safe selection handling." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:d46939cd6849f4b578fcb22a02595331" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestBuildVersionedDocs::test_version_switcher_js_syntax_and_no_select_value_read> .
+	<urn:grafr:binding:214dc588954fc782e0124652213cb93b> a gr:SemanticBinding ;
+		rdfs:comment "Generates the HTML 404 page with links to known versioned documentation prefixes and available version entries." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:8ebe551f3356b57c8132f7f732698c2f" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#render_404_page> .
+	<urn:grafr:binding:29703fd7f0e8e09287f792ccf7a5f44a> a gr:SemanticBinding ;
+		rdfs:comment "Groups automated tests that verify semantic version parsing, release channel classification, and manifest checks." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:54184e92b364f14f2c712db6bc97da74" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease> .
+	<urn:grafr:binding:2c59adac207139df50fe514f1e7703f8> a gr:SemanticBinding ;
+		rdfs:comment "Defines the command-line options accepted by the release classification automation script." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:e37de58dc7b947c7043903fcaa5a7e3b" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#build_arg_parser> .
+	<urn:grafr:binding:2f1305f4c38b7c1d0d058f0658c720f4> a gr:SemanticBinding ;
+		rdfs:comment "Invokes the mdBook compiler with site URL and edit-branch environment settings to render documentation HTML." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:147baf4394e0f9b04020cd662cba4746" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#run_mdbook_build> .
+	<urn:grafr:binding:31cd269e42351270e5f0405b7cfedb55> a gr:SemanticBinding ;
+		rdfs:comment "Immutable data model representing a parsed semantic version number for release classification." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:a53b6139b02bb6053c5479a4df3795c4" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#SemVer> .
+	<urn:grafr:binding:32c722354c37aaa655fb88c96582e597> a gr:SemanticBinding ;
+		rdfs:comment "Verifies version consistency checks and version bumping behavior against an isolated temporary repository copy." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:28704500bef3be55c643b4b9d143728e" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestBumpVersion::test_check_and_bump_versions_on_temp_copy> .
+	<urn:grafr:binding:379880ce4d0fbd1ccde37f9a3add7516> a gr:SemanticBinding ;
+		rdfs:comment "Verifies release branch ancestry validation inside a SHA-256 git repository." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:9bdd7df4b402c86a890053bd80bc1fa9" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease::test_verify_branch_ancestry_sha256_repo> .
+	<urn:grafr:binding:39d7cac3504b1042a9485bae10e223a1> a gr:SemanticBinding ;
+		rdfs:comment "Verifies that semantic version parsing and comparison rank release versions in the expected precedence order." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:3a82c9b2b41772874c7475f232b562c2" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease::test_semver_precedence_ordering> .
+	<urn:grafr:binding:3ecb32e6a4a120e7423c6afa283f86af> a gr:SemanticBinding ;
+		rdfs:comment "Rewrites the workspace package version and internal pinned crate dependencies inside Cargo.toml." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:cbf04653e72badb7592e2e5523446969" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/bump_version.py#update_cargo_toml_text> .
+	<urn:grafr:binding:3ed788c288092c78dee03ad17e0ecf64> a gr:SemanticBinding ;
+		rdfs:comment "Verifies that the target release commit is an ancestor of the expected release branch reference." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:62660136173c1cfab377610f7999032a" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#verify_branch_ancestry> .
+	<urn:grafr:binding:40761f809c9edbf28236c9819a3aff03> a gr:SemanticBinding ;
+		rdfs:comment "Derives the expected git release branch name corresponding to a semantic version." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:ba027119c2b0757655bacc0b3084cf94" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#SemVer::release_branch> .
+	<urn:grafr:binding:457da2361e77d794eebb85d2386e3a09> a gr:SemanticBinding ;
+		rdfs:comment "Formats a semantic version into its canonical plain version string." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:28bf0c7de4fe934527fcc2af33cd50a8" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#SemVer::version_str> .
+	<urn:grafr:binding:45f66a2f7c432d271fbcc1252a4ddbe9> a gr:SemanticBinding ;
+		rdfs:comment "Represents a single documentation version target to be built and published in the versioned docs site." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:7a4ed4a08abcd77908bc0ed1db0cb37b" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#VersionTarget> .
+	<urn:grafr:binding:468808057103bc9a195494d9f95e18b3> a gr:SemanticBinding ;
+		rdfs:comment "Determines whether a semantic version represents a pre-release build rather than a stable release." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:fe8f06d0354de332e35483854405b529" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#SemVer::is_prerelease> .
+	<urn:grafr:binding:4881b4525217d5c6cb21acdc259ba04f> a gr:SemanticBinding ;
+		rdfs:comment "Defines command-line arguments for configuring full-site or pull-request preview builds of versioned documentation." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:e37de58dc7b947c7043903fcaa5a7e3b" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#build_arg_parser> .
+	<urn:grafr:binding:51d0d854063804570c33d2ae901a290b> a gr:SemanticBinding ;
+		rdfs:comment "Produces a sorting key for ordering SemVer instances chronologically by version precedence." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:9ff295563900e57ff0da1bf72aafb6c1" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#semver_sort_key> .
+	<urn:grafr:binding:5a308d3983169c91f8c4acbd647b6862> a gr:SemanticBinding ;
+		rdfs:comment "Parses raw repository git tags into structured SemVer objects for release comparison." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:af4fb7aef0bf0072ae3e7c4bc73bae9d" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#parse_existing_semver_tags> .
+	<urn:grafr:binding:60a6ea9e36934334710a9356c4d5f744> a gr:SemanticBinding ;
+		rdfs:comment "Generates the root index HTML page that redirects visitors to the default documentation version URL." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:898516a9ecc77401f1b723ede579174e" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#render_root_redirect> .
+	<urn:grafr:binding:60ad7ce6d81e804306178963abb5c157> a gr:SemanticBinding ;
+		rdfs:comment "Computes release metadata and per-channel publish gates by parsing and comparing semantic version tags." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:35c00cf4c7e02aec7c9c52d733fda998" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#classify_release> .
+	<urn:grafr:binding:6485d44f5aa97dd06f9f3ce25533bd72> a gr:SemanticBinding ;
+		rdfs:comment "Inspects Git tags and branches using semantic version sorting to determine which documentation versions to publish." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:83b733db595dc4a0caeef98a32f331b5" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#discover_versions> .
+	<urn:grafr:binding:67432c579b16a905b427862bc378a9c2> a gr:SemanticBinding ;
+		rdfs:comment "Verifies that release manifest validation passes for consistent manifests and fails when mismatches exist." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:0d69f5fe002219a1be2cf49a15eed465" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease::test_verify_manifests_pass_and_fail> .
+	<urn:grafr:binding:69513f45fcd98f5348d9c4704d9f7375> a gr:SemanticBinding ;
+		rdfs:comment "Verifies that strict semantic version parsing accepts valid version strings and rejects malformed ones." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:1ebd40b061caf8179d253b819ed4c63a" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease::test_strict_semver_parsing_and_rejection> .
+	<urn:grafr:binding:6c91fe3298e2e8a4e4f53584e89e6ff3> a gr:SemanticBinding ;
+		rdfs:comment "Assembles the JSON payload listing available documentation versions and URLs for the site's version switcher." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:af694fcaefef6e2bae0915db18e8de60" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#build_versions_manifest_payload> .
+	<urn:grafr:binding:6ce2cfb3516cca6602e996a03343687c> a gr:SemanticBinding ;
+		rdfs:comment "Defines CLI flags for checking version consistency or bumping workspace package versions with dry-run options." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:e37de58dc7b947c7043903fcaa5a7e3b" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/bump_version.py#build_arg_parser> .
+	<urn:grafr:binding:7641e41d21044d5d8e312534ae5096d1> a gr:SemanticBinding ;
+		rdfs:comment "Runs git commands in a test directory to support release and documentation automation tests." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:8fd764edd2878d00aed04fa730619251" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#_git> .
+	<urn:grafr:binding:77dfe9a230671c517120a106b0b93259> a gr:SemanticBinding ;
+		rdfs:comment "Initializes a temporary SHA-256 git repository for testing release classification and versioned documentation builds." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:abd78a27194fbaf0d1ea736972003dcd" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#_init_sha256_repo> .
+	<urn:grafr:binding:881decea349e3a66cd0120596de854ef> a gr:SemanticBinding ;
+		rdfs:comment "Groups automated tests that verify version checking and version bumping across project files." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:7b7485a76b1f59f3a1e5d219ebdf0cdb" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestBumpVersion> .
+	<urn:grafr:binding:8c300f0660ab3beb46b26f6ab2ec0407> a gr:SemanticBinding ;
+		rdfs:comment "Updates repository version numbers across Rust workspace manifests and frontend package JSON files for a new release." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:d7b7db2ba5de556b524f7b0c3e5a0488" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/bump_version.py#bump_version> .
+	<urn:grafr:binding:8d14b6eff0fc54b8dc485be6873ea192> a gr:SemanticBinding ;
+		rdfs:comment "Verifies that the latest stable release is classified to publish across all distribution channels." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:7c1004f1a513e527bb6858bcb2364002" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease::test_latest_stable_publishes_all_channels> .
+	<urn:grafr:binding:93a01aabc0d10d911d7eebb9dfdda557> a gr:SemanticBinding ;
+		rdfs:comment "Verifies that prerelease versions skip external distribution channels and Linux package targets." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:de21ea945733b719a77ccdf4396042fe" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease::test_prerelease_skips_all_external_channels_and_linux_packages> .
+	<urn:grafr:binding:98117aea6f432f5232ef13c1929c1a75> a gr:SemanticBinding ;
+		rdfs:comment "Compares two SemVer values according to SemVer 2.0.0 precedence rules to order releases." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:54d0bd9a77624e6223c377be726f7b72" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#compare_semver> .
+	<urn:grafr:binding:9ce03e0e8a81a0629cb1b33729b3181c> a gr:SemanticBinding ;
+		rdfs:comment "Verifies whether a target Git revision exists in the repository before attempting to build documentation from it." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:1211717415b49d215d0046420ed7b8a2" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#git_commit_exists> .
+	<urn:grafr:binding:a216cbee8fe4a19115460001d6b48cfc> a gr:SemanticBinding ;
+		rdfs:comment "Copies static documentation assets such as the version-switcher script and styles into the generated site output directory." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:86c9831d04f47d39bf140fbde3f63d4a" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#copy_assets> .
+	<urn:grafr:binding:a4cefe843220802b96042e96ab4abd2d> a gr:SemanticBinding ;
+		rdfs:comment "Resolves a branch name to an existing remote or local Git reference for building branch-tracked documentation." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:e599b9b87f93c079fb56646fedf2b208" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#resolve_branch_ref> .
+	<urn:grafr:binding:ad2ebe83a21dd042856d667421acbd87> a gr:SemanticBinding ;
+		rdfs:comment "Verifies that Cargo.toml, internal workspace dependency pins, and web package manifests all agree on the same semantic version." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:b8538028c77f10e8119d35c71fd81b16" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/bump_version.py#check_versions> .
+	<urn:grafr:binding:ad8513d9ac14e564d3af5804b15c4024> a gr:SemanticBinding ;
+		rdfs:comment "Reads the declared workspace package version from TOML configuration during release checks." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:31a246105aff9742150f21cf7129ebbd" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#read_workspace_version> .
+	<urn:grafr:binding:b2569bdc00d979f2f16dddbf5ae03c5e> a gr:SemanticBinding ;
+		rdfs:comment "Orchestrates building all discovered documentation versions, shared assets, version manifest, root redirect, and 404 page." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:4916cb7a7cbb471244152d459d09e853" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#build_full_site> .
+	<urn:grafr:binding:b5681097b036c20f65a1bc19cbe503c3> a gr:SemanticBinding ;
+		rdfs:comment "Checks out a specific Git revision in a temporary worktree, builds its mdBook documentation, and injects the version switcher." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:6d49d59fb11dfb3032bfddc6066e7ae2" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#build_from_worktree> .
+	<urn:grafr:binding:b926006f41bf4c49b26330967ecf1816> a gr:SemanticBinding ;
+		rdfs:comment "Checks whether a named Git branch or reference is available when resolving documentation source branches." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:ce74d4dd5642c23bf0b0f36656c9d06e" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#git_ref_exists> .
+	<urn:grafr:binding:c226cc1fc4ef5f0d511a22cf871b61c6> a gr:SemanticBinding ;
+		rdfs:comment "Serves as the CLI entry point that validates the docs manifest and runs either a full versioned site build or PR preview." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:5e8db67b2294cd116ccc06e4b4b48bdd" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#main> .
+	<urn:grafr:binding:d0aca3c1a7d5a11549b040d034afdac0> a gr:SemanticBinding ;
+		rdfs:comment "Parses a strict SemVer 2.0.0 version string without build metadata into a SemVer structure." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:fc5a84de66b18455eb70a79aa3346f0b" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#parse_semver> .
+	<urn:grafr:binding:d243e2473829a489da293e7a4527df41> a gr:SemanticBinding ;
+		rdfs:comment "Idempotently inserts the version-switcher stylesheet, script, and optional noindex tag into built HTML documentation pages." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:cb96046b6a21513d14e08c4010347767" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#inject_switcher_html> .
+	<urn:grafr:binding:d8f37f32025b4fe13cc15d8614a7e272> a gr:SemanticBinding ;
+		rdfs:comment "Orchestrates release verification, version classification, and GitHub Actions output generation." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:345db0c3c8b1c990224fa6384f1a14ce" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#main> .
+	<urn:grafr:binding:d9c4384ec21ee895495ef1fd2b915df3> a gr:SemanticBinding ;
+		rdfs:comment "Writes computed release classification metadata to the GitHub Actions output file." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:1414d292833cb1ba97285895774cd524" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/classify_release.py#write_github_output> .
+	<urn:grafr:binding:dc55c79807850d64bdc7d71af6b167f9> a gr:SemanticBinding ;
+		rdfs:comment "Verifies that backport stable releases skip publishing to unversioned distribution channels." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:4fd5a7fe81587fc0956e4a36ebe26dc1" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease::test_backport_stable_skips_unversioned_channels> .
+	<urn:grafr:binding:e1865ab9fafc8df55ea51f6cd9aa1850> a gr:SemanticBinding ;
+		rdfs:comment "Verifies that building a multi-version documentation site and validating its manifest succeed in a SHA-256 git repository." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:4622047ae1ebd7f2886beb0f75eb7ab8" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestBuildVersionedDocs::test_multi_version_build_in_sha256_repo> .
+	<urn:grafr:binding:e7376f9dd50a92bc31743cc6aa8ab043> a gr:SemanticBinding ;
+		rdfs:comment "Updates version fields in frontend package.json and package-lock.json files during a release version bump." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:04fdb06fcaaf4407a13f0c9865b592c9" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/release/bump_version.py#update_json_version> .
+	<urn:grafr:binding:e798f843087bfdfb4956257895a6664f> a gr:SemanticBinding ;
+		rdfs:comment "Builds a single-version documentation preview from the current working tree for pull request review." ;
+		prov:generatedAtTime "2026-12-27T19:09:15Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:release-and-docs-automation> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:1715b5a3660aff95f253f870ccbd791a" ;
+		gr:subjectEntity <urn:grafr:entity:scripts/docs/build_versioned_docs.py#build_pr_preview> .
+	<urn:grafr:entity:scripts/docs/assets/version-switcher.js> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#VersionTarget> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#build_arg_parser> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#build_from_worktree> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#build_full_site> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#build_pr_preview> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#build_versions_manifest_payload> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#copy_assets> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#discover_versions> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#git_commit_exists> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#git_ref_exists> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#inject_switcher_html> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#main> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#render_404_page> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#render_root_redirect> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#resolve_branch_ref> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#run_mdbook_build> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/docs/build_versioned_docs.py#validate_manifest> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/bump_version.py#build_arg_parser> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/bump_version.py#bump_version> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/bump_version.py#check_versions> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/bump_version.py#main> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/bump_version.py#update_cargo_toml_text> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/bump_version.py#update_json_version> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#SemVer> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#SemVer::is_prerelease> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#SemVer::minor_line> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#SemVer::release_branch> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#SemVer::tag_str> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#SemVer::version_str> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#build_arg_parser> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#classify_release> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#compare_semver> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#git_list_tags> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#main> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#parse_existing_semver_tags> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#parse_semver> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#read_workspace_version> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#semver_sort_key> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#verify_branch_ancestry> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#verify_manifests> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/release/classify_release.py#write_github_output> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestBuildVersionedDocs> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestBuildVersionedDocs::test_multi_version_build_in_sha256_repo> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestBuildVersionedDocs::test_version_switcher_js_syntax_and_no_select_value_read> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestBumpVersion> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestBumpVersion::test_check_and_bump_versions_on_temp_copy> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease::test_backport_stable_skips_unversioned_channels> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease::test_latest_stable_publishes_all_channels> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease::test_prerelease_skips_all_external_channels_and_linux_packages> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease::test_semver_precedence_ordering> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease::test_strict_semver_parsing_and_rejection> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease::test_verify_branch_ancestry_sha256_repo> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/tests/test_release_and_docs.py#TestClassifyRelease::test_verify_manifests_pass_and_fail> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/tests/test_release_and_docs.py#_git> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+	<urn:grafr:entity:scripts/tests/test_release_and_docs.py#_init_sha256_repo> gr:implementsConcept <urn:grafr:concept:release-and-docs-automation> .
+}

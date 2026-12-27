@@ -1,0 +1,1561 @@
+@prefix gr: <https://grafr.dev/ontology/core#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<urn:grafr:graph:semantic> {
+	<urn:grafr:binding:019e2514827cf5ec80da94d6eb77568f> a gr:SemanticBinding ;
+		rdfs:comment "Selects the most readable display name for a graph node in the web interface." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:1d89270c6a1d9bc810bb2873f770cc72" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/audience.ts#displayNodeName> .
+	<urn:grafr:binding:03c3a20e84ea496bde6da7d662e53cd3> a gr:SemanticBinding ;
+		rdfs:comment "Provides an interactive search dropdown for selecting target modules or concepts inside the change request composer." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:314a706488f9cf39410203692d294665" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/ChangeRequestComposer.tsx#AreaSearchPicker> .
+	<urn:grafr:binding:0448d7eaa2d9e00cae5084d2c5bbda84> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI data shape for a single governance check violation, identifying the affected file path, violation kind, and explanation." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:b1c9b9b92a67014aee61dd7d8a146db0" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#GovernanceViolation> .
+	<urn:grafr:binding:046359594373973c219e3cf132e18483> a gr:SemanticBinding ;
+		rdfs:comment "Determines whether each node in a flow graph is upstream, focal, or downstream relative to the focal entity." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:fe7886f51c125e7ce6a7f5e4b04a6188" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#inferFlowRoleMap> .
+	<urn:grafr:binding:055fe482f619761101739a4f41e272e2> a gr:SemanticBinding ;
+		rdfs:comment "Checks whether a hierarchy node represents a concrete local codebase symbol for UI actions." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:90af075107b9899a0e0c80610e350cd2" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/audience.ts#isConcreteLocalEntity> .
+	<urn:grafr:binding:0787a2ddd93d62278761d189af7c1469> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI node structure rendered on the architecture canvas, carrying labels, summaries, member counts, roles, concepts, and health badges." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:591883bcc5d829e8cca76f32eeba414c" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#HierarchyNode> .
+	<urn:grafr:binding:08b53aa1ba2d5ad64aaae236ddda809a> a gr:SemanticBinding ;
+		rdfs:comment "Root React application component coordinating the interactive architecture canvas, live WebSocket updates, audience modes, and layout." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:81e364661397c507ae5feef8dce2df7b" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/StudioApp.tsx#StudioApp> .
+	<urn:grafr:binding:08d0c76b11ad3d7f5f1458bc6ff0c028> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI detail view for a business domain concept, including its labels, definition, parent concepts, curation state, and linked entities." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:48ae729119e71d26395d1f32a0ee2113" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#DomainConceptDetail> .
+	<urn:grafr:binding:09c5de50fa1d26da6437c683ab413477> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI request payload for triggering AI semantic enrichment with provider, model, scope filters, and async job options." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:c7cf1bcde55d5cbe4c3daa309801658e" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#SemanticEnrichRequest> .
+	<urn:grafr:binding:0c4317e9cface4f9b960a3676f8642ab> a gr:SemanticBinding ;
+		rdfs:comment "Provides a stubbed browser ResizeObserver implementation for running Studio UI tests in a headless test environment." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:b118dba6e6e6acb5a910b45db6411409" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/test-setup.ts#ResizeObserverMock> .
+	<urn:grafr:binding:0ca26467bc7ab0a9897e43be8d1f94d1> a gr:SemanticBinding ;
+		rdfs:comment "Renders the guided UI form for creating behavior changes, adding components, connecting boundaries, or installing guardrails." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:2807499c24780312ccbf4ab44d417c67" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/ChangeRequestComposer.tsx#ChangeRequestComposer> .
+	<urn:grafr:binding:1198bef717cade214ae455996b0c3127> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI response payload listing both repository architectural rule files and available built-in rule templates." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:507f68c068fcec5eca4bd398593367aa" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#ShapesListReport> .
+	<urn:grafr:binding:11d9769331a91249a7536c2c5bad0da6> a gr:SemanticBinding ;
+		rdfs:comment "Defines npm dependencies, build tooling, and test packages for bundling the Visual Studio web frontend." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:build-and-packaging> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:8a20c5ce5f8bfce0a20ca3197fa0e9d7" ;
+		gr:subjectEntity <urn:grafr:entity:web/package.json> .
+	<urn:grafr:binding:13c12aa8c77ec9c7eb6c2d990b5f97e1> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI response payload for architecture search queries, carrying the query string, scope, total match count, and result items." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:b48ce386711f3250d663b78fda4db2ac" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#GraphSearchResponse> .
+	<urn:grafr:binding:14a489713c5b0abc8668e0ed3d585b13> a gr:SemanticBinding ;
+		rdfs:comment "Defines the status badge types ('curated', 'inferred', 'pending_change', 'drifted', 'gate_failed') displayed on nodes and search results in the web studio." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:448841ddff8710a93679f2d4a83d91b9" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#HealthBadge> .
+	<urn:grafr:binding:16f0d202d74cff6c706f14efdfe5524a> a gr:SemanticBinding ;
+		rdfs:comment "Determines whether a selected node supports impact analysis in the Studio inspector." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:bd60cc05a21f9518e627b2a94df04cf4" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/audience.ts#isImpactEligibleNode> .
+	<urn:grafr:binding:1a5ff7d21c974f72004e2299b3c2c9ff> a gr:SemanticBinding ;
+		rdfs:comment "Executes ELK graph layout via Web Worker or in-process engine while reading and populating the position cache." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:6725e9f1dc38c3c9cdd0c5c8f89e9d24" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#runElkLayoutWithCache> .
+	<urn:grafr:binding:1eea607c7173d10fbacf1ac169d84bba> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI data shape for a forbidden code relationship that violates an active change-plan rule." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:c04fa6aa554c0a6d03748c097315209b" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#ViolatingRelation> .
+	<urn:grafr:binding:1f5019d1250d1c69f57c3e5c30ecbb9e> a gr:SemanticBinding ;
+		rdfs:comment "Defines the three-tier risk classification ('low', 'medium', 'high') displayed in the web studio's impact analysis views." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:4193540bb1234d86787c82aa5744164c" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#RiskLevel> .
+	<urn:grafr:binding:1f81e8da530055576e8a0bf34c222fb4> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI response payload for rendering an upstream/downstream flow diagram around a focal entity, including step summaries and truncation counts." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:ba6408eff5a6a893c66101ae0ece7c49" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#FlowGraphResponse> .
+	<urn:grafr:binding:2004c7915823c0f0d338e162c228e55f> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI data shape for a single search result, including navigation level, parent concept/module context, match reason, and health badges." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:e9cb1124e89399ac5a775e6b62978b4d" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#SearchResultItem> .
+	<urn:grafr:binding:222799730927d0c7b06c3316c5362a19> a gr:SemanticBinding ;
+		rdfs:comment "Provides a no-op observe method on the ResizeObserver test stub." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:62a6ad01ddb0f1b5626a90c3d87ebd82" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/test-setup.ts#ResizeObserverMock::observe> .
+	<urn:grafr:binding:23fd86ce1fac1e5f96fb0dfdf34511ad> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI response payload for change-impact analysis, summarizing risk level, caller counts, affected capabilities, endpoints, modules, and invariants." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:c98226edb67545fa56b123dbeb035d85" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#ImpactAnalysisResponse> .
+	<urn:grafr:binding:241afd5251f4adb2b4a568527fc8d780> a gr:SemanticBinding ;
+		rdfs:comment "Defines the discriminated union of web UI request payloads for adding, binding, removing, or completing change-plan operations." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:b3d314cea04487a701e334db6f75fc33" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#PlanMutateRequest> .
+	<urn:grafr:binding:25c9b0296c5f351eea6d6afd1f063d59> a gr:SemanticBinding ;
+		rdfs:comment "Converts technical relationship edge kinds into plain-English verbs for diagram labels and inspectors." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:98df285bd88346b32670c4ce252195fd" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/audience.ts#friendlyEdgeVerb> .
+	<urn:grafr:binding:2807937fac86e6ca0bf73596d6af38e4> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI representation of a connection between two diagram nodes, including relationship kind, confidence, weight, and shared contract keys." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:09e0a22646baffa1b1cc4873622b30b5" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#HierarchyEdge> .
+	<urn:grafr:binding:290a82aedbea3b3f4c16aa019befda68> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI data shape for an evaluated change-plan operation, showing whether it is satisfied, its target entities or relations, and any violations." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:2cd3607d22410d71c22e2f2d4176938e" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#EvaluatedPlanOperation> .
+	<urn:grafr:binding:2a66a8f716ec161788cd2618ad70e9bb> a gr:SemanticBinding ;
+		rdfs:comment "Retrieves previously computed node coordinates from the in-memory layout cache by cache key." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:5c15ac7770fa50c59ad301a294e89ced" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#readCachedPositions> .
+	<urn:grafr:binding:2c3aae82b66a7a80b92967cea4e0ba96> a gr:SemanticBinding ;
+		rdfs:comment "Resolves the display badge and name for the currently targeted node, concept, or module in the composer." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:355dc7666c59480ffbe261713c35d2b7" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/ChangeRequestComposer.tsx#getScopeInfo> .
+	<urn:grafr:binding:2e974b904ac4ffa4378fc76fc60e5469> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI response payload for inspecting an entity's local neighborhood, bundling entities, relations, callers, concepts, plan operations, and violations." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:100ec59571458d4382e9fd4c380453d9" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#NeighborhoodResponse> .
+	<urn:grafr:binding:36ffee41a72bb19076e8a44fad2ad3b5> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI summary of an external third-party package symbol referenced by inspected code, including its ecosystem and package name." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:dd1b6f1582dfa1c342394c8933a20b4c" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#ContextExternalSymbolSummary> .
+	<urn:grafr:binding:398d111634022e9c1d1a9ba92cc4f06e> a gr:SemanticBinding ;
+		rdfs:comment "Aliases the ELK graph structure type expected by the diagram layout worker." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:6a3d5f9c4ef128c28b8ff4f2b75fbe50" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#ElkGraph> .
+	<urn:grafr:binding:3a70ed4633c58398b38e9a640d40b66e> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI event payload structure received from live backend event streams with a sequence number and event metadata." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:6d4eca0d8d54bf6bf6ff2570a8a1fb50" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#ControlPlaneEvent> .
+	<urn:grafr:binding:3a804514decb4bcd3684a0e06bb00968> a gr:SemanticBinding ;
+		rdfs:comment "Defines the React Flow nodes, edges, loading state, and interaction callbacks for the main interactive architecture canvas." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:b5b2f553bbbbc769b4cf6d08ac51a6f8" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/StudioCanvas.tsx#StudioCanvasProps> .
+	<urn:grafr:binding:3b1aac659e7784ac7a81a55533a19f9b> a gr:SemanticBinding ;
+		rdfs:comment "Provides TypeScript module declarations for the ELK layout library used to position architecture diagrams in the browser." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:421f38672c800f7484cdc4ef8f5f192a" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/elk.d.ts> .
+	<urn:grafr:binding:3cc973188f9e98d36a819e95b1a2618c> a gr:SemanticBinding ;
+		rdfs:comment "Defines the two presentation modes ('explorer' or 'architect') tailored to different Studio users." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:a5f22f754d346f9ca5e340be8a7dea56" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/audience.ts#StudioMode> .
+	<urn:grafr:binding:3e81e9b21479b3fda5648de6777be816> a gr:SemanticBinding ;
+		rdfs:comment "Bundles positioned React Flow nodes and edges together with truncation counts when large graphs are capped." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:9e5a7cf53fe0fd5c1636bea76ab56f6b" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#LayoutResult> .
+	<urn:grafr:binding:4039d685917b12d8bbe2061b38caa470> a gr:SemanticBinding ;
+		rdfs:comment "Defines the neighborhood data, hop controls, and curation callbacks for NeighborhoodInspector." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:33ad25227dd49270fba907c8b82d8b17" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/NeighborhoodInspector.tsx#NeighborhoodInspectorProps> .
+	<urn:grafr:binding:41d047e5d218423c115c57d866dc891e> a gr:SemanticBinding ;
+		rdfs:comment "Creates a test WebSocket wrapper configured with a target port and session cookies for live Studio integration tests." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:46c5d580cc4c302bc797df784465542a" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/StudioApp.live.test.tsx#makeLiveWebSocketClass> .
+	<urn:grafr:binding:435665dfc6c30eede32ac4b39109759e> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI summary of a business concept link on a code entity, including its curation state, drift status, and rationale." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:4b7acc43f5c25de7f7689cd5c89554a3" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#ContextBindingSummary> .
+	<urn:grafr:binding:447a08f4bd5bb62a6b2173434af59aa0> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI response payload summarizing which concepts and bindings were promoted, rejected, or merged during curation." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:54ec84ca72e354aaa2bc60542445fb2d" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#SemanticCurateResponse> .
+	<urn:grafr:binding:46a42ca35e99706f0579dd48906fda80> a gr:SemanticBinding ;
+		rdfs:comment "Builds an empty reconciliation plan fixture for testing Studio change-plan views." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:7965162c57931279ea9dcbac562563f4" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/StudioApp.test.tsx#emptyPlan> .
+	<urn:grafr:binding:47a8c9711ae7f5d4f2a374004315333e> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI representation of an individual RDF term value returned in SPARQL query result tables." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:f31dc0f5ca4730c75aff47401322753e" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#SparqlTermBinding> .
+	<urn:grafr:binding:4885d0aa2ff45ea5c40e8d725226589e> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI response payload returned after modifying a change plan, containing the action outcome and updated plan report." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:9f791487859a57ce3a6f5866de1d02b7" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#PlanMutateResponse> .
+	<urn:grafr:binding:49a7a00a3d5ca81f281c73947bf4975f> a gr:SemanticBinding ;
+		rdfs:comment "Renders the browser drawer UI for inspecting SHACL validation shapes, installing rule templates, and running architecture verification." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:9d6e3f161821ce7b84a768a4dbc35eea" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/ShaclShapesDrawer.tsx#ShaclShapesDrawer> .
+	<urn:grafr:binding:4c88481d100a3be68c4d3795c1770c3e> a gr:SemanticBinding ;
+		rdfs:comment "Translates an internal health badge identifier into a human-readable UI label." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:11cc6c9a5e75e48a9c1ca5eaa709ce5f" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/audience.ts#friendlyBadgeLabel> .
+	<urn:grafr:binding:4ca6953dbb2329e3d58dbeb7d014473f> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI summary of a repository architectural rule file, listing its relative path, node shapes, and triple count." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:f34996f5b556cbd213fbd0bb74c2f9c3" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#ShapeFileSummary> .
+	<urn:grafr:binding:4f66044770d22e1454e8537c18b17374> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI data shape for displaying input, output, and total AI token usage counts in enrichment reports." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:40f2d377070cc73104d3b4e911f444d2" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#TokenUsageReport> .
+	<urn:grafr:binding:51b614ec29dbac931909a512f6a3139e> a gr:SemanticBinding ;
+		rdfs:comment "Renders the slide-over drawer where users inspect planned architecture changes, toggle canvas connection modes, and trigger verification." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:b1ba3a20099a37f710987c84f06ea874" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/ChangePlanDrawer.tsx#ChangePlanDrawer> .
+	<urn:grafr:binding:51ed6454b60aa0754fd5ea35d7db8c7e> a gr:SemanticBinding ;
+		rdfs:comment "Represents the user's current C4 navigation depth, concept drill-down stack, and focused entity in the web UI." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:8cc62b71bc9d2b29727042375c553103" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/StudioApp.tsx#NavScope> .
+	<urn:grafr:binding:554f3f35da95212bb1580de460b57437> a gr:SemanticBinding ;
+		rdfs:comment "Defines the data and callback interface for the ChangePlanDrawer UI component." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:3f8b0b08007a5f41d4fa7a93ad69cac6" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/ChangePlanDrawer.tsx#ChangePlanDrawerProps> .
+	<urn:grafr:binding:5684e2b406b79b766903ef145d55afeb> a gr:SemanticBinding ;
+		rdfs:comment "Injects sequenced server event payloads into the simulated WebSocket to test Studio live updates." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:9a61fa2cb66e788ba0de274bbce99a52" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/StudioApp.test.tsx#FakeWebSocket::emitServerEvent> .
+	<urn:grafr:binding:56d761b21fd07fedcad75603be4406b2> a gr:SemanticBinding ;
+		rdfs:comment "Determines the initial Studio presentation mode on startup from saved user preferences." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:d9b91446ee6804c4438926eca3393ca3" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/audience.ts#resolveInitialStudioMode> .
+	<urn:grafr:binding:5ad4c50dce039f03745641ef565777e6> a gr:SemanticBinding ;
+		rdfs:comment "Represents an error message returned from the background Web Worker when diagram layout calculation fails." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:903c39555a779ee5b69a000e97ca5b70" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/elkWorker.ts#ElkWorkerErrorResponse> .
+	<urn:grafr:binding:5b212850bb2fbbedd6470c960b164171> a gr:SemanticBinding ;
+		rdfs:comment "Locates the compiled Grafr executable path required to launch live backend integration tests for the Studio UI." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:f00c4db72b02d9985bcb77067f1ea631" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/StudioApp.live.test.tsx#resolveGrafrBinary> .
+	<urn:grafr:binding:5bd66fa011260804c3ce9ccfc5a4849a> a gr:SemanticBinding ;
+		rdfs:comment "Checks whether a neighbor entity IRI can be promoted or rejected during vocabulary curation in the UI." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:27762d4f6baa35436b1bd1cf640d7350" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/NeighborhoodInspector.tsx#isCuratableTargetIri> .
+	<urn:grafr:binding:5c8006bf0d5c25c747c286de6455c22e> a gr:SemanticBinding ;
+		rdfs:comment "Defines the selection state and navigation callbacks passed to the ExplorerInspector component." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:40e9a99203f3df77c6ee3b23ce60ea9b" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/ExplorerInspector.tsx#ExplorerInspectorProps> .
+	<urn:grafr:binding:5fee1e567edfdebfca4577cf6c84e7c0> a gr:SemanticBinding ;
+		rdfs:comment "Defines the minimal async layout interface for an in-process ELK diagram layout engine." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:780c4e0852e30567a193ef60ee52e4dc" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#ElkInstance> .
+	<urn:grafr:binding:61b0e59d1c5de1c1dd6c1f42a56d08ba> a gr:SemanticBinding ;
+		rdfs:comment "Computes a deterministic hierarchical C4 diagram layout, capping oversized graphs, applying plan/SPARQL decorations, and positioning nodes." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:d44b72a21c2247466d61042a79a5d5c7" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#computeDeterministicC4Layout> .
+	<urn:grafr:binding:62370f11af5727a0ad5c369186f94acf> a gr:SemanticBinding ;
+		rdfs:comment "Optimizes React Flow diagram rendering by comparing C4 node card props to avoid unnecessary re-renders." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:91bb8b11fa02a946ad6bfb3edf349fd3" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/C4NodeCard.tsx#areC4NodePropsEqual> .
+	<urn:grafr:binding:64185cba7926de9248255d2f0e0f2e69> a gr:SemanticBinding ;
+		rdfs:comment "Configures Vite React bundling and Vitest test execution for building and testing the web frontend package." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:build-and-packaging> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:3595e12a144a78611909ccad8b6dca74" ;
+		gr:subjectEntity <urn:grafr:entity:web/vite.config.ts> .
+	<urn:grafr:binding:684f2e42a93438cd19adab566c553769> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI data shape for displaying an architectural constraint violation, including focus node, severity, source shape, and message." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:59f0807bca92f350b26b736b21a5b118" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#ShaclViolation> .
+	<urn:grafr:binding:6a2db340c9f4bf488df5cef8b39473c9> a gr:SemanticBinding ;
+		rdfs:comment "Transforms flow-view edges into React Flow edges with audience-friendly verbs and change-plan status flags." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:9e4939ec4346c90e304a93bc00e218ab" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#decorateFlowEdges> .
+	<urn:grafr:binding:6c40ba0f2c025dec87fe827e86e6e75b> a gr:SemanticBinding ;
+		rdfs:comment "Simulates closing a WebSocket connection during Studio frontend unit tests." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:74dfe3563109abbe8ea0869c4373d238" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/StudioApp.test.tsx#FakeWebSocket::close> .
+	<urn:grafr:binding:6d00fbf81204f8d874235088491166a2> a gr:SemanticBinding ;
+		rdfs:comment "Builds a sample top-level architecture hierarchy fixture for testing Studio navigation and diagram rendering." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:89f7bb944d5463a85f289a2bae5ada05" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/StudioApp.test.tsx#sampleLevel1Hierarchy> .
+	<urn:grafr:binding:6db7d34d6c6d75684b963a365cf89906> a gr:SemanticBinding ;
+		rdfs:comment "Defines the inputs and mutation callbacks required by the ChangeRequestComposer component." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:02130dea28b77d3776e04144176fdba2" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/ChangeRequestComposer.tsx#ChangeRequestComposerProps> .
+	<urn:grafr:binding:6de3239c4209a765404941fd85c2d565> a gr:SemanticBinding ;
+		rdfs:comment "Formats a SPARQL result term binding into a readable display string for the workbench results table." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:f8fbf4c336d1750b1b206d9f561bbf80" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/SparqlWorkbenchDrawer.tsx#formatSparqlTerm> .
+	<urn:grafr:binding:6f4fb34e68777100da7c321483953e09> a gr:SemanticBinding ;
+		rdfs:comment "Reads the session launch authentication token from the browser URL and removes it from visible history." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:d301f8ffb2f876916c64149adc0a4907" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/api.ts#extractAndScrubLaunchToken> .
+	<urn:grafr:binding:752107750367ffe9ea35c67ab51218e7> a gr:SemanticBinding ;
+		rdfs:comment "Simulates a browser WebSocket connection so Studio UI tests can exercise live event handling without a real server." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:19f770cf400c7402e20854377c139da2" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/StudioApp.test.tsx#FakeWebSocket> .
+	<urn:grafr:binding:7776c5db06dc0948a62d0a056735554b> a gr:SemanticBinding ;
+		rdfs:comment "Defines the grouping lens options ('domain', 'role', or 'contract') for organizing architecture diagrams in the web studio." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:fcffa0c3ff91352dd0d48151dda9e6e8" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#HierarchyLens> .
+	<urn:grafr:binding:79a2a5a2baa6dcb7d523521c0e3e1cae> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI request payload for triggering a repository verification run with baseline and heuristic options." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:53e073bac5151e75af1c54f03c8b4842" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#VerifyRunRequest> .
+	<urn:grafr:binding:7a0ededd4d62d49f0fe16a4d870a0b0a> a gr:SemanticBinding ;
+		rdfs:comment "Formats a raw service or entity identifier into a clean endpoint label for browser views." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:149e223827e7ce69453d797c6cd7d03b" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/audience.ts#friendlyEndpointLabel> .
+	<urn:grafr:binding:7c0775d4c3343493fea22454bf0a23a6> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI summary of a source module impacted by a change and how many of its entities are affected." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:1731945161dd22ea8f5c4edc7b8706e0" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#ImpactModuleSummary> .
+	<urn:grafr:binding:7d2f674b3d4751bc325bc46801f3b404> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI response payload for checking authentication state and active worktree daemon connection details." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:4a430a67818f139a2ea355848ccf9788" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#SessionStatusResponse> .
+	<urn:grafr:binding:7f51d6fd54f8c279f413e5844a042ff0> a gr:SemanticBinding ;
+		rdfs:comment "Defines the three zoom levels (1, 2, or 3) used by the web studio to navigate from high-level capabilities down to modules and code symbols." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:43972660a238fe92796aa5e19799527d" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#C4Level> .
+	<urn:grafr:binding:7f6fc8dad14f68ac46cc3d807d2d7435> a gr:SemanticBinding ;
+		rdfs:comment "Defines the selection callback and test-inclusion filter props for GlobalSearchBar." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:6d484a23f6e8ebdd9faf240279688a6a" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/GlobalSearchBar.tsx#GlobalSearchBarProps> .
+	<urn:grafr:binding:7fe1b5c6d14ecdfcf67465c30541a3ae> a gr:SemanticBinding ;
+		rdfs:comment "Identifies cancelled fetch requests so superseded UI queries do not surface false error messages." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:02d6eb2b6e486c203c4bd03398525e04" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/api.ts#isAbortError> .
+	<urn:grafr:binding:7fea45d09ac532c175867c9175707898> a gr:SemanticBinding ;
+		rdfs:comment "Defines the allowed change-plan operation types ('require_entity', 'require_relation', 'forbid_relation', 'intent_spec') handled by the web UI." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:d477aff7029cebb1c7cdea26f8e381f7" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#PlanOperationKind> .
+	<urn:grafr:binding:81c1c905bb2de50278879149bccdcc57> a gr:SemanticBinding ;
+		rdfs:comment "Translates change-plan operation types into clear action labels for the browser interface." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:0553474eebb1def71531dd4905684906" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/audience.ts#friendlyPlanOpLabel> .
+	<urn:grafr:binding:81e63464c34105ea6aa4791b84916e94> a gr:SemanticBinding ;
+		rdfs:comment "Checks whether a displayed diagram edge corresponds to an evaluated operation in the active reconciliation plan." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:ceeb321cca7e8467a18b0baffaff0247" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#edgeMatchesPlanOp> .
+	<urn:grafr:binding:8296392bc7c6b8c05bd2cb80c058c603> a gr:SemanticBinding ;
+		rdfs:comment "Stores computed node coordinates in the in-memory layout cache for fast subsequent renders." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:eadd96b45821c41bc034d6e9a8a9ca2f" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#writeCachedPositions> .
+	<urn:grafr:binding:82ebf57aa5047026f8e83f0e174ad07f> a gr:SemanticBinding ;
+		rdfs:comment "Accepts outbound client messages on the simulated WebSocket during Studio frontend tests." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:7bc992ecb4772c301b79c13616de5d8c" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/StudioApp.test.tsx#FakeWebSocket::send> .
+	<urn:grafr:binding:83444cb2d5e22869c4ed0c36772878af> a gr:SemanticBinding ;
+		rdfs:comment "Computes a deterministic directional flow layout around a focal node, assigning upstream/downstream roles and decorating edges." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:82b793f5c4bbe2d15203bc594f77c0cc" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#computeDeterministicFlowLayout> .
+	<urn:grafr:binding:8371f74244e4c224246c592a3e547e95> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI request payload for installing a built-in architectural rule template with source, target, and output file parameters." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:b5b1ee0f64a039d3cfe60d531de35eec" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#InstallShapeTemplateRequest> .
+	<urn:grafr:binding:85106a919d6dff1454939273a4bd3470> a gr:SemanticBinding ;
+		rdfs:comment "Defines a lightweight entity reference used in the web UI's impact analysis drawer to list affected endpoints and direct callers." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:fcd05ef54e63f853bff5e9ec480eaaa3" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#ImpactEntityRef> .
+	<urn:grafr:binding:86b032de068ad21cd47c2edbc7784a6b> a gr:SemanticBinding ;
+		rdfs:comment "Clears cached diagram node positions so layouts can be recomputed from scratch." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:7cc4f95fbb6864d2ec1ddbfc44674202" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#clearLayoutPositionCache> .
+	<urn:grafr:binding:86fd449cc56432b5e521ae979a7c3eb7> a gr:SemanticBinding ;
+		rdfs:comment "Builds a deterministic cache key from layout direction, node heights, and visible nodes and edges." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:6fa1b30d62c5edf5527100e7830a187d" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#buildLayoutCacheKey> .
+	<urn:grafr:binding:88dab2ba021bcc82172a2b35e490536e> a gr:SemanticBinding ;
+		rdfs:comment "Enumerates the supported change request workflows available in the browser composer." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:43f85442207e675bce41beac5e887566" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/ChangeRequestComposer.tsx#ComposerAction> .
+	<urn:grafr:binding:8b311e2bef6f7d86f9d36cb47cd24a15> a gr:SemanticBinding ;
+		rdfs:comment "Formats node kind badges displayed on C4 architecture cards in the diagram canvas." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:cad607715999a2cf14a029b1e751f10e" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/C4NodeCard.tsx#formatKindLabel> .
+	<urn:grafr:binding:8cc4c13c866fc5e4a5260886072155b6> a gr:SemanticBinding ;
+		rdfs:comment "Returns the number of layout runs executed, supporting diagnostics and layout caching verification." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:049c26b2f90c2e84b5c2fbe3c97aa244" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#getLayoutRunCount> .
+	<urn:grafr:binding:8f459ca9249d7d25cb2a5fabadba8a83> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI response payload for displaying a code entity's source snippet with language metadata and line-highlight ranges." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:f47887e2effb16b2b86b4faa5c1e85c6" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#EntitySourceResponse> .
+	<urn:grafr:binding:93c87ea328b37690c11cba4fc735957f> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI report structure for showing overall behavioral check results, repository trust status, and individual command outcomes." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:da46c680c02494024b0734a472827a0f" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#BehavioralGateReport> .
+	<urn:grafr:binding:95dc93158a4fa71ba09385d95813ce04> a gr:SemanticBinding ;
+		rdfs:comment "Defines the search filter scopes ('all', 'concept', 'module', 'symbol') selectable in the web studio's search bar." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:caa6261a2fa03aad06872b1f8b0db28c" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#SearchScope> .
+	<urn:grafr:binding:9a061687e6fcfa1e33248622fe930c61> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI response payload for loading a zoom-level architecture canvas, including filter flags, truncation metadata, nodes, and edges." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:ebebcef2b519919c6afecfbc73c9b621" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#HierarchyResponse> .
+	<urn:grafr:binding:9bc0eb9fed3405c320f8130535918d8b> a gr:SemanticBinding ;
+		rdfs:comment "Provides a plain-English explanation of what a specific architecture health badge means." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:5b938883274ad147ec9efd1b5b09c1a0" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/audience.ts#friendlyBadgeExplanation> .
+	<urn:grafr:binding:9bd154cf8c4dfbfc6bec69d382e030cf> a gr:SemanticBinding ;
+		rdfs:comment "Classifies a node's directional role in flow view as upstream, focal, or downstream." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:889725606c078b7e9088c9615d696635" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#FlowRole> .
+	<urn:grafr:binding:9bfc206e272199235ac086140bb96efc> a gr:SemanticBinding ;
+		rdfs:comment "Checks whether a diagram node matches any SPARQL-highlighted IRI at the active C4 level." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:2c32e2fb10f1b939a4bf92a37781c699" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#isNodeSparqlHighlighted> .
+	<urn:grafr:binding:9dd0b064e9ffd3210a3e19f593bc5e6e> a gr:SemanticBinding ;
+		rdfs:comment "Validates whether a stored string value is a supported StudioMode." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:e3dddeaf15fe42c129d74fb72e0118fc" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/audience.ts#isStudioMode> .
+	<urn:grafr:binding:9f383d61631d444b478fe980d0f50664> a gr:SemanticBinding ;
+		rdfs:comment "Defines the input properties and enrichment/curation callbacks passed to the semantic curation drawer component." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:e2cd6d388de0ea11f4bc78971279cca1" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/SemanticCurationDrawer.tsx#SemanticCurationDrawerProps> .
+	<urn:grafr:binding:a19a94143025dcebb34b49fa5f65cc10> a gr:SemanticBinding ;
+		rdfs:comment "Caps client-side diagram nodes and edges under 150 items and reports hidden counts to keep browser rendering responsive." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:a281e18ca62b82edc1a572193739bf95" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#enforceClientUnder150Cap> .
+	<urn:grafr:binding:a1c70237bef08a3b41336e74f03c97bf> a gr:SemanticBinding ;
+		rdfs:comment "Bootstraps and mounts the React Studio web application into the browser DOM." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:eea32bb824573cdd3479273b50560ac1" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/main.tsx> .
+	<urn:grafr:binding:a28a7febc328e08f49be8a88dea589c5> a gr:SemanticBinding ;
+		rdfs:comment "Carries hierarchy node metadata, audience mode, flow role, highlight/selection state, and drill-down or inspect callbacks for canvas nodes." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:8cde39039b1255aa57848723535d85ef" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#C4NodeData> .
+	<urn:grafr:binding:a7872da555b00303410bcfda2c32fea0> a gr:SemanticBinding ;
+		rdfs:comment "Structures grouped search results by category for display in the GlobalSearchBar dropdown." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:826e04aa67243391926c9d34e3267f0a" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/GlobalSearchBar.tsx#SearchGroup> .
+	<urn:grafr:binding:a78bb54cf4e8dc3b56cedcd2b381bef0> a gr:SemanticBinding ;
+		rdfs:comment "Builds a default shapes list fixture for testing Studio rule and shape displays." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:d8fdb62f2e6edb9df6157b184e397ebd" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/StudioApp.test.tsx#defaultShapes> .
+	<urn:grafr:binding:a9d415630f2211e0753341d6244fa5fa> a gr:SemanticBinding ;
+		rdfs:comment "Constructs the WebSocket URL used by the web frontend to subscribe to live backend graph events." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:a6ac9839aa4813117c512ec308056ae8" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/api.ts#buildEventsWebSocketUrl> .
+	<urn:grafr:binding:ab29f20e64b3d095b9d35c3056bdf88c> a gr:SemanticBinding ;
+		rdfs:comment "Renders the browser drawer UI for triggering AI semantic enrichment and reviewing or curating business concept links for visible diagram nodes." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:f6962bec7b3a5a19b0783588b41efd35" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/SemanticCurationDrawer.tsx#SemanticCurationDrawer> .
+	<urn:grafr:binding:ab704e5e0bd7372cef10f64ea7e9d047> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI report structure for displaying architectural rule validation results, unsatisfied plan operations, and SHACL violations." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:2aa870a81163f31457dbd58ebc9f9b08" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#SemanticGateReport> .
+	<urn:grafr:binding:ac468b93ea4b0609d82a4bfc16dea81b> a gr:SemanticBinding ;
+		rdfs:comment "Carries hierarchy edge metadata and change-plan flags (forbidden or required) for rendering edges on the diagram canvas." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:b7ca39a7650508bbaa37daeecf8bd521" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#C4EdgeData> .
+	<urn:grafr:binding:ac60778ff8a9c6a1a36ef5e8f0a470b4> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI response payload for displaying a change-plan brief, including progress counts, affected scope, an AI agent prompt, and a markdown specification." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:1058060ca4761c457abc75419aeaf46c" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#PlanBriefResponse> .
+	<urn:grafr:binding:ac781e65ea8e41e5f3cd6fa054101c15> a gr:SemanticBinding ;
+		rdfs:comment "Describes the provenance of an entity summary (e.g., docstring or AI-generated) in readable terms." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:81bec6584d5330b70469010e7fa4779f" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/audience.ts#friendlySummarySourceLabel> .
+	<urn:grafr:binding:b050b93483e5562b2b999746661b4c0e> a gr:SemanticBinding ;
+		rdfs:comment "Estimates a diagram node's rendered height from its display name, badge label, audience mode, and flow role." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:e30db495252d87413845a5151a5c2e9c" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#estimateC4NodeHeight> .
+	<urn:grafr:binding:b382711c68d929aa0a06d91b0108cb81> a gr:SemanticBinding ;
+		rdfs:comment "Defines the traversal direction options ('both', 'upstream', or 'downstream') for the web studio's execution flow view." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:07a3f0058ce0eef363e96f77ff8359ee" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#FlowDirection> .
+	<urn:grafr:binding:b42160fd30a3fbe901dd613fffce134d> a gr:SemanticBinding ;
+		rdfs:comment "Lazily creates or reuses the background Web Worker that runs ELK diagram layouts." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:ca7090c447454f8803f885aaf9af7ac6" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#getOrCreateElkWorker> .
+	<urn:grafr:binding:b47f66bfd407384251c77c3f82fbb948> a gr:SemanticBinding ;
+		rdfs:comment "Provides a no-op disconnect method on the ResizeObserver test stub." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:1fa13683b1119de91f4ccf195467fc36" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/test-setup.ts#ResizeObserverMock::disconnect> .
+	<urn:grafr:binding:b9ef37117d5874804a377e4abf1b841a> a gr:SemanticBinding ;
+		rdfs:comment "Renders the architect-mode neighborhood panel for adjusting hop depth, inspecting neighbors, and curating concept links." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:f9a60ae8a924f7f4587790dbb916e7e0" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/NeighborhoodInspector.tsx#NeighborhoodInspector> .
+	<urn:grafr:binding:ba58ec3ceea218b30b6ef2ebfb4b1af3> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI summary report for an AI semantic enrichment run, covering provider details, proposed concepts and bindings written, token usage, and estimated cost." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:c464c27dea3d291934828f0136c23a4b" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#EnrichReport> .
+	<urn:grafr:binding:c0179d21ded33d6651e159d6ad5965dc> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI confirmation response after installing an architectural rule shape, reporting the shape identifier, file path, and triple count." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:8a0b7e08844c6eef248e1eb583dd56b3" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#InstalledShapeReport> .
+	<urn:grafr:binding:c025fec0f0b76af846a284d907f136da> a gr:SemanticBinding ;
+		rdfs:comment "Saves the user's selected Studio presentation mode in browser storage." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:4f93be8febf7581bf90b0c636f3b2d4c" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/audience.ts#persistStudioMode> .
+	<urn:grafr:binding:c0db6d570fbb4a48f4e572db66fd6803> a gr:SemanticBinding ;
+		rdfs:comment "Defines the combined web UI verification report bundling governance, semantic gate, and behavioral gate results." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:d60fc4d7cf6a724d1e8d8d3a7038eb87" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#VerificationReport> .
+	<urn:grafr:binding:c58ad04f9e60a750c4500cd962cb4c84> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI report structure for displaying the active change plan's satisfaction status, operations, affected callers, concepts, and invariants." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:5fda7800edb295b01cb06e97444c59ca" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#ReconciliationPlanReport> .
+	<urn:grafr:binding:c970e42341697ddc6864e017c421230d> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI data shape for summarizing an architectural rule file, its targeted component types, and human-readable rule messages." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:1492e26450b253fbed8b6062954f14c2" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#ArchitecturalInvariantSummary> .
+	<urn:grafr:binding:caec5d01752f0e5ac979b89cdf411d56> a gr:SemanticBinding ;
+		rdfs:comment "Lazily initializes and returns an in-process ELK layout instance when Web Workers are unavailable." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:163962d6a951c66d4b6278383d77496a" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#getInProcessElk> .
+	<urn:grafr:binding:cb60af77f3ed59af9a15461eb0d62966> a gr:SemanticBinding ;
+		rdfs:comment "Defines the detailed entity record displayed in the web studio's inspection drawer, including signature, doc summary, roles, contracts, bindings, and badges." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:f91ab473584bb74fee3a4c8e74439ea8" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#NeighborhoodEntity> .
+	<urn:grafr:binding:ce51ce0d6533a713704611fcc2b31d3b> a gr:SemanticBinding ;
+		rdfs:comment "Unions success and error responses returned by the diagram layout Web Worker." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:11c67ff4ce169b89c67137646bb8893a" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/elkWorker.ts#ElkWorkerResponse> .
+	<urn:grafr:binding:ce934af613280bce52d256710bb66873> a gr:SemanticBinding ;
+		rdfs:comment "Defines the discriminated union of web UI response formats for SELECT, ASK, CONSTRUCT, and UPDATE queries in the query workbench." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:9a7ecb3d2b5f1b273b9cad6028676526" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#SparqlResponse> .
+	<urn:grafr:binding:ced8fbf53c26abc5ae04e536dbeb6c57> a gr:SemanticBinding ;
+		rdfs:comment "Defines the input properties, verification state, and template-installation or verify callbacks for the SHACL shapes drawer." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:3b07aa87be54b03dfc92777e8f270d6d" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/ShaclShapesDrawer.tsx#ShaclShapesDrawerProps> .
+	<urn:grafr:binding:cf2650b1f2a213230436567f4b002456> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI report structure for displaying governance file integrity checks and any unauthorized edit violations." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:f9d61cd83a24f662c6bd9c01df79fe2a" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#GovernanceReport> .
+	<urn:grafr:binding:d0286109df75f28b8edebecd837b3919> a gr:SemanticBinding ;
+		rdfs:comment "Defines the discriminated union of web UI request payloads for promoting, rejecting, or merging inferred business concepts and bindings." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:a5145a124f1b7bc50c862fc132ed1dba" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#SemanticCurateRequest> .
+	<urn:grafr:binding:d1f8ff0b76447162ae2e439c398ecb62> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI representation of a cross-boundary interface link between two code entities and the shared contract keys connecting them." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:fe7da5d0422f4b6cf0a68de8bb986268" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#ContextContractLink> .
+	<urn:grafr:binding:d511e7bfcafc7ae53d4049748595ab7b> a gr:SemanticBinding ;
+		rdfs:comment "Determines whether the current browser environment supports offloading diagram layout to a Web Worker." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:0ebe71c0dc6cb1d5c7008a0fab1dc518" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#shouldUseElkWorker> .
+	<urn:grafr:binding:d51efb6ede4e9346aa34da121c4e80b8> a gr:SemanticBinding ;
+		rdfs:comment "Provides a no-op unobserve method on the ResizeObserver test stub." ;
+		prov:generatedAtTime "2026-12-27T19:30:57Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:test-automation-support> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:ded3a97196d7d8177fcb11c1608c06b8" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/test-setup.ts#ResizeObserverMock::unobserve> .
+	<urn:grafr:binding:d558604a7a7e743c854d65ee105b28b0> a gr:SemanticBinding ;
+		rdfs:comment "Extends the web studio's diagram edge with a plain-English verb label for rendering call and data-flow diagrams." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:50feed59e64ebe028fcec8ddca994c7d" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#FlowEdge> .
+	<urn:grafr:binding:d61b7da38373e3e8a17b0ca605eb80ea> a gr:SemanticBinding ;
+		rdfs:comment "Defines the four inspection tabs ('overview', 'flow', 'impact', 'code') in the ExplorerInspector drawer." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:b5588c8d5ca27ea094479052519dedd9" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/ExplorerInspector.tsx#InspectorTab> .
+	<urn:grafr:binding:d8ed78b3dec7baaf2ccd5baf77f4efcf> a gr:SemanticBinding ;
+		rdfs:comment "Transforms C4 hierarchy edges into React Flow edges with audience-friendly labels and change-plan status flags." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:c857f134456b107da3c8d08cd7e2cccd" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#decorateC4Edges> .
+	<urn:grafr:binding:da2b6a15865197553f204cfe6607024b> a gr:SemanticBinding ;
+		rdfs:comment "Defines the props interface for the searchable area picker used when composing change requests." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:cdc34f80b420b18149fcb4bc7464bc62" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/ChangeRequestComposer.tsx#AreaPickerProps> .
+	<urn:grafr:binding:db0b6a6737fa17f7a3a3749862083c96> a gr:SemanticBinding ;
+		rdfs:comment "Converts change impact risk levels into plain-English labels for users reviewing proposed changes." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:107400ef5973c0fed8495452ae6d7984" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/audience.ts#friendlyRiskLabel> .
+	<urn:grafr:binding:dbbab1000cd267539fb20b885fcdf299> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI data shape for displaying an inbound caller affected by a planned or inspected code change, including its location, signature, and relationship kind." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:d184ec8cda2d10594287dceb8407295e" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#AffectedCallerSummary> .
+	<urn:grafr:binding:de49d12d8f63288a2ee8263afdc0a262> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI summary of an individual upstream or downstream step in a flow trace, including distance, path, and connecting verb." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:8032330c876443769bb67dc47ca70807" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#FlowStepSummary> .
+	<urn:grafr:binding:e1a467fa31ea661754d85be970ff5e37> a gr:SemanticBinding ;
+		rdfs:comment "Renders the global search bar for finding business concepts, modules, and code entities across the repository." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:bb10ceaafaca0bf59ede1c594e3360c3" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/GlobalSearchBar.tsx#GlobalSearchBar> .
+	<urn:grafr:binding:e466d42c54ac9c8c2c885835834f82bf> a gr:SemanticBinding ;
+		rdfs:comment "Defines the origin types ('curated', 'inferred', 'docstring', 'synthesized') used by the web UI to label where a plain-English summary came from." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:ce2f446e3a64adebf07f78994cf9ece1" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#SummarySource> .
+	<urn:grafr:binding:e5981875ef457879905840b770316115> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI progress structure for tracking a running AI semantic enrichment job, including batch counts, written bindings, and final report." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:77c36313b36dd1135b4142d70360951b" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#EnrichJobStatus> .
+	<urn:grafr:binding:e707d271e23996807e14c024cf8bc262> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI summary of a business capability impacted by a potential code change and the count of affected entities within it." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:56282ba34e00e6d05dd27c36940069fa" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#ImpactCapabilitySummary> .
+	<urn:grafr:binding:e77f9903709019ef8dadfbc7c2df4d0c> a gr:SemanticBinding ;
+		rdfs:comment "Sends authenticated JSON HTTP requests from the browser UI to the Studio backend and throws ApiError on failure." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:1b25ecf9284a9073a0ad7e426fb0e3d0" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/api.ts#requestJson> .
+	<urn:grafr:binding:e89a4d203ee5a4b51e8d4f18c2edecca> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI representation of a dependency or call relationship between two entities along with its resolution confidence." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:3c64803b1039b3040a65fa4c10cf05aa" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#ContextRelationSummary> .
+	<urn:grafr:binding:ea4fe361b4a0f348590050749e303699> a gr:SemanticBinding ;
+		rdfs:comment "Represents a successful Web Worker layout response containing computed node x/y coordinates." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:11c73c218b70ddc19b69c0a0e50c6172" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/elkWorker.ts#ElkWorkerSuccessResponse> .
+	<urn:grafr:binding:eb7efd2899d57dcf2f639302b29df73d> a gr:SemanticBinding ;
+		rdfs:comment "Represents a layout request sent to the background Web Worker with a request ID and ELK graph payload." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:53536bca1b09f7863d5b58dd95a9a8f2" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/elkWorker.ts#ElkWorkerRequest> .
+	<urn:grafr:binding:ec795e53438dece8bb4cdf9522b87d87> a gr:SemanticBinding ;
+		rdfs:comment "Defines the highlight count and query execution or clear-highlight callbacks for the SPARQL workbench drawer." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:94652b7ca66e55a557e59c76cc22a93b" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/SparqlWorkbenchDrawer.tsx#SparqlWorkbenchDrawerProps> .
+	<urn:grafr:binding:efdd05b28117853726a6af6da26aaa39> a gr:SemanticBinding ;
+		rdfs:comment "Returns the base node card height for the selected Studio audience mode." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:22ecc6391ebd31aae96069d321262a45" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#nodeHeightForMode> .
+	<urn:grafr:binding:f1f8eff6d349bc40a7613abf31b4ab1c> a gr:SemanticBinding ;
+		rdfs:comment "Renders the detail inspection drawer showing plain-English overviews, dependency flows, impact analysis, and code details." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:e4edc13f64b2f3b5a439ba1ed8ef233e" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/ExplorerInspector.tsx#ExplorerInspector> .
+	<urn:grafr:binding:f437d78c8288f44ed70b2ad261bf50ad> a gr:SemanticBinding ;
+		rdfs:comment "Updates canvas node highlight flags based on the current set of SPARQL-matched IRIs and C4 zoom level." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:030bf6a4ac9ed51de8ae26cbb3120f09" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/layout.ts#applySparqlHighlightsToNodes> .
+	<urn:grafr:binding:f4a98953bf2a6d6ac184c29e5836dcb0> a gr:SemanticBinding ;
+		rdfs:comment "Custom error type representing failed HTTP API requests from the Studio web frontend." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:c8ba2ae64847ad30980d76ea41362ff3" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/api.ts#ApiError> .
+	<urn:grafr:binding:f617ae277171976c6b9a68b6146646ad> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI data shape for presenting the pass/fail status, exit code, duration, and output logs of a single automated verification command." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:f7e55f29f34ec76ba72d61fbbbd313b3" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#BehavioralCommandResult> .
+	<urn:grafr:binding:f7a1af61f2e6de7394bb7674994c1cc1> a gr:SemanticBinding ;
+		rdfs:comment "Defines the web UI descriptor for listing a built-in architectural rule template by its identifier and plain-English summary." ;
+		prov:generatedAtTime "2026-12-27T19:11:28Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:2657dcee581493a5df3a7bb7567d88b2" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/types.ts#BuiltinTemplateDescriptor> .
+	<urn:grafr:binding:ff725488b382cb248e09801384b1631c> a gr:SemanticBinding ;
+		rdfs:comment "Renders the browser drawer UI for writing and running SPARQL queries and managing highlighted matching nodes on the canvas." ;
+		prov:generatedAtTime "2026-12-27T19:10:40Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:c19a1ed94b2aadf17df1653cc7f820a8" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/components/SparqlWorkbenchDrawer.tsx#SparqlWorkbenchDrawer> .
+	<urn:grafr:binding:ffc070b18e9466f087be0fcde3161d2c> a gr:SemanticBinding ;
+		rdfs:comment "Maps technical node and entity kind codes into readable category labels for the UI." ;
+		prov:generatedAtTime "2026-12-27T19:10:02Z"^^xsd:dateTime ;
+		prov:wasAttributedTo <urn:grafr:agent:agy:default> ;
+		gr:boundConcept <urn:grafr:concept:studio-web-frontend> ;
+		gr:curationState "curated" ;
+		gr:driftState "verified" ;
+		gr:interfaceFingerprint "blake3:fb82bd998de5e9a1bc774a805c927da3" ;
+		gr:subjectEntity <urn:grafr:entity:web/src/audience.ts#friendlyKindLabel> .
+	<urn:grafr:entity:web/package.json> gr:implementsConcept <urn:grafr:concept:build-and-packaging> .
+	<urn:grafr:entity:web/src/StudioApp.live.test.tsx#makeLiveWebSocketClass> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
+	<urn:grafr:entity:web/src/StudioApp.live.test.tsx#resolveGrafrBinary> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
+	<urn:grafr:entity:web/src/StudioApp.test.tsx#FakeWebSocket> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
+	<urn:grafr:entity:web/src/StudioApp.test.tsx#FakeWebSocket::close> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
+	<urn:grafr:entity:web/src/StudioApp.test.tsx#FakeWebSocket::emitServerEvent> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
+	<urn:grafr:entity:web/src/StudioApp.test.tsx#FakeWebSocket::send> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
+	<urn:grafr:entity:web/src/StudioApp.test.tsx#defaultShapes> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
+	<urn:grafr:entity:web/src/StudioApp.test.tsx#emptyPlan> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
+	<urn:grafr:entity:web/src/StudioApp.test.tsx#sampleLevel1Hierarchy> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
+	<urn:grafr:entity:web/src/StudioApp.tsx#NavScope> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/StudioApp.tsx#StudioApp> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/api.ts#ApiError> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/api.ts#buildEventsWebSocketUrl> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/api.ts#extractAndScrubLaunchToken> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/api.ts#isAbortError> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/api.ts#requestJson> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/audience.ts#StudioMode> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/audience.ts#displayNodeName> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/audience.ts#friendlyBadgeExplanation> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/audience.ts#friendlyBadgeLabel> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/audience.ts#friendlyEdgeVerb> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/audience.ts#friendlyEndpointLabel> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/audience.ts#friendlyKindLabel> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/audience.ts#friendlyPlanOpLabel> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/audience.ts#friendlyRiskLabel> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/audience.ts#friendlySummarySourceLabel> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/audience.ts#isConcreteLocalEntity> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/audience.ts#isImpactEligibleNode> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/audience.ts#isStudioMode> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/audience.ts#persistStudioMode> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/audience.ts#resolveInitialStudioMode> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/C4NodeCard.tsx#areC4NodePropsEqual> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/C4NodeCard.tsx#formatKindLabel> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/ChangePlanDrawer.tsx#ChangePlanDrawer> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/ChangePlanDrawer.tsx#ChangePlanDrawerProps> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/ChangeRequestComposer.tsx#AreaPickerProps> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/ChangeRequestComposer.tsx#AreaSearchPicker> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/ChangeRequestComposer.tsx#ChangeRequestComposer> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/ChangeRequestComposer.tsx#ChangeRequestComposerProps> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/ChangeRequestComposer.tsx#ComposerAction> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/ChangeRequestComposer.tsx#getScopeInfo> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/ExplorerInspector.tsx#ExplorerInspector> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/ExplorerInspector.tsx#ExplorerInspectorProps> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/ExplorerInspector.tsx#InspectorTab> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/GlobalSearchBar.tsx#GlobalSearchBar> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/GlobalSearchBar.tsx#GlobalSearchBarProps> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/GlobalSearchBar.tsx#SearchGroup> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/NeighborhoodInspector.tsx#NeighborhoodInspector> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/NeighborhoodInspector.tsx#NeighborhoodInspectorProps> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/NeighborhoodInspector.tsx#isCuratableTargetIri> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/SemanticCurationDrawer.tsx#SemanticCurationDrawer> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/SemanticCurationDrawer.tsx#SemanticCurationDrawerProps> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/ShaclShapesDrawer.tsx#ShaclShapesDrawer> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/ShaclShapesDrawer.tsx#ShaclShapesDrawerProps> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/SparqlWorkbenchDrawer.tsx#SparqlWorkbenchDrawer> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/SparqlWorkbenchDrawer.tsx#SparqlWorkbenchDrawerProps> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/SparqlWorkbenchDrawer.tsx#formatSparqlTerm> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/components/StudioCanvas.tsx#StudioCanvasProps> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/elk.d.ts> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/elkWorker.ts#ElkWorkerErrorResponse> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/elkWorker.ts#ElkWorkerRequest> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/elkWorker.ts#ElkWorkerResponse> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/elkWorker.ts#ElkWorkerSuccessResponse> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#C4EdgeData> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#C4NodeData> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#ElkGraph> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#ElkInstance> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#FlowRole> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#LayoutResult> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#applySparqlHighlightsToNodes> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#buildLayoutCacheKey> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#clearLayoutPositionCache> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#computeDeterministicC4Layout> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#computeDeterministicFlowLayout> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#decorateC4Edges> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#decorateFlowEdges> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#edgeMatchesPlanOp> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#enforceClientUnder150Cap> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#estimateC4NodeHeight> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#getInProcessElk> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#getLayoutRunCount> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#getOrCreateElkWorker> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#inferFlowRoleMap> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#isNodeSparqlHighlighted> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#nodeHeightForMode> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#readCachedPositions> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#runElkLayoutWithCache> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#shouldUseElkWorker> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/layout.ts#writeCachedPositions> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/main.tsx> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/test-setup.ts#ResizeObserverMock> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
+	<urn:grafr:entity:web/src/test-setup.ts#ResizeObserverMock::disconnect> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
+	<urn:grafr:entity:web/src/test-setup.ts#ResizeObserverMock::observe> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
+	<urn:grafr:entity:web/src/test-setup.ts#ResizeObserverMock::unobserve> gr:implementsConcept <urn:grafr:concept:test-automation-support> .
+	<urn:grafr:entity:web/src/types.ts#AffectedCallerSummary> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#ArchitecturalInvariantSummary> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#BehavioralCommandResult> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#BehavioralGateReport> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#BuiltinTemplateDescriptor> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#C4Level> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#ContextBindingSummary> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#ContextContractLink> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#ContextExternalSymbolSummary> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#ContextRelationSummary> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#ControlPlaneEvent> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#DomainConceptDetail> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#EnrichJobStatus> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#EnrichReport> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#EntitySourceResponse> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#EvaluatedPlanOperation> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#FlowDirection> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#FlowEdge> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#FlowGraphResponse> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#FlowStepSummary> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#GovernanceReport> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#GovernanceViolation> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#GraphSearchResponse> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#HealthBadge> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#HierarchyEdge> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#HierarchyLens> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#HierarchyNode> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#HierarchyResponse> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#ImpactAnalysisResponse> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#ImpactCapabilitySummary> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#ImpactEntityRef> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#ImpactModuleSummary> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#InstallShapeTemplateRequest> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#InstalledShapeReport> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#NeighborhoodEntity> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#NeighborhoodResponse> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#PlanBriefResponse> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#PlanMutateRequest> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#PlanMutateResponse> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#PlanOperationKind> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#ReconciliationPlanReport> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#RiskLevel> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#SearchResultItem> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#SearchScope> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#SemanticCurateRequest> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#SemanticCurateResponse> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#SemanticEnrichRequest> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#SemanticGateReport> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#SessionStatusResponse> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#ShaclViolation> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#ShapeFileSummary> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#ShapesListReport> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#SparqlResponse> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#SparqlTermBinding> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#SummarySource> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#TokenUsageReport> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#VerificationReport> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#VerifyRunRequest> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/src/types.ts#ViolatingRelation> gr:implementsConcept <urn:grafr:concept:studio-web-frontend> .
+	<urn:grafr:entity:web/vite.config.ts> gr:implementsConcept <urn:grafr:concept:build-and-packaging> .
+}
