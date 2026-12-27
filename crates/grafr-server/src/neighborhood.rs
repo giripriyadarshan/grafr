@@ -176,7 +176,7 @@ pub async fn get_neighborhood(
             .into_iter()
             .filter(|v| {
                 matches_neighborhood(&v.focus_node)
-                    || v.value.as_deref().is_some_and(&matches_neighborhood)
+                    || v.value.as_deref().is_some_and(matches_neighborhood)
             })
             .collect();
 
