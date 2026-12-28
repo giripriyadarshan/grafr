@@ -12,11 +12,12 @@ tag-driven releases safely across package managers, and serves versioned `mdBook
   `v<major>.<minor>.<patch>[-<prerelease>]` must be an ancestor of `origin/release/<major>.<minor>`
   (enforced fail-fast by `scripts/release/classify_release.py` in `.github/workflows/release.yml`).
 - **Support & EOL policy:**
-  - During `0.x`, only the latest `0.<minor>` line is actively maintained (with brief overlap while
-    stabilizing the next minor line).
-  - Starting at `1.0`, the latest **two** minor release lines receive security and critical bugfix
-    backports.
-  - Older release lines remain available in the documentation switcher with an explicit EOL banner.
+  - Only the latest minor release line receives new features and general bugfixes.
+  - Every released minor line receives **security / CVE fixes for up to 2 years** from its initial
+    release date. Once a newer minor line ships, prior minor lines enter **Security / CVE fixes
+    only** mode (feature EOL) for the remainder of their 2-year window.
+  - After the 2-year security window ends, a release line reaches full EOL and remains available in
+    the documentation switcher with an explicit EOL banner.
   - Historical `v0.1.0` and `v0.1.1` fold into `/v0.1/` (building the latest commit/tag on `0.1`).
 
 CI (`.github/workflows/ci.yml`), Kani formal verification (`.github/workflows/formal-verify.yml`),
@@ -57,10 +58,12 @@ Always merge the fix into `main` first.
 
 ### Automated backport (label-driven)
 
-Add the label `backport/<major>.<minor>` (for example `backport/0.1`) to a merged PR whose base
-branch is `main` (either before or after merging). `.github/workflows/backport.yml` uses
-`actions/checkout@v7` and native `git cherry-pick -x` (SHA-256 Git compatible) to open a PR
-targeting `release/<major>.<minor>`.
+Add the label `backport/<major>.<minor>` (for example `backport/0.1`) to a merged same-repo PR
+whose base branch is `main` (either before or after merging). `.github/workflows/backport.yml` uses
+`pull_request` (`types: [closed, labeled]`), `actions/checkout@v7`, and native `git cherry-pick -x`
+(SHA-256 Git compatible) to open a PR targeting `release/<major>.<minor>` without requiring
+GitHub's `pull_request_target` public-repository policy. Fork PRs should be backported manually with
+`git cherry-pick -x -S` below.
 
 - **Signed-commit interaction (`required_signatures`):** Commits created with `GITHUB_TOKEN` are
   unsigned. If `release/*` enforces `required_signatures`, merge automated backport PRs using
@@ -170,6 +173,12 @@ Each version builds inside a detached `git worktree` so `{{#include}}` directive
 `GLOSSARY.md` and `docs/adr/*.md` resolve accurately against that version's tree.
 
 ### Marking a release line EOL
+
+Only add a minor line to `"eol_lines"` in `docs/versions.json` once its **2-year security support
+window** ends. While an older line is in **Security / CVE fixes only** mode (feature EOL), leave it
+out of `"eol_lines"` so the docs switcher continues to present it as a maintained older line.
+
+When the 2-year security window expires:
 
 1. Add the minor line (e.g. `"0.1"`) to `"eol_lines"` in `docs/versions.json` on `main`.
 2. Update the **Supported Versions** table in `SECURITY.md`.

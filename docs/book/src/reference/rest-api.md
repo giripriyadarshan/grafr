@@ -47,12 +47,69 @@ in `hidden_node_count` / `hidden_edge_count` with `truncated: true`.
 | `lens` | `domain`, `role`, `contract` | `domain` |
 | `include_heuristic` | `true` / `false` | `false` |
 | `include_utilities` | show cross-cutting utilities (logging, telemetry) | `false` |
+| `include_tests` | show unbound test, fixture, mock, benchmark, and example files | `false` |
+| `include_neighbors` | include neighboring nodes connected across the current scope | `true` |
+| `auto_unwrap_single_root` | unwrap a lone top-level Domain Concept cluster automatically | `false` |
 | `focus` | IRI to center on | — |
 
-Nodes carry `id`, `kind`, `label`, `repo_path`, `language`, `signature`,
-`interface_fingerprint`, `curation_state`, `architectural_roles`, `domain_concepts`,
-`contract_keys`, and status `badges`. Edges carry `source`, `target`, `kind`,
-`confidence`, and an aggregate `weight`.
+Nodes carry `id`, `kind`, `label`, `display_name`, `summary`, `summary_source` (`curated` |
+`inferred` | `docstring` | `synthesized`), `has_child_concepts`, `broader_concepts`, `start_line`,
+`end_line`, `repo_path`, `language`, `signature`, `interface_fingerprint`, `curation_state`,
+`architectural_roles`, `domain_concepts`, `contract_keys`, and status `badges`. Top-level
+responses also report `filtered_test_count` and optional `unwrapped_root_id` /
+`unwrapped_root_label`. Edges carry `source`, `target`, `kind`, `confidence`, and an aggregate
+`weight`.
+
+### `GET /api/v1/graph/search`
+
+Multi-token global search across Domain Concepts, Modules, and symbols with C4 navigation hints.
+
+| Query parameter | Values | Default |
+| :--- | :--- | :--- |
+| `q` | Search query text (required non-empty) | — |
+| `scope` | `all`, `concept`, `module`, `symbol` | `all` |
+| `limit` | Maximum results (`1`–`100`) | `25` |
+| `include_tests` | Include test and fixture files | `false` |
+
+Returns `{ query, scope, total_matches, results[] }`, where each result includes
+`navigation_level`, `parent_concept_iri`, `parent_module_iri`, `display_name`, `summary`,
+`summary_source`, `badges`, and `match_reason`.
+
+### `GET /api/v1/graph/flow`
+
+Bounded directional flow trace including cross-language **Contract Links**.
+
+| Query parameter | Values | Default |
+| :--- | :--- | :--- |
+| `iri` (alias `target`, `uri`) | Focal Code Entity, Module, or Domain Concept IRI | required |
+| `direction` | `both`, `upstream`, `downstream` | `both` |
+| `depth` | Traversal depth (`1`–`4`) | `3` |
+| `include_heuristic` | Include heuristic edges | `false` |
+
+Returns `{ focal_iri, focal_label, direction, depth, include_heuristic, total_visible_items, truncated, hidden_node_count, hidden_edge_count, nodes[], edges[], upstream_steps[], downstream_steps[] }`.
+
+### `GET /api/v1/graph/impact`
+
+Reverse-BFS blast-radius analysis and applicable SHACL guardrails.
+
+| Query parameter | Values | Default |
+| :--- | :--- | :--- |
+| `iri` (alias `target`, `uri`) | Target Code Entity, Module, or Domain Concept IRI | required |
+| `depth` | Reverse traversal depth (`1`–`4`) | `3` |
+| `include_heuristic` | Include heuristic edges | `false` |
+
+Returns `{ target_iri, target_label, target_kind, risk_level, risk_summary, direct_caller_count, transitive_caller_count, affected_capabilities[], affected_endpoints[], affected_modules[], direct_callers[], applicable_invariants[] }`.
+
+### `GET /api/v1/entity/source`
+
+Strictly path-confined source code peek validated with `grafr-kernel::path_guard`.
+
+| Query parameter | Values | Default |
+| :--- | :--- | :--- |
+| `iri` (alias `target`, `uri`) | Local Code Entity or Module IRI | required |
+| `context_lines` | Surrounding context lines (`0`–`10`) | `3` |
+
+Returns `{ iri, repo_path, language, start_line, end_line, highlight_start_line, highlight_end_line, snippet, truncated }` (capped at 150 lines).
 
 ### `GET /api/v1/graph/neighborhood`
 
@@ -69,8 +126,16 @@ active Change Operations, SHACL violations touching the slice, and `badges_by_ir
 
 ### `GET /api/v1/plan`
 
-Re-indexes and evaluates the active plan; returns satisfied and unsatisfied operations.
-Accepts `?include_heuristic=true`.
+Evaluates and returns the active Change Plan with satisfied and unsatisfied operations.
+Accepts `?include_heuristic=true` and `?sync=true` (forces canonical graph reload and re-index
+before reading from the snapshot cache).
+
+### `GET /api/v1/plan/brief`
+
+Generates a stakeholder Markdown specification and copy-paste-ready MCP coding-agent handoff prompt
+from the active Change Plan. Accepts `?include_heuristic=true` and `?sync=true`.
+
+Returns `{ active, total_operations, satisfied_count, unsatisfied_count, scope_summary, affected_capabilities[], affected_modules[], agent_prompt, markdown_spec }`.
 
 ### `POST /api/v1/plan/mutate`
 
@@ -101,6 +166,7 @@ The response is `{ "outcome": …, "plan": <re-evaluated plan> }`.
 
 ```json
 { "dry_run": true, "module_prefix": "src/billing", "drifted_only": false,
+  "unmapped_only": false, "include_tests": false, "batch_size": 60, "async_job": false,
   "provider": "anthropic", "model": "…", "endpoint": null }
 ```
 
@@ -109,9 +175,19 @@ for built-in CLI-agent providers `claude-cli`, `codex-cli`, `agy`, and `opencode
 `cli_only: true` and `estimated_cost_usd: 0.0`, spawning zero subprocesses). All fields are
 optional; unset values fall back to `[enrichment]` in `config.toml`.
 
+Setting `async_job: true` (when `dry_run` is `false`) launches enrichment in the background and
+returns `202 Accepted` with the initial `EnrichJobStatus`, streaming updates via
+`enrichment_progress` / `enrichment_failed` / `semantic_updated` WebSocket events. Returns
+`409 Conflict` if an enrichment job is already running for the worktree.
+
 Live execution (`dry_run: false`) of any CLI-agent provider is forbidden over HTTP and returns
 `403 Forbidden`. Requests specifying `custom-cli` are rejected with `403 Forbidden` for both
 `dry_run: true` and `dry_run: false`, and this endpoint accepts no custom command field.
+
+### `GET /api/v1/semantic/enrich/status`
+
+Returns the current or most recent background enrichment job status (`EnrichJobStatus`):
+`{ running, job_id, provider, model, phase, current_batch, total_batches, entities_count, bindings_written_so_far, error, report }`.
 
 ### `POST /api/v1/semantic/curate`
 
@@ -162,6 +238,8 @@ Upgrade to a WebSocket (same authentication) to receive a stream of JSON message
 | `drift_detected` | Bindings became drifted or were restored |
 | `plan_updated` | The Change Plan changed |
 | `semantic_updated` | Enrichment, curation, or agent proposals changed semantics |
+| `enrichment_progress` | A background `async_job` enrichment batch progressed |
+| `enrichment_failed` | A background `async_job` enrichment run failed |
 | `shapes_updated` | A SHACL template was installed |
 | `verification_completed` | A verification run finished |
 | `resync_required` | Emitted with `sequence: 0` and `{ "skipped": <n> }` when a slow client lags behind the broadcast buffer and must refetch state |

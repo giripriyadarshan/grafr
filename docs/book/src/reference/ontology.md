@@ -65,6 +65,9 @@ and structural patterns:
 | `gr:bodyDigest` | Body hash (local cache only; never exported to Git) |
 | `gr:hasParseError` | `true` if the file had syntax errors (valid siblings are still extracted) |
 | `gr:contractKey` | Normalized route template, RPC name, or table name used to match Contract Links |
+| `gr:docSummary` | Extracted doc comment summary for the entity (`xsd:string`) |
+| `gr:startLine` | 1-indexed start line in the source file (`xsd:integer`) |
+| `gr:endLine` | 1-indexed end line in the source file (`xsd:integer`) |
 | `gr:hasRole` | Entity → `ArchitecturalRole` |
 | `gr:defines` | Module → entity it defines |
 

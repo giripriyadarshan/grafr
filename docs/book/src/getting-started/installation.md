@@ -130,27 +130,27 @@ cargo build --release -p grafr-cli
 
 Unversioned channels (`releases/latest`, Homebrew, Scoop, and Arch Pacman) always track the
 highest stable release and are intentionally never downgraded when a backport patch is
-published for an older release line. To pin a specific version (for example `0.1.2`):
+published for an older release line. To pin a specific version (for example `0.1.3`):
 
 ```sh
 # Cargo (crates.io)
-cargo install grafr-cli --version 0.1.2
+cargo install grafr-cli --version 0.1.3
 
 # Debian / Ubuntu (APT — version-aware repository)
-sudo apt-get install -y grafr=0.1.2-1
+sudo apt-get install -y grafr=0.1.3-1
 
 # Fedora / RHEL (DNF — version-aware repository)
-sudo dnf install -y grafr-0.1.2
+sudo dnf install -y grafr-0.1.3
 
 # macOS / Linux (Shell installer pinned to a release tag)
 curl --proto '=https' --tlsv1.2 -LsSf \
-  https://github.com/giripriyadarshan/grafr/releases/download/v0.1.2/grafr-cli-installer.sh | sh
+  https://github.com/giripriyadarshan/grafr/releases/download/v0.1.3/grafr-cli-installer.sh | sh
 ```
 
-On Windows PowerShell, replace `releases/latest/download/` with `releases/download/v0.1.2/`:
+On Windows PowerShell, replace `releases/latest/download/` with `releases/download/v0.1.3/`:
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://github.com/giripriyadarshan/grafr/releases/download/v0.1.2/grafr-cli-installer.ps1 | iex"
+powershell -ExecutionPolicy ByPass -c "irm https://github.com/giripriyadarshan/grafr/releases/download/v0.1.3/grafr-cli-installer.ps1 | iex"
 ```
 
 ## Check the installation

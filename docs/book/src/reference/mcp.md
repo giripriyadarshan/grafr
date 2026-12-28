@@ -24,9 +24,9 @@ and the Architectural Invariants that apply.
 
 ### `get_semantic_context`
 
-Returns the k-hop neighborhood of a target: signatures, Architectural Roles, resolved
-relations, cross-language Contract Links, inbound callers, and Semantic Bindings with drift
-status.
+Returns the k-hop neighborhood of a target: signatures, extracted `doc_summary`, source line spans
+(`start_line`, `end_line`), Architectural Roles, resolved relations, cross-language Contract
+Links, inbound callers, and Semantic Bindings with drift status.
 
 | Argument | Type | Default | Description |
 | :--- | :--- | :--- | :--- |

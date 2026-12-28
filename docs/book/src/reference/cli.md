@@ -192,7 +192,8 @@ Estimate or run LLM enrichment. See [Semantic Enrichment & Curation](../guides/e
 
 ```sh
 grafr enrich [--dry-run] [-y|--yes] [--provider <P>] [--model <M>] [--endpoint <URL>]
-             [--command <CMD>] [--module <PREFIX>] [--drifted-only] [--json] [--path <PATH>]
+             [--command <CMD>] [--module <PREFIX>] [--drifted-only] [--unmapped-only]
+             [--include-tests] [--two-pass] [--batch-size <N>] [--json] [--path <PATH>]
 ```
 
 | Option | Meaning |
@@ -205,6 +206,10 @@ grafr enrich [--dry-run] [-y|--yes] [--provider <P>] [--model <M>] [--endpoint <
 | `--command <CMD>` | Direct-argv custom local CLI command without a shell (implies `--provider custom-cli`; CLI-only, rejected in `config.toml` and over HTTP) |
 | `--module <MODULE>` (alias `--scope`) | Limit to a repo-relative directory prefix |
 | `--drifted-only` | Only entities whose bindings are `drifted` |
+| `--unmapped-only` | Enrich only Code Entities that do not yet have any Semantic Binding |
+| `--include-tests` | Include test suites, fixtures, mocks, benchmarks, and example files (excluded by default) |
+| `--two-pass` | Force two-pass enrichment (Pass 1 induces a locked global capability tree before classifying entity batches) |
+| `--batch-size <N>` | Maximum Code Entities per enrichment batch (defaults to `60`) |
 
 Defaults for provider, model, and endpoint come from `[enrichment]` in
 [`config.toml`](configuration.md#enrichment). Live execution of CLI-agent providers is CLI-only
@@ -308,6 +313,22 @@ grafr plan complete [--force] [--include-heuristic]
 ```
 
 `--force` clears the plan even if operations remain unsatisfied.
+
+### `grafr plan brief`
+
+Generate a stakeholder Markdown specification or copy-paste-ready MCP coding-agent handoff prompt
+from the active Change Plan in `.grafr/desired.trig`.
+
+```sh
+grafr plan brief [--format <markdown|prompt>] [--include-heuristic] [--json] [--path <PATH>]
+```
+
+| Option | Default | Meaning |
+| :--- | :--- | :--- |
+| `--format <FORMAT>` | `markdown` | `markdown` (stakeholder specification) or `prompt` (coding-agent handoff prompt) |
+| `--include-heuristic` | | Include heuristic relations when evaluating the Change Plan |
+
+With `--json`, outputs `{ active, total_operations, satisfied_count, unsatisfied_count, scope_summary, affected_capabilities, affected_modules, agent_prompt, markdown_spec }`.
 
 ## `grafr serve`
 

@@ -43,3 +43,5 @@
   - [0005 — Write-Through Git Files](design/adr/0005.md)
   - [0006 — Interface Fingerprints](design/adr/0006.md)
   - [0007 — Single Hierarchical Canvas](design/adr/0007.md)
+  - [0008 — Verified Zero-FFI Policy Kernel](design/adr/0008.md)
+  - [0009 — Dual-Audience Explorer Mode](design/adr/0009.md)

@@ -65,6 +65,7 @@ Use `grafr daemon` to inspect or stop the daemon for the current worktree.
 | :--- | :--- |
 | `grafr-cli` | The `grafr` binary and its subcommands |
 | `grafr-core` | Config, IRIs, RDF store and canonical serialization, daemon, merge driver, scaffolding |
+| `grafr-kernel` | `#![forbid(unsafe_code)]`, zero-FFI verified policy, security, governance, curation, and RDF merge kernel ([ADR-0008](../design/adr/0008.md)) |
 | `grafr-extract` | Two-pass `tree-sitter` extraction, manifests, Contract Links, Tier-2 materialization |
 | `grafr-semantic` | LLM providers, enrichment, curation, file-move relocation |
 | `grafr-verify` | Governance integrity, Change Plan evaluation, SHACL gate, trust store, reports |
@@ -83,4 +84,5 @@ Use `grafr daemon` to inspect or stop the daemon for the current worktree.
 | MCP | `rmcp` |
 | HTTP & embedded UI | `axum`, build-time embedded SPA assets |
 | Web studio | React, TypeScript, Vite, React Flow (`@xyflow/react`), `elkjs` |
+| Formal verification | `Kani` bounded model checking (`grafr-kernel`), `Stateright` explicit-state protocol models, `Proptest` property suites |
 | Packaging | `dist` (cargo-dist) |
