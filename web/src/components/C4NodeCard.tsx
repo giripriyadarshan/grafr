@@ -4,6 +4,7 @@ import {
   displayNodeName,
   friendlyBadgeExplanation,
   friendlyBadgeLabel,
+  friendlyDiffLabel,
   friendlyKindLabel,
 } from '../audience';
 import type { C4NodeData } from '../layout';
@@ -84,6 +85,9 @@ export const C4NodeCard = memo(function C4NodeCard({
   if (!node.in_parent_scope) {
     classNames.push('c4-node-external-scope');
   }
+  if (node.diff_status) {
+    classNames.push(`c4-diff-${node.diff_status}`);
+  }
 
   const targetPos = inFlowView ? Position.Left : Position.Top;
   const sourcePos = inFlowView ? Position.Right : Position.Bottom;
@@ -123,6 +127,15 @@ export const C4NodeCard = memo(function C4NodeCard({
         )}
         {!isExplorer && node.language && <span className="c4-lang-pill">{node.language}</span>}
         {sparqlHighlighted && <span className="c4-match-pill">SPARQL Match</span>}
+        {node.diff_status && (
+          <span
+            className={`c4-diff-pill c4-diff-pill-${node.diff_status}`}
+            data-testid={`diff-badge-${node.id}`}
+            data-diff-status={node.diff_status}
+          >
+            {friendlyDiffLabel(node.diff_status)}
+          </span>
+        )}
       </div>
 
       <div className="c4-node-title" title={isExplorer ? titleText : node.id}>

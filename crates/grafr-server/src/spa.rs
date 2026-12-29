@@ -22,6 +22,10 @@ pub struct SpaAsset {
     pub immutable: bool,
 }
 
+pub fn iter_embedded_spa_assets() -> impl Iterator<Item = (&'static str, &'static [u8])> {
+    EMBEDDED_STUDIO_ASSETS.iter().copied()
+}
+
 pub fn get_embedded_spa_asset(normalized_path: &str) -> Option<SpaAsset> {
     let trimmed = normalized_path.trim_start_matches('/');
     let lookup = if trimmed.is_empty() {
@@ -227,6 +231,9 @@ mod tests {
             html.to_ascii_lowercase().contains("<html"),
             "expected embedded index.html to contain `<html`"
         );
+        let assets: Vec<&str> = iter_embedded_spa_assets().map(|(k, _)| k).collect();
+        assert!(assets.contains(&"index.html"));
+        assert!(assets.iter().any(|k| k.starts_with("assets/")));
     }
 
     #[test]

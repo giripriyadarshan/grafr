@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { studioApi } from './api';
 import {
   clearLayoutPositionCache,
   computeDeterministicC4Layout,
@@ -10,8 +11,10 @@ import {
 } from './layout';
 import { StudioApp } from './StudioApp';
 import type {
+  ArchitectureDiffReport,
   EnrichReport,
   EntitySourceResponse,
+  ExecutiveOverviewResponse,
   FlowGraphResponse,
   GraphSearchResponse,
   HealthBadge,
@@ -19,13 +22,17 @@ import type {
   ImpactAnalysisResponse,
   InstallShapeTemplateRequest,
   NeighborhoodResponse,
+  PathFinderResponse,
   PlanBriefResponse,
+  PlanDraftStatusResponse,
   PlanMutateRequest,
+  PlanSimulationReport,
   ReconciliationPlanReport,
   SemanticCurateRequest,
   SemanticEnrichRequest,
   ShapesListReport,
   SparqlResponse,
+  StaticPortalSnapshot,
   VerificationReport,
 } from './types';
 
@@ -3985,5 +3992,1236 @@ describe('Explorer (PM) Mode & Dual-Audience Studio', () => {
     const expectedFlowHandleY = Math.round(flowTarget.height! / 2 - 4);
     expect(flowTarget.handles?.find((h) => h.type === 'target')?.y).toBe(expectedFlowHandleY);
     expect(flowTarget.handles?.find((h) => h.type === 'source')?.y).toBe(expectedFlowHandleY);
+  });
+});
+
+describe('Milestone M5: Plan Draft Review, Visual Diff Overlay, Plain-English Diagnostics & Test Traceability', () => {
+  const originalWebSocket = globalThis.WebSocket;
+
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+    window.localStorage.clear();
+    window.history.replaceState(null, '', '/');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+    globalThis.WebSocket = originalWebSocket;
+  });
+
+  it('surfaces PlanDraftReviewCard on live plan_draft_updated WS event and supports Approve Plan & Discard Draft', async () => {
+    const user = userEvent.setup();
+    let hasDraft = false;
+    let approvedReplaceActive: boolean | null = null;
+    let discardedCalled = false;
+
+    const draftPayload = (): PlanDraftStatusResponse => ({
+      has_draft: hasDraft,
+      agent_id: hasDraft ? 'urn:grafr:agent:mcp:claude-coder' : null,
+      draft_quad_count: hasDraft ? 12 : 0,
+      plan: {
+        active: hasDraft,
+        all_satisfied: false,
+        structural_satisfied: false,
+        include_heuristic: false,
+        total_operations: hasDraft ? 2 : 0,
+        satisfied_count: 0,
+        unsatisfied_count: hasDraft ? 2 : 0,
+        operations: hasDraft
+          ? [
+              {
+                operation_iri: 'urn:grafr:plan:op1',
+                kind: 'scope_fence',
+                satisfied: true,
+                message: 'Restrict edits to src/billing/',
+                allowed_prefixes: ['src/billing/'],
+                frozen_prefixes: ['src/auth/'],
+              },
+              {
+                operation_iri: 'urn:grafr:plan:op2',
+                kind: 'require_entity',
+                satisfied: false,
+                message: 'Add Callable issue_refund in src/billing/refunds.rs',
+                repo_path: 'src/billing/refunds.rs',
+                qualified_name: 'issue_refund',
+              },
+            ]
+          : [],
+      },
+      simulation: hasDraft
+        ? ({
+            predicted_passed: true,
+            new_violations: [],
+            preexisting_violation_count: 0,
+            risk_level: 'medium',
+            affected_capabilities: ['Billing'],
+            affected_endpoints: ['urn:grafr:entity:src/api.rs#refund'],
+            breaking_contract_warnings: [],
+            edge_confidence_summary: {
+              resolved_edges_in_slice: 9,
+              heuristic_edges_in_slice: 1,
+              resolved_percentage: 90,
+            },
+          } satisfies PlanSimulationReport)
+        : null,
+      friendly_violations: [],
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/m5-repo' }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        return new Response(JSON.stringify(sampleLevel1Hierarchy()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/plan/draft/approve') && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { replace_active?: boolean };
+        approvedReplaceActive = Boolean(body.replace_active);
+        hasDraft = false;
+        return new Response(
+          JSON.stringify({
+            approved: true,
+            plan: {
+              ...emptyPlan(),
+              active: true,
+              all_satisfied: false,
+              total_operations: 2,
+              unsatisfied_count: 2,
+            },
+            friendly_violations: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/plan/draft/discard') && method === 'POST') {
+        discardedCalled = true;
+        hasDraft = false;
+        return new Response(JSON.stringify({ discarded: true }), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/plan/draft')) {
+        return new Response(JSON.stringify(draftPayload()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    render(<StudioApp />);
+    await screen.findByTestId('c4-node-urn:grafr:concept:orders');
+    expect(screen.queryByTestId('plan-draft-review-card')).not.toBeInTheDocument();
+
+    // Wait for WS connection and emit `plan_draft_updated` from MCP coding agent
+    await waitFor(() => {
+      expect(FakeWebSocket.instances.length).toBeGreaterThan(0);
+    });
+    hasDraft = true;
+    await act(async () => {
+      FakeWebSocket.instances[0]!.emitServerEvent('plan_draft_updated', 1, { has_draft: true });
+    });
+
+    const card = await screen.findByTestId('plan-draft-review-card');
+    expect(
+      within(card).getByText(/Proposed Change Plan from claude-coder/i),
+    ).toBeInTheDocument();
+    expect(within(card).getByText(/2 operations/i)).toBeInTheDocument();
+    const riskCard = within(card).getByTestId('preflight-risk-card');
+    expect(within(riskCard).getByText('Medium Risk')).toBeInTheDocument();
+    expect(within(riskCard).getByText('90% Resolved')).toBeInTheDocument();
+    expect(within(riskCard).getByText(/Billing/)).toBeInTheDocument();
+    expect(within(card).getByTestId('draft-scope-fence')).toHaveTextContent('src/billing/');
+
+    // Discard Draft path
+    await user.click(within(card).getByRole('button', { name: 'Discard Draft' }));
+    await waitFor(() => {
+      expect(discardedCalled).toBe(true);
+      expect(screen.queryByTestId('plan-draft-review-card')).not.toBeInTheDocument();
+    });
+
+    // Re-emit draft and Approve Plan path
+    hasDraft = true;
+    await act(async () => {
+      FakeWebSocket.instances[0]!.emitServerEvent('plan_draft_updated', 2, { has_draft: true });
+    });
+    const card2 = await screen.findByTestId('plan-draft-review-card');
+    await user.click(within(card2).getByRole('button', { name: 'Approve Plan' }));
+    await waitFor(() => {
+      expect(approvedReplaceActive).toBe(false);
+      expect(screen.queryByTestId('plan-draft-review-card')).not.toBeInTheDocument();
+    });
+  });
+
+  it('toggles Review Changes vs. HEAD to overlay C4 diff badges and render Plan-vs-Reality Scorecard', async () => {
+    const user = userEvent.setup();
+
+    const level2Hierarchy: HierarchyResponse = {
+      level: 2,
+      lens: 'domain',
+      include_heuristic: false,
+      include_utilities: false,
+      total_visible_items: 4,
+      truncated: false,
+      hidden_node_count: 0,
+      hidden_edge_count: 0,
+      filtered_utility_count: 0,
+      nodes: [
+        {
+          id: 'urn:grafr:entity:src/added.rs',
+          kind: 'module',
+          entity_kind: 'Module',
+          label: 'src/added.rs',
+          display_name: 'added.rs',
+          repo_path: 'src/added.rs',
+          in_parent_scope: true,
+          member_module_count: 0,
+          member_entity_count: 1,
+          badges: ['curated'],
+        },
+        {
+          id: 'urn:grafr:entity:src/changed.rs',
+          kind: 'module',
+          entity_kind: 'Module',
+          label: 'src/changed.rs',
+          display_name: 'changed.rs',
+          repo_path: 'src/changed.rs',
+          in_parent_scope: true,
+          member_module_count: 0,
+          member_entity_count: 1,
+          badges: ['drifted'],
+        },
+        {
+          id: 'urn:grafr:entity:src/removed.rs',
+          kind: 'module',
+          entity_kind: 'Module',
+          label: 'src/removed.rs',
+          display_name: 'removed.rs',
+          repo_path: 'src/removed.rs',
+          in_parent_scope: true,
+          member_module_count: 0,
+          member_entity_count: 1,
+          badges: [],
+        },
+        {
+          id: 'urn:grafr:entity:src/rogue.rs',
+          kind: 'module',
+          entity_kind: 'Module',
+          label: 'src/rogue.rs',
+          display_name: 'rogue.rs',
+          repo_path: 'src/rogue.rs',
+          in_parent_scope: true,
+          member_module_count: 0,
+          member_entity_count: 1,
+          badges: ['gate_failed'],
+        },
+      ],
+      edges: [],
+    };
+
+    const diffPayload: ArchitectureDiffReport = {
+      baseline: 'HEAD',
+      include_heuristic: false,
+      has_head_commit: true,
+      added_entities: [
+        {
+          entity_iri: 'urn:grafr:entity:src/added.rs#new_fn',
+          entity_kind: 'Callable',
+          repo_path: 'src/added.rs',
+          qualified_name: 'new_fn',
+          visibility: 'public',
+        },
+      ],
+      removed_entities: [
+        {
+          entity_iri: 'urn:grafr:entity:src/removed.rs#old_fn',
+          entity_kind: 'Callable',
+          repo_path: 'src/removed.rs',
+          qualified_name: 'old_fn',
+          visibility: 'public',
+        },
+      ],
+      interface_changed_entities: [
+        {
+          entity_iri: 'urn:grafr:entity:src/changed.rs#api_fn',
+          entity_kind: 'Callable',
+          repo_path: 'src/changed.rs',
+          qualified_name: 'api_fn',
+          old_fingerprint: 'blake3:old',
+          new_fingerprint: 'blake3:new',
+        },
+      ],
+      added_edges: [],
+      removed_edges: [],
+      out_of_scope_paths: ['src/rogue.rs'],
+      undocumented_public_entities: [],
+      newly_drifted_bindings: [],
+      affected_capabilities: ['Order Management'],
+      summary: {
+        added_entity_count: 1,
+        removed_entity_count: 1,
+        interface_changed_count: 1,
+        added_edge_count: 0,
+        removed_edge_count: 0,
+        out_of_scope_count: 1,
+        undocumented_public_count: 0,
+        newly_drifted_binding_count: 0,
+        affected_capability_count: 1,
+      },
+    };
+
+    const activePlan: ReconciliationPlanReport = {
+      ...emptyPlan(),
+      active: true,
+      all_satisfied: false,
+      total_operations: 1,
+      satisfied_count: 0,
+      unsatisfied_count: 1,
+      unsatisfied_operations: [
+        {
+          operation_iri: 'urn:grafr:plan:req_test',
+          kind: 'require_test',
+          satisfied: false,
+          message: 'Verify new_fn with unit tests',
+          intent_verification_quality: 'advisory_no_evidence',
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/m5-diff' }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        return new Response(JSON.stringify(level2Hierarchy), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/diff')) {
+        return new Response(JSON.stringify(diffPayload), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/plan/draft')) {
+        return new Response(JSON.stringify({ has_draft: false, draft_quad_count: 0, plan: { active: false, all_satisfied: true, structural_satisfied: true, include_heuristic: false, total_operations: 0, satisfied_count: 0, unsatisfied_count: 0, operations: [] }, friendly_violations: [] }), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(activePlan), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/shapes')) {
+        return new Response(JSON.stringify(defaultShapes()), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    render(<StudioApp />);
+    await screen.findByTestId('c4-node-urn:grafr:entity:src/added.rs');
+
+    await user.click(screen.getByTestId('review-diff-toggle'));
+
+    const drawer = await screen.findByTestId('review-diff-drawer');
+    expect(within(drawer).getByTestId('review-diff-summary')).toHaveTextContent('+1 Added');
+    expect(within(drawer).getByTestId('review-diff-summary')).toHaveTextContent(
+      '~1 Interface Changed',
+    );
+    expect(within(drawer).getByTestId('review-diff-summary')).toHaveTextContent('-1 Removed');
+    expect(within(drawer).getByTestId('review-diff-summary')).toHaveTextContent('!1 Out of Scope');
+    expect(within(drawer).getByTestId('plan-vs-reality-scorecard')).toHaveTextContent(
+      '0/1 Satisfied',
+    );
+
+    expect(
+      await screen.findByTestId('diff-badge-urn:grafr:entity:src/added.rs'),
+    ).toHaveTextContent('+ Added');
+    expect(
+      screen.getByTestId('diff-badge-urn:grafr:entity:src/changed.rs'),
+    ).toHaveTextContent('~ Interface Changed');
+    expect(
+      screen.getByTestId('diff-badge-urn:grafr:entity:src/removed.rs'),
+    ).toHaveTextContent('- Removed');
+    expect(
+      screen.getByTestId('diff-badge-urn:grafr:entity:src/rogue.rs'),
+    ).toHaveTextContent('! Out of Scope');
+  });
+
+  it('renders plain-English FriendlyViolations with Code Peek link and test traceability badges in ExplorerInspector', async () => {
+    const user = userEvent.setup();
+
+    const l3Nodes: HierarchyResponse = {
+      level: 3,
+      lens: 'domain',
+      include_heuristic: false,
+      include_utilities: false,
+      total_visible_items: 2,
+      truncated: false,
+      hidden_node_count: 0,
+      hidden_edge_count: 0,
+      filtered_utility_count: 0,
+      nodes: [
+        {
+          id: 'urn:grafr:entity:src/api.rs#create_order',
+          kind: 'endpoint',
+          entity_kind: 'Endpoint',
+          label: 'create_order',
+          display_name: 'POST /orders',
+          summary: 'Creates an order.',
+          repo_path: 'src/api.rs',
+          start_line: 14,
+          end_line: 22,
+          in_parent_scope: true,
+          member_module_count: 0,
+          member_entity_count: 0,
+          linked_test_count: 8,
+          badges: ['curated', 'gate_failed'],
+        },
+        {
+          id: 'urn:grafr:entity:src/api.rs#health_check',
+          kind: 'endpoint',
+          entity_kind: 'Endpoint',
+          label: 'health_check',
+          display_name: 'GET /health',
+          summary: 'Health check endpoint.',
+          repo_path: 'src/api.rs',
+          start_line: 30,
+          end_line: 32,
+          in_parent_scope: true,
+          member_module_count: 0,
+          member_entity_count: 0,
+          linked_test_count: 0,
+          badges: [],
+        },
+      ],
+      edges: [],
+    };
+
+    const createOrderNb: NeighborhoodResponse = {
+      iri: 'urn:grafr:entity:src/api.rs#create_order',
+      resolved_target_kind: 'code_entity',
+      hops: 1,
+      include_heuristic: false,
+      seed_entities: ['urn:grafr:entity:src/api.rs#create_order'],
+      entities: [],
+      external_symbols: [],
+      relations: [],
+      contract_links: [],
+      inbound_callers: [],
+      domain_concepts: [],
+      active_change_operations: [],
+      shacl_violations: [],
+      friendly_violations: [
+        {
+          focus_node: 'urn:grafr:entity:src/api.rs#create_order',
+          display_name: 'POST /orders',
+          capability_label: 'Order Management',
+          repo_path: 'src/api.rs',
+          start_line: 14,
+          constraint_component: 'SPARQLConstraintComponent',
+          plain_message: 'POST /orders violates layer boundary into Infrastructure.',
+          remediation_hint: 'Route persistence through the Orders repository interface.',
+        },
+      ],
+      linked_test_count: 8,
+      badges_by_iri: {},
+    };
+
+    const healthNb: NeighborhoodResponse = {
+      ...createOrderNb,
+      iri: 'urn:grafr:entity:src/api.rs#health_check',
+      seed_entities: ['urn:grafr:entity:src/api.rs#health_check'],
+      friendly_violations: [],
+      linked_test_count: 0,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/m5-insp' }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        return new Response(JSON.stringify(l3Nodes), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/neighborhood')) {
+        if (url.includes('health_check')) {
+          return new Response(JSON.stringify(healthNb), { status: 200 });
+        }
+        return new Response(JSON.stringify(createOrderNb), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/entity/source')) {
+        return new Response(
+          JSON.stringify({
+            iri: 'urn:grafr:entity:src/api.rs#create_order',
+            repo_path: 'src/api.rs',
+            language: 'rust',
+            start_line: 14,
+            end_line: 18,
+            highlight_start_line: 14,
+            highlight_end_line: 18,
+            snippet: 'pub async fn create_order() {}',
+            truncated: false,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/plan/draft')) {
+        return new Response(JSON.stringify({ has_draft: false, draft_quad_count: 0, plan: { active: false, all_satisfied: true, structural_satisfied: true, include_heuristic: false, total_operations: 0, satisfied_count: 0, unsatisfied_count: 0, operations: [] }, friendly_violations: [] }), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    render(<StudioApp />);
+    const ep1 = await screen.findByTestId('c4-node-urn:grafr:entity:src/api.rs#create_order');
+    await user.click(within(ep1).getByRole('button', { name: 'Details' }));
+
+    const inspector = await screen.findByTestId('explorer-inspector');
+    expect(await within(inspector).findByTestId('test-traceability-badge')).toHaveTextContent(
+      'Verified by 8 tests',
+    );
+    const violSection = await within(inspector).findByTestId('friendly-violations-section');
+    expect(violSection).toHaveTextContent('Order Management');
+    expect(violSection).toHaveTextContent(
+      'POST /orders violates layer boundary into Infrastructure.',
+    );
+    expect(violSection).toHaveTextContent(
+      'Route persistence through the Orders repository interface.',
+    );
+    expect(violSection.textContent).not.toContain('urn:grafr:');
+
+    // Clicking Code Peek inside the violation switches to the Code Peek tab
+    await user.click(within(violSection).getByRole('button', { name: 'Code Peek' }));
+    expect(await within(inspector).findByTestId('code-peek-snippet')).toHaveTextContent(
+      'pub async fn create_order() {}',
+    );
+
+    // Inspecting endpoint with 0 linked tests shows "No linked tests"
+    const ep2 = await screen.findByTestId('c4-node-urn:grafr:entity:src/api.rs#health_check');
+    await user.click(within(ep2).getByRole('button', { name: 'Details' }));
+    await user.click(within(inspector).getByRole('tab', { name: 'Overview' }));
+    expect(await within(inspector).findByTestId('test-traceability-badge')).toHaveTextContent(
+      'No linked tests',
+    );
+  });
+});
+
+function buildSampleStaticSnapshot(redacted: boolean): StaticPortalSnapshot {
+  return {
+    schema_version: '1',
+    redacted,
+    repo_name: 'acme-commerce',
+    commit_sha: 'a1b2c3d',
+    generated_at: '2026-12-29T04:00:00Z',
+    executive_summary: {
+      repo_name: 'acme-commerce',
+      commit_sha: 'a1b2c3d',
+      generated_at: '2026-12-29T04:00:00Z',
+      language_breakdown: { rust: 4, typescript: 2, sql: 1 },
+      total_capabilities: 3,
+      total_modules: 4,
+      total_entities: 6,
+      total_endpoints: 2,
+      total_datastores: 1,
+      curation_coverage: { curated: 4, inferred: 1, unmapped: 1 },
+      guardrail_count: 1,
+      shacl_violation_count: 0,
+      test_traceability: {
+        endpoints_with_tests: 1,
+        total_endpoints: 2,
+        coverage_percentage: 50,
+      },
+      edge_confidence: {
+        resolved_edges_in_slice: 8,
+        heuristic_edges_in_slice: 0,
+        resolved_percentage: 100,
+      },
+    },
+    concepts: [
+      {
+        iri: 'urn:grafr:concept:checkout',
+        pref_label: 'Web Checkout',
+        definition: 'Storefront UI submitting customer orders.',
+        curation_state: 'curated',
+        summary: 'Storefront UI submitting customer orders.',
+        summary_source: 'curated',
+        member_module_count: 1,
+        member_entity_count: 1,
+        linked_test_count: 0,
+        badges: ['curated'],
+      },
+      {
+        iri: 'urn:grafr:concept:orders',
+        pref_label: 'Order Management',
+        definition: 'Accepts order API requests and persists orders.',
+        curation_state: 'curated',
+        summary: 'Accepts order API requests and persists orders.',
+        summary_source: 'curated',
+        member_module_count: 2,
+        member_entity_count: 4,
+        linked_test_count: 2,
+        badges: ['curated'],
+      },
+      {
+        iri: 'urn:grafr:concept:fulfillment',
+        pref_label: 'Fulfillment',
+        definition: 'Ships completed orders.',
+        curation_state: 'inferred',
+        summary: 'Ships completed orders.',
+        summary_source: 'inferred',
+        member_module_count: 1,
+        member_entity_count: 1,
+        linked_test_count: 0,
+        badges: ['inferred'],
+      },
+    ],
+    modules: [
+      {
+        iri: 'urn:grafr:entity:web/checkout.ts',
+        repo_path: 'web/checkout.ts',
+        display_name: 'Checkout',
+        summary: 'Frontend checkout submission client.',
+        summary_source: 'curated',
+        language: 'typescript',
+        member_entity_count: 1,
+        roles: ['UiClient'],
+        domain_concepts: ['urn:grafr:concept:checkout'],
+        contract_keys: ['http:POST:/api/orders'],
+        linked_test_count: 0,
+        badges: ['curated'],
+      },
+      {
+        iri: 'urn:grafr:entity:src/orders.rs',
+        repo_path: 'src/orders.rs',
+        display_name: 'Orders',
+        summary: 'Handles order creation and persistence.',
+        summary_source: 'curated',
+        language: 'rust',
+        member_entity_count: 2,
+        roles: ['HttpHandler'],
+        domain_concepts: ['urn:grafr:concept:orders'],
+        contract_keys: ['http:POST:/api/orders', 'db:table:orders'],
+        linked_test_count: 2,
+        badges: ['curated'],
+      },
+      {
+        iri: 'urn:grafr:entity:src/fulfillment.rs',
+        repo_path: 'src/fulfillment.rs',
+        display_name: 'Fulfillment',
+        summary: 'Updates order shipment status.',
+        summary_source: 'inferred',
+        language: 'rust',
+        member_entity_count: 1,
+        roles: ['Service'],
+        domain_concepts: ['urn:grafr:concept:fulfillment'],
+        contract_keys: ['db:table:orders'],
+        linked_test_count: 0,
+        badges: ['inferred'],
+      },
+      {
+        iri: 'urn:grafr:entity:db/schema.sql',
+        repo_path: 'db/schema.sql',
+        display_name: 'Schema',
+        summary: 'SQL table definitions.',
+        summary_source: 'synthesized',
+        language: 'sql',
+        member_entity_count: 1,
+        roles: ['DataStore'],
+        domain_concepts: ['urn:grafr:concept:orders'],
+        contract_keys: ['db:table:orders'],
+        linked_test_count: 0,
+        badges: ['curated'],
+      },
+    ],
+    entities: [
+      {
+        iri: 'urn:grafr:entity:web/checkout.ts#submitOrder',
+        entity_kind: 'Callable',
+        qualified_name: 'submitOrder',
+        display_name: 'Submit Order',
+        summary: 'Submits checkout cart to POST /api/orders.',
+        summary_source: 'curated',
+        enclosing_module: 'urn:grafr:entity:web/checkout.ts',
+        repo_path: 'web/checkout.ts',
+        language: 'typescript',
+        visibility: 'pub',
+        start_line: 1,
+        end_line: 5,
+        roles: ['UiClient'],
+        domain_concepts: ['urn:grafr:concept:checkout'],
+        contract_keys: ['http:POST:/api/orders'],
+        linked_test_count: 0,
+        badges: ['curated'],
+      },
+      {
+        iri: 'urn:grafr:entity:src/orders.rs#create_order',
+        entity_kind: 'Endpoint',
+        qualified_name: 'create_order',
+        display_name: 'POST /api/orders',
+        summary: 'Creates and validates a new order.',
+        summary_source: 'curated',
+        enclosing_module: 'urn:grafr:entity:src/orders.rs',
+        repo_path: 'src/orders.rs',
+        language: 'rust',
+        visibility: 'pub',
+        signature: redacted ? undefined : 'pub async fn create_order(id: &str) -> bool',
+        start_line: 3,
+        end_line: 8,
+        roles: ['HttpHandler'],
+        domain_concepts: ['urn:grafr:concept:orders'],
+        contract_keys: ['http:POST:/api/orders'],
+        linked_test_count: 2,
+        badges: ['curated'],
+      },
+      {
+        iri: 'urn:grafr:entity:src/orders.rs#save_order',
+        entity_kind: 'Callable',
+        qualified_name: 'save_order',
+        display_name: 'Save Order',
+        summary: 'Inserts a row into the orders table.',
+        summary_source: 'curated',
+        enclosing_module: 'urn:grafr:entity:src/orders.rs',
+        repo_path: 'src/orders.rs',
+        language: 'rust',
+        visibility: 'pub',
+        start_line: 10,
+        end_line: 14,
+        roles: ['Repository'],
+        domain_concepts: ['urn:grafr:concept:orders'],
+        contract_keys: ['db:table:orders'],
+        linked_test_count: 1,
+        badges: ['curated'],
+      },
+      {
+        iri: 'urn:grafr:entity:src/fulfillment.rs#ship_order',
+        entity_kind: 'Callable',
+        qualified_name: 'ship_order',
+        display_name: 'Ship Order',
+        summary: 'Marks order as shipped.',
+        summary_source: 'inferred',
+        enclosing_module: 'urn:grafr:entity:src/fulfillment.rs',
+        repo_path: 'src/fulfillment.rs',
+        language: 'rust',
+        visibility: 'pub',
+        start_line: 1,
+        end_line: 5,
+        roles: ['Service'],
+        domain_concepts: ['urn:grafr:concept:fulfillment'],
+        contract_keys: ['db:table:orders'],
+        linked_test_count: 0,
+        badges: ['inferred'],
+      },
+      {
+        iri: 'urn:grafr:entity:db/schema.sql#orders',
+        entity_kind: 'DataStore',
+        qualified_name: 'orders',
+        display_name: 'Orders Table',
+        summary: 'Primary orders database table.',
+        summary_source: 'synthesized',
+        enclosing_module: 'urn:grafr:entity:db/schema.sql',
+        repo_path: 'db/schema.sql',
+        language: 'sql',
+        visibility: 'pub',
+        start_line: 1,
+        end_line: 4,
+        roles: ['DataStore'],
+        domain_concepts: ['urn:grafr:concept:orders'],
+        contract_keys: ['db:table:orders'],
+        linked_test_count: 0,
+        badges: ['curated'],
+      },
+    ],
+    external_symbols: [
+      {
+        iri: 'urn:grafr:ext:cargo:stripe#charge',
+        package_iri: 'urn:grafr:ext:cargo:stripe',
+        ecosystem: 'cargo',
+        package_name: 'stripe',
+        qualified_name: 'charge',
+        display_name: 'cargo:stripe#charge',
+      },
+    ],
+    relations: [
+      {
+        source: 'urn:grafr:entity:src/orders.rs#create_order',
+        target: 'urn:grafr:entity:src/orders.rs#save_order',
+        kind: 'calls',
+        confidence: 'resolved',
+      },
+      {
+        source: 'urn:grafr:entity:src/orders.rs#save_order',
+        target: 'urn:grafr:ext:cargo:stripe#charge',
+        kind: 'dependsOn',
+        confidence: 'resolved',
+      },
+    ],
+    contracts: [
+      {
+        source: 'urn:grafr:entity:web/checkout.ts#submitOrder',
+        target: 'urn:grafr:entity:src/orders.rs#create_order',
+        predicates: ['callsEndpoint'],
+        contract_keys: ['http:POST:/api/orders'],
+      },
+      {
+        source: 'urn:grafr:entity:src/orders.rs#save_order',
+        target: 'urn:grafr:entity:db/schema.sql#orders',
+        predicates: ['writesTo'],
+        contract_keys: ['db:table:orders'],
+      },
+      {
+        source: 'urn:grafr:entity:src/fulfillment.rs#ship_order',
+        target: 'urn:grafr:entity:db/schema.sql#orders',
+        predicates: ['readsFrom', 'writesTo'],
+        contract_keys: ['db:table:orders'],
+      },
+    ],
+    data_access_matrix: [
+      {
+        data_store_iri: 'urn:grafr:entity:db/schema.sql#orders',
+        data_store_name: 'orders',
+        repo_path: 'db/schema.sql',
+        contract_keys: ['db:table:orders'],
+        readers: [
+          {
+            entity_iri: 'urn:grafr:entity:src/fulfillment.rs#ship_order',
+            display_name: 'Ship Order',
+            repo_path: 'src/fulfillment.rs',
+            module_iri: 'urn:grafr:entity:src/fulfillment.rs',
+            capability_iri: 'urn:grafr:concept:fulfillment',
+            capability_label: 'Fulfillment',
+            predicates: ['readsFrom', 'writesTo'],
+          },
+        ],
+        writers: [
+          {
+            entity_iri: 'urn:grafr:entity:src/orders.rs#save_order',
+            display_name: 'Save Order',
+            repo_path: 'src/orders.rs',
+            module_iri: 'urn:grafr:entity:src/orders.rs',
+            capability_iri: 'urn:grafr:concept:orders',
+            capability_label: 'Order Management',
+            predicates: ['writesTo'],
+          },
+          {
+            entity_iri: 'urn:grafr:entity:src/fulfillment.rs#ship_order',
+            display_name: 'Ship Order',
+            repo_path: 'src/fulfillment.rs',
+            module_iri: 'urn:grafr:entity:src/fulfillment.rs',
+            capability_iri: 'urn:grafr:concept:fulfillment',
+            capability_label: 'Fulfillment',
+            predicates: ['readsFrom', 'writesTo'],
+          },
+        ],
+        reader_capabilities: ['Fulfillment'],
+        writer_capabilities: ['Fulfillment', 'Order Management'],
+        multi_writer: true,
+      },
+    ],
+    vendor_footprint: [
+      {
+        package_key: 'cargo:stripe',
+        ecosystem: 'cargo',
+        package_name: 'stripe',
+        capabilities: ['Order Management'],
+        modules: ['src/orders.rs'],
+        symbol_count: 1,
+      },
+    ],
+    guardrails: [
+      {
+        shape_iri: 'urn:grafr:shape:NoCircularModulesShape',
+        relative_file: '.grafr/shapes/architecture.shacl.ttl',
+        title: 'No Circular Modules',
+        description: 'Modules must not form circular dependencies.',
+        target_classes: ['Module'],
+        violation_count: 0,
+      },
+    ],
+    source_snippets: redacted
+      ? {}
+      : {
+          'urn:grafr:entity:src/orders.rs#create_order': {
+            iri: 'urn:grafr:entity:src/orders.rs#create_order',
+            repo_path: 'src/orders.rs',
+            language: 'rust',
+            start_line: 3,
+            end_line: 8,
+            highlight_start_line: 3,
+            highlight_end_line: 8,
+            snippet: 'pub async fn create_order(id: &str) -> bool { true }',
+            truncated: false,
+          },
+        },
+  };
+}
+
+describe('Static Portal Mode, Executive System Overview & Manager Recipes (Milestone M7)', () => {
+  const originalWebSocket = globalThis.WebSocket;
+
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+    window.localStorage.clear();
+    delete window.__GRAFR_STATIC_SNAPSHOT__;
+    window.history.replaceState(null, '', '/');
+  });
+
+  afterEach(() => {
+    delete window.__GRAFR_STATIC_SNAPSHOT__;
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+    globalThis.WebSocket = originalWebSocket;
+  });
+
+  it('boots Static Portal Mode with zero auth/WebSocket calls, hides daemon mutations, supports C4 drill-down, search, flow, impact, and redacted Code Peek', async () => {
+    const user = userEvent.setup();
+    window.__GRAFR_STATIC_SNAPSHOT__ = buildSampleStaticSnapshot(true);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    render(<StudioApp />);
+
+    // 1. Instant boot with zero auth/session fetch and zero WebSocket connections
+    const snapshotPill = await screen.findByTestId('static-snapshot-pill');
+    expect(snapshotPill).toHaveTextContent(
+      'Read-Only Snapshot · Commit a1b2c3d · Generated 2026-12-29',
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+
+    // 2. Daemon-only mutation controls are hidden in Static Portal Mode
+    expect(screen.queryByRole('button', { name: /change requests/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /capability map/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /sign out/i })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('review-diff-toggle')).not.toBeInTheDocument();
+
+    // Verify mutation guard throws read-only error if invoked programmatically
+    await expect(studioApi.mutatePlan({ action: 'complete' })).rejects.toThrow(
+      /Read-only static portal/i,
+    );
+
+    // 3. Executive System Overview auto-surfaces on Static Portal boot with full briefing metrics
+    const overviewDrawer = await screen.findByTestId('executive-overview-drawer');
+    expect(within(overviewDrawer).getByTestId('overview-languages')).toHaveTextContent('rust · 4');
+    expect(within(overviewDrawer).getByTestId('overview-languages')).toHaveTextContent(
+      'typescript · 2',
+    );
+    expect(within(overviewDrawer).getByTestId('overview-curation-meter')).toHaveTextContent(
+      '67% Verified',
+    );
+    expect(within(overviewDrawer).getByTestId('overview-test-traceability')).toHaveTextContent(
+      '1 / 2 endpoints verified (50%)',
+    );
+    expect(within(overviewDrawer).getByTestId('overview-edge-confidence')).toHaveTextContent(
+      '100% Resolved',
+    );
+
+    // Clicking a Business Capability card jumps straight to Level 2 scoped to that capability!
+    await user.click(
+      within(overviewDrawer).getByTestId('overview-capability-urn:grafr:concept:orders'),
+    );
+    const ordersModNode = await screen.findByTestId('c4-node-urn:grafr:entity:src/orders.rs');
+    expect(ordersModNode).toBeInTheDocument();
+
+    // 4. Drill down Level 2 -> Level 3 & inspect Flow Trace, Blast Radius, and redacted Code Peek
+    await user.click(within(ordersModNode).getByRole('button', { name: /explore inside/i }));
+    const epNode = await screen.findByTestId(
+      'c4-node-urn:grafr:entity:src/orders.rs#create_order',
+    );
+    await user.click(within(epNode).getByRole('button', { name: 'Details' }));
+
+    const inspector = await screen.findByTestId('explorer-inspector');
+    await user.click(within(inspector).getByRole('tab', { name: 'Flow Trace' }));
+    expect(await within(inspector).findByText('Submit Order')).toBeInTheDocument();
+    expect(await within(inspector).findByText('Save Order')).toBeInTheDocument();
+
+    await user.click(within(inspector).getByRole('tab', { name: 'Blast Radius' }));
+    expect(await within(inspector).findByText(/1 direct/i)).toBeInTheDocument();
+
+    await user.click(within(inspector).getByRole('tab', { name: 'Code Peek' }));
+    expect(await within(inspector).findByTestId('code-peek-snippet')).toHaveTextContent(
+      'Source code hidden in Executive Privacy Mode',
+    );
+
+    // 5. Global Search works offline from the snapshot
+    const searchInput = screen.getByTestId('global-search-input');
+    await user.type(searchInput, 'Ship Order');
+    const dropdown = await screen.findByTestId('global-search-results');
+    expect(await within(dropdown).findByText('Ship Order')).toBeInTheDocument();
+    await user.click(within(dropdown).getByRole('option', { name: /Ship Order/i }));
+    expect(
+      await screen.findByTestId('c4-node-urn:grafr:entity:src/fulfillment.rs#ship_order'),
+    ).toBeInTheDocument();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('runs all 3 Manager Recipes (Path Finder highlighting canvas, Vendor Footprint, Data Access Matrix) in Static Portal Mode', async () => {
+    const user = userEvent.setup();
+    window.__GRAFR_STATIC_SNAPSHOT__ = buildSampleStaticSnapshot(false);
+
+    render(<StudioApp />);
+    await screen.findByTestId('static-snapshot-pill');
+
+    // Open Manager Recipes drawer
+    await user.click(screen.getByTestId('manager-recipes-btn'));
+    const recipesDrawer = await screen.findByTestId('manager-recipes-drawer');
+
+    // Recipe 1: Path Finder ("Web Checkout" -> "orders" table) highlights canvas!
+    const fromInput = within(recipesDrawer).getByTestId('path-from-input');
+    await user.type(fromInput, 'Web Checkout');
+    const fromSuggestions = within(recipesDrawer).getByTestId('path-from-suggestions');
+    await user.click(
+      await within(fromSuggestions).findByRole('button', { name: /Web Checkout/i }),
+    );
+
+    const toInput = within(recipesDrawer).getByTestId('path-to-input');
+    await user.type(toInput, 'orders');
+    const toSuggestions = within(recipesDrawer).getByTestId('path-to-suggestions');
+    await user.click(
+      await within(toSuggestions).findByRole('button', { name: /Orders Table|orders/i }),
+    );
+
+    await user.click(within(recipesDrawer).getByTestId('find-path-btn'));
+    const pathResults = await within(recipesDrawer).findByTestId('path-finder-results');
+    expect(pathResults).toHaveTextContent(/1 Path Found/i);
+    expect(pathResults).toHaveTextContent(/calls API endpoint/i);
+    expect(pathResults).toHaveTextContent(/writes to/i);
+
+    // Canvas nodes in `highlight_iris` are highlighted (`data-sparql-highlighted="true"`)!
+    await waitFor(() => {
+      const checkoutCard = screen.getByTestId('c4-node-urn:grafr:concept:checkout');
+      expect(checkoutCard).toHaveAttribute('data-sparql-highlighted', 'true');
+    });
+
+    // Recipe 2: Vendor Footprint filtering & detail expansion
+    await user.click(within(recipesDrawer).getByTestId('recipe-tab-vendors'));
+    const stripeBtn = await within(recipesDrawer).findByTestId('vendor-card-cargo:stripe');
+    await user.click(stripeBtn);
+    const stripeDetail = await within(recipesDrawer).findByTestId('vendor-detail-cargo:stripe');
+    expect(stripeDetail).toHaveTextContent('Order Management');
+    expect(stripeDetail).toHaveTextContent('src/orders.rs');
+
+    // Recipe 3: Data Access Matrix showing explicit Writers, Readers & Multi-Writer badge
+    await user.click(within(recipesDrawer).getByTestId('recipe-tab-data'));
+    const ordersCard = await within(recipesDrawer).findByTestId('data-store-card-orders');
+    expect(within(ordersCard).getByTestId('multi-writer-badge')).toHaveTextContent(
+      'Multi-Writer Shared-Table Risk',
+    );
+    expect(ordersCard).toHaveTextContent('Save Order');
+    expect(ordersCard).toHaveTextContent('Ship Order');
+  });
+
+  it('powers Executive System Overview and all 3 Manager Recipes in Live Explorer Mode via /api/v1/graph/overview and /api/v1/graph/paths', async () => {
+    const user = userEvent.setup();
+    const snap = buildSampleStaticSnapshot(false);
+    const liveOverview: ExecutiveOverviewResponse = {
+      executive_summary: snap.executive_summary,
+      capabilities: snap.concepts,
+      data_access_matrix: snap.data_access_matrix,
+      vendor_footprint: snap.vendor_footprint,
+      guardrails: snap.guardrails,
+    };
+    const livePaths: PathFinderResponse = {
+      from_iri: 'urn:grafr:concept:checkout',
+      to_iri: 'urn:grafr:entity:db/schema.sql#orders',
+      max_depth: 6,
+      found: true,
+      paths: [
+        {
+          steps: [
+            {
+              source_iri: 'urn:grafr:entity:web/checkout.ts#submitOrder',
+              source_label: 'Submit Order',
+              target_iri: 'urn:grafr:entity:src/orders.rs#create_order',
+              target_label: 'POST /api/orders',
+              predicate: 'callsEndpoint',
+              confidence: 'resolved',
+              plain_explanation: 'Submit Order calls API endpoint POST /api/orders',
+            },
+          ],
+          summary: 'Submit Order calls API endpoint POST /api/orders',
+        },
+      ],
+      highlight_iris: ['urn:grafr:concept:checkout', 'urn:grafr:concept:orders'],
+    };
+
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      requestedUrls.push(url);
+
+      if (url === '/api/v1/auth/session') {
+        return new Response(
+          JSON.stringify({ authenticated: true, worktree: '/tmp/live-recipes', port: 7878, pid: 1 }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/graph/hierarchy')) {
+        return new Response(
+          JSON.stringify({
+            level: 1,
+            lens: 'domain',
+            include_heuristic: false,
+            include_utilities: false,
+            total_visible_items: 2,
+            truncated: false,
+            hidden_node_count: 0,
+            hidden_edge_count: 0,
+            filtered_utility_count: 0,
+            nodes: [
+              {
+                id: 'urn:grafr:concept:checkout',
+                kind: 'domain_concept',
+                label: 'Web Checkout',
+                display_name: 'Web Checkout',
+                drilldown_parent: 'urn:grafr:concept:checkout',
+                in_parent_scope: true,
+                member_module_count: 1,
+                member_entity_count: 1,
+                badges: ['curated'],
+              },
+              {
+                id: 'urn:grafr:concept:orders',
+                kind: 'domain_concept',
+                label: 'Order Management',
+                display_name: 'Order Management',
+                drilldown_parent: 'urn:grafr:concept:orders',
+                in_parent_scope: true,
+                member_module_count: 2,
+                member_entity_count: 4,
+                badges: ['curated'],
+              },
+            ],
+            edges: [],
+          } satisfies HierarchyResponse),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/v1/graph/overview') {
+        return new Response(JSON.stringify(liveOverview), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/paths')) {
+        return new Response(JSON.stringify(livePaths), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/graph/search')) {
+        return new Response(
+          JSON.stringify({
+            query: 'q',
+            scope: 'all',
+            total_matches: 2,
+            results: [
+              {
+                id: 'urn:grafr:concept:checkout',
+                kind: 'domain_concept',
+                display_name: 'Web Checkout',
+                label: 'Web Checkout',
+                navigation_level: 1,
+                badges: ['curated'],
+                match_reason: 'Exact name match',
+              },
+              {
+                id: 'urn:grafr:entity:db/schema.sql#orders',
+                kind: 'data_store',
+                entity_kind: 'DataStore',
+                display_name: 'Orders Table',
+                label: 'orders',
+                navigation_level: 3,
+                badges: ['curated'],
+                match_reason: 'Exact name match',
+              },
+            ],
+          } satisfies GraphSearchResponse),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/plan/draft')) {
+        return new Response(
+          JSON.stringify({
+            has_draft: false,
+            draft_quad_count: 0,
+            plan: {
+              active: false,
+              all_satisfied: true,
+              structural_satisfied: true,
+              include_heuristic: false,
+              total_operations: 0,
+              satisfied_count: 0,
+              unsatisfied_count: 0,
+              operations: [],
+            },
+            friendly_violations: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify(emptyPlan()), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    render(<StudioApp />);
+    await screen.findByTestId('c4-node-urn:grafr:concept:checkout');
+
+    // Open System Overview via top-bar button
+    await user.click(screen.getByTestId('system-overview-btn'));
+    const overviewDrawer = await screen.findByTestId('executive-overview-drawer');
+    expect(overviewDrawer).toHaveTextContent('acme-commerce');
+    expect(requestedUrls).toContain('/api/v1/graph/overview');
+
+    // Switch to Manager Recipes and run Path Finder -> hits /api/v1/graph/paths & highlights canvas
+    await user.click(screen.getByTestId('manager-recipes-btn'));
+    const recipesDrawer = await screen.findByTestId('manager-recipes-drawer');
+
+    await user.type(within(recipesDrawer).getByTestId('path-from-input'), 'Web Checkout');
+    await user.click(
+      await within(within(recipesDrawer).getByTestId('path-from-suggestions')).findByRole(
+        'button',
+        { name: /Web Checkout/i },
+      ),
+    );
+    await user.type(within(recipesDrawer).getByTestId('path-to-input'), 'Orders');
+    await user.click(
+      await within(within(recipesDrawer).getByTestId('path-to-suggestions')).findByRole(
+        'button',
+        { name: /Orders Table/i },
+      ),
+    );
+    await user.click(within(recipesDrawer).getByTestId('find-path-btn'));
+
+    const pathResults = await within(recipesDrawer).findByTestId('path-finder-results');
+    expect(pathResults).toHaveTextContent('Submit Order calls API endpoint POST /api/orders');
+    expect(requestedUrls.some((u) => u.startsWith('/api/v1/graph/paths?'))).toBe(true);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('c4-node-urn:grafr:concept:checkout')).toHaveAttribute(
+        'data-sparql-highlighted',
+        'true',
+      );
+      expect(screen.getByTestId('c4-node-urn:grafr:concept:orders')).toHaveAttribute(
+        'data-sparql-highlighted',
+        'true',
+      );
+    });
+
+    // Vendor Footprint & Data Access Matrix work identically in Live Explorer Mode
+    await user.click(within(recipesDrawer).getByTestId('recipe-tab-vendors'));
+    expect(await within(recipesDrawer).findByTestId('vendor-card-cargo:stripe')).toBeInTheDocument();
+
+    await user.click(within(recipesDrawer).getByTestId('recipe-tab-data'));
+    const ordersCard = await within(recipesDrawer).findByTestId('data-store-card-orders');
+    expect(within(ordersCard).getByTestId('multi-writer-badge')).toBeInTheDocument();
   });
 });

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, isAbortError, studioApi } from '../api';
 import {
   displayNodeName,
+  formatTestTraceabilityLabel,
+  formatViolationFallback,
   friendlyBadgeExplanation,
   friendlyBadgeLabel,
   friendlyEdgeVerb,
@@ -15,6 +17,7 @@ import {
 import type {
   EntitySourceResponse,
   FlowGraphResponse,
+  FriendlyViolation,
   HierarchyEdge,
   HierarchyNode,
   ImpactAnalysisResponse,
@@ -339,6 +342,21 @@ export function ExplorerInspector({
   const effectiveSource =
     selectedNode.summary_source ?? (primaryEntity?.doc_summary ? 'docstring' : undefined);
 
+  const effectiveTestCount =
+    primaryEntity?.linked_test_count ??
+    neighborhood?.linked_test_count ??
+    selectedNode.linked_test_count;
+  const showTestTraceability =
+    selectedNode.kind === 'domain_concept' ||
+    selectedNode.kind === 'endpoint' ||
+    selectedNode.entity_kind === 'Endpoint' ||
+    (effectiveTestCount != null && effectiveTestCount > 0);
+
+  const friendlyViolations: FriendlyViolation[] =
+    neighborhood?.friendly_violations && neighborhood.friendly_violations.length > 0
+      ? neighborhood.friendly_violations
+      : (neighborhood?.shacl_violations ?? []).map(formatViolationFallback);
+
   return (
     <aside className="studio-drawer explorer-inspector" data-testid="explorer-inspector">
       <div className="drawer-header">
@@ -404,6 +422,18 @@ export function ExplorerInspector({
               )}
             </div>
             <p className="explorer-summary-text">{effectiveSummary}</p>
+            {showTestTraceability && (
+              <div className="test-traceability-row">
+                <span
+                  className={`test-traceability-pill ${
+                    effectiveTestCount && effectiveTestCount > 0 ? 'covered' : 'uncovered'
+                  }`}
+                  data-testid="test-traceability-badge"
+                >
+                  {formatTestTraceabilityLabel(effectiveTestCount)}
+                </span>
+              </div>
+            )}
             <div className="button-bar">
               <button
                 type="button"
@@ -421,6 +451,47 @@ export function ExplorerInspector({
               </button>
             </div>
           </div>
+
+          {friendlyViolations.length > 0 && (
+            <div className="drawer-section" data-testid="friendly-violations-section">
+              <h3>Guardrail Issues ({friendlyViolations.length})</h3>
+              <ul className="violation-card-list">
+                {friendlyViolations.map((v, idx) => (
+                  <li key={`${v.focus_node}-${idx}`} className="violation-card">
+                    <div className="section-head-row">
+                      <strong>{v.display_name}</strong>
+                      {v.capability_label && (
+                        <span className="c4-kind-pill">{v.capability_label}</span>
+                      )}
+                    </div>
+                    <div className="explorer-summary-text">{v.plain_message}</div>
+                    <div className="drawer-muted">
+                      <strong>How to fix:</strong> {v.remediation_hint}
+                    </div>
+                    {(v.repo_path || concreteSourceEligible) && (
+                      <div className="button-bar">
+                        {v.repo_path && (
+                          <span className="drawer-muted">
+                            {v.repo_path}
+                            {v.start_line != null ? `:${v.start_line}` : ''}
+                          </span>
+                        )}
+                        {concreteSourceEligible && (
+                          <button
+                            type="button"
+                            className="c4-btn-secondary"
+                            onClick={() => setActiveTab('code')}
+                          >
+                            Code Peek
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {selectedNode.badges.length > 0 && (
             <div className="drawer-section">

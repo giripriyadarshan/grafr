@@ -1,6 +1,7 @@
 import { MarkerType, Position, type Edge, type Node } from '@xyflow/react';
 import { displayNodeName, friendlyBadgeLabel, friendlyEdgeVerb, type StudioMode } from './audience';
 import type { ElkWorkerRequest, ElkWorkerResponse } from './elkWorker';
+import { isStaticPortalMode } from './staticApi';
 import type {
   C4Level,
   EvaluatedPlanOperation,
@@ -131,7 +132,16 @@ export function getLayoutRunCount(): number {
 }
 
 function shouldUseElkWorker(): boolean {
-  return typeof Worker !== 'undefined' && !import.meta.env?.VITEST;
+  if (typeof Worker === 'undefined' || Boolean(import.meta.env?.VITEST)) {
+    return false;
+  }
+  if (typeof window !== 'undefined' && window.location?.protocol === 'file:') {
+    return false;
+  }
+  if (isStaticPortalMode()) {
+    return false;
+  }
+  return true;
 }
 
 function getOrCreateElkWorker(): Worker {
@@ -228,22 +238,30 @@ async function runElkLayoutWithCache(
 
   layoutRunCount += 1;
   let positions: Array<[string, number, number]>;
-  if (shouldUseElkWorker()) {
-    const worker = getOrCreateElkWorker();
-    const id = elkWorkerNextId++;
-    positions = await new Promise<Array<[string, number, number]>>((resolve, reject) => {
-      elkWorkerPending.set(id, { resolve, reject });
-      const request: ElkWorkerRequest = { id, graph: elkGraph };
-      worker.postMessage(request);
-    });
-  } else {
+  const runInProcess = async (): Promise<Array<[string, number, number]>> => {
     const elk = await getInProcessElk();
     const laidOut = await elk.layout(elkGraph);
-    positions = (laidOut.children ?? []).map((child) => [
+    return (laidOut.children ?? []).map((child) => [
       child.id,
       child.x ?? 0,
       child.y ?? 0,
     ]);
+  };
+
+  if (shouldUseElkWorker()) {
+    try {
+      const worker = getOrCreateElkWorker();
+      const id = elkWorkerNextId++;
+      positions = await new Promise<Array<[string, number, number]>>((resolve, reject) => {
+        elkWorkerPending.set(id, { resolve, reject });
+        const request: ElkWorkerRequest = { id, graph: elkGraph };
+        worker.postMessage(request);
+      });
+    } catch {
+      positions = await runInProcess();
+    }
+  } else {
+    positions = await runInProcess();
   }
 
   writeCachedPositions(cacheKey, positions);
@@ -425,7 +443,12 @@ function isNodeSparqlHighlighted(
   if (highlightedIris.has(node.id)) {
     return true;
   }
-  if (level === 2 && (node.kind === 'module' || node.kind === 'planned_module')) {
+  if (
+    level === 2 &&
+    (node.kind === 'module' ||
+      node.kind === 'planned_module' ||
+      node.kind === 'external_package')
+  ) {
     const entityPrefix = `${node.id}#`;
     for (const iri of highlightedIris) {
       if (iri.startsWith(entityPrefix)) {

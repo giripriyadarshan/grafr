@@ -1,8 +1,13 @@
+import { isStaticPortalMode, staticApi } from './staticApi';
 import type {
+  ApprovePlanDraftResponse,
+  ArchitectureDiffReport,
   C4Level,
+  DiscardPlanDraftResponse,
   EnrichJobStatus,
   EnrichReport,
   EntitySourceResponse,
+  ExecutiveOverviewResponse,
   FlowDirection,
   FlowGraphResponse,
   GraphSearchResponse,
@@ -12,9 +17,12 @@ import type {
   InstalledShapeReport,
   InstallShapeTemplateRequest,
   NeighborhoodResponse,
+  PathFinderResponse,
   PlanBriefResponse,
+  PlanDraftStatusResponse,
   PlanMutateRequest,
   PlanMutateResponse,
+  PlanSimulationReport,
   ReconciliationPlanReport,
   SearchScope,
   SemanticCurateRequest,
@@ -26,6 +34,10 @@ import type {
   VerificationReport,
   VerifyRunRequest,
 } from './types';
+
+function readOnlyMutationError(action: string): ApiError {
+  return new ApiError(403, `Read-only static portal: ${action} requires a live Grafr daemon.`);
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -112,6 +124,9 @@ export function buildEventsWebSocketUrl(): string {
 
 export const studioApi = {
   createSession(token: string): Promise<SessionStatusResponse> {
+    if (isStaticPortalMode()) {
+      return Promise.resolve({ authenticated: true });
+    }
     return requestJson<SessionStatusResponse>('/api/v1/auth/session', {
       method: 'POST',
       body: JSON.stringify({ token }),
@@ -119,12 +134,18 @@ export const studioApi = {
   },
 
   getSession(): Promise<SessionStatusResponse> {
+    if (isStaticPortalMode()) {
+      return Promise.resolve({ authenticated: true });
+    }
     return requestJson<SessionStatusResponse>('/api/v1/auth/session', {
       method: 'GET',
     });
   },
 
   deleteSession(): Promise<SessionStatusResponse> {
+    if (isStaticPortalMode()) {
+      return Promise.resolve({ authenticated: false });
+    }
     return requestJson<SessionStatusResponse>('/api/v1/auth/session', {
       method: 'DELETE',
     });
@@ -144,6 +165,9 @@ export const studioApi = {
     },
     signal?: AbortSignal,
   ): Promise<HierarchyResponse> {
+    if (isStaticPortalMode()) {
+      return staticApi.getHierarchy(params);
+    }
     const qs = new URLSearchParams();
     qs.set('level', String(params.level));
     qs.set('lens', params.lens);
@@ -179,6 +203,9 @@ export const studioApi = {
     },
     signal?: AbortSignal,
   ): Promise<NeighborhoodResponse> {
+    if (isStaticPortalMode()) {
+      return staticApi.getNeighborhood(params);
+    }
     const qs = new URLSearchParams();
     qs.set('iri', params.iri);
     qs.set('hops', String(params.hops));
@@ -193,11 +220,17 @@ export const studioApi = {
   },
 
   getPlan(include_heuristic = false, signal?: AbortSignal): Promise<ReconciliationPlanReport> {
+    if (isStaticPortalMode()) {
+      return staticApi.getPlan(include_heuristic);
+    }
     const qs = include_heuristic ? '?include_heuristic=true' : '';
     return requestJson<ReconciliationPlanReport>(`/api/v1/plan${qs}`, {}, signal);
   },
 
   mutatePlan(req: PlanMutateRequest): Promise<PlanMutateResponse> {
+    if (isStaticPortalMode()) {
+      return Promise.reject(readOnlyMutationError('Change Plan mutation'));
+    }
     return requestJson<PlanMutateResponse>('/api/v1/plan/mutate', {
       method: 'POST',
       body: JSON.stringify(req),
@@ -205,6 +238,9 @@ export const studioApi = {
   },
 
   enrichSemantics(req: SemanticEnrichRequest): Promise<EnrichReport> {
+    if (isStaticPortalMode()) {
+      return Promise.reject(readOnlyMutationError('semantic enrichment'));
+    }
     return requestJson<EnrichReport>('/api/v1/semantic/enrich', {
       method: 'POST',
       body: JSON.stringify(req),
@@ -214,6 +250,9 @@ export const studioApi = {
   async startOrRunEnrichment(
     req: SemanticEnrichRequest,
   ): Promise<{ kind: 'sync'; report: EnrichReport } | { kind: 'async'; job: EnrichJobStatus }> {
+    if (isStaticPortalMode()) {
+      throw readOnlyMutationError('semantic enrichment');
+    }
     const res = await fetch('/api/v1/semantic/enrich', {
       method: 'POST',
       credentials: 'same-origin',
@@ -241,10 +280,23 @@ export const studioApi = {
   },
 
   getEnrichStatus(): Promise<EnrichJobStatus> {
+    if (isStaticPortalMode()) {
+      return Promise.resolve({
+        running: false,
+        phase: 'idle',
+        current_batch: 0,
+        total_batches: 0,
+        entities_count: 0,
+        bindings_written_so_far: 0,
+      });
+    }
     return requestJson<EnrichJobStatus>('/api/v1/semantic/enrich/status');
   },
 
   curateSemantics(req: SemanticCurateRequest): Promise<SemanticCurateResponse> {
+    if (isStaticPortalMode()) {
+      return Promise.reject(readOnlyMutationError('semantic curation'));
+    }
     return requestJson<SemanticCurateResponse>('/api/v1/semantic/curate', {
       method: 'POST',
       body: JSON.stringify(req),
@@ -252,10 +304,16 @@ export const studioApi = {
   },
 
   getShapes(signal?: AbortSignal): Promise<ShapesListReport> {
+    if (isStaticPortalMode()) {
+      return staticApi.getShapes();
+    }
     return requestJson<ShapesListReport>('/api/v1/shapes', {}, signal);
   },
 
   installShapeTemplate(req: InstallShapeTemplateRequest): Promise<InstalledShapeReport> {
+    if (isStaticPortalMode()) {
+      return Promise.reject(readOnlyMutationError('guardrail installation'));
+    }
     return requestJson<InstalledShapeReport>('/api/v1/shapes/template', {
       method: 'POST',
       body: JSON.stringify(req),
@@ -263,6 +321,9 @@ export const studioApi = {
   },
 
   runVerification(req: VerifyRunRequest = {}): Promise<VerificationReport> {
+    if (isStaticPortalMode()) {
+      return Promise.reject(readOnlyMutationError('verification execution'));
+    }
     return requestJson<VerificationReport>('/api/v1/verify/run', {
       method: 'POST',
       body: JSON.stringify(req),
@@ -273,6 +334,9 @@ export const studioApi = {
     query: string;
     confirm_update: boolean;
   }): Promise<SparqlResponse> {
+    if (isStaticPortalMode()) {
+      return Promise.reject(readOnlyMutationError('SPARQL workbench execution'));
+    }
     return requestJson<SparqlResponse>('/api/v1/sparql', {
       method: 'POST',
       body: JSON.stringify(params),
@@ -288,6 +352,9 @@ export const studioApi = {
     },
     signal?: AbortSignal,
   ): Promise<GraphSearchResponse> {
+    if (isStaticPortalMode()) {
+      return staticApi.searchGraph(params);
+    }
     const qs = new URLSearchParams();
     qs.set('q', params.q);
     qs.set('scope', params.scope ?? 'all');
@@ -307,6 +374,9 @@ export const studioApi = {
     },
     signal?: AbortSignal,
   ): Promise<FlowGraphResponse> {
+    if (isStaticPortalMode()) {
+      return staticApi.getFlow(params);
+    }
     const qs = new URLSearchParams();
     qs.set('iri', params.iri);
     qs.set('direction', params.direction ?? 'both');
@@ -323,6 +393,9 @@ export const studioApi = {
     },
     signal?: AbortSignal,
   ): Promise<ImpactAnalysisResponse> {
+    if (isStaticPortalMode()) {
+      return staticApi.getImpact(params);
+    }
     const qs = new URLSearchParams();
     qs.set('iri', params.iri);
     qs.set('depth', String(params.depth ?? 3));
@@ -337,6 +410,9 @@ export const studioApi = {
     },
     signal?: AbortSignal,
   ): Promise<EntitySourceResponse> {
+    if (isStaticPortalMode()) {
+      return staticApi.getEntitySource(params);
+    }
     const qs = new URLSearchParams();
     qs.set('iri', params.iri);
     qs.set('context_lines', String(params.context_lines ?? 3));
@@ -344,8 +420,144 @@ export const studioApi = {
   },
 
   getPlanBrief(include_heuristic = false, signal?: AbortSignal): Promise<PlanBriefResponse> {
+    if (isStaticPortalMode()) {
+      return staticApi.getPlanBrief();
+    }
     const qs = new URLSearchParams();
     qs.set('include_heuristic', include_heuristic ? 'true' : 'false');
     return requestJson<PlanBriefResponse>(`/api/v1/plan/brief?${qs.toString()}`, {}, signal);
   },
+
+  fetchGraphPaths(
+    params: {
+      from: string;
+      to: string;
+      max_depth?: number;
+      include_heuristic?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<PathFinderResponse> {
+    if (isStaticPortalMode()) {
+      return staticApi.fetchGraphPaths(params);
+    }
+    const qs = new URLSearchParams();
+    qs.set('from', params.from);
+    qs.set('to', params.to);
+    if (params.max_depth !== undefined) {
+      qs.set('max_depth', String(params.max_depth));
+    }
+    if (params.include_heuristic) {
+      qs.set('include_heuristic', 'true');
+    }
+    return requestJson<PathFinderResponse>(`/api/v1/graph/paths?${qs.toString()}`, {}, signal);
+  },
+
+  fetchGraphOverview(signal?: AbortSignal): Promise<ExecutiveOverviewResponse> {
+    if (isStaticPortalMode()) {
+      return staticApi.fetchGraphOverview();
+    }
+    return requestJson<ExecutiveOverviewResponse>('/api/v1/graph/overview', {}, signal);
+  },
+
+  fetchGraphDiff(
+    params: { baseline?: string; include_heuristic?: boolean } = {},
+    signal?: AbortSignal,
+  ): Promise<ArchitectureDiffReport> {
+    if (isStaticPortalMode()) {
+      return Promise.reject(readOnlyMutationError('working-tree diff'));
+    }
+    const qs = new URLSearchParams();
+    qs.set('baseline', params.baseline ?? 'HEAD');
+    qs.set('include_heuristic', params.include_heuristic ? 'true' : 'false');
+    return requestJson<ArchitectureDiffReport>(
+      `/api/v1/graph/diff?${qs.toString()}`,
+      {},
+      signal,
+    );
+  },
+
+  fetchPlanDraft(
+    include_heuristic = false,
+    signal?: AbortSignal,
+  ): Promise<PlanDraftStatusResponse> {
+    if (isStaticPortalMode()) {
+      return Promise.resolve({
+        has_draft: false,
+        draft_quad_count: 0,
+        plan: {
+          active: false,
+          all_satisfied: true,
+          structural_satisfied: true,
+          include_heuristic,
+          total_operations: 0,
+          satisfied_count: 0,
+          unsatisfied_count: 0,
+          operations: [],
+        },
+        friendly_violations: [],
+      });
+    }
+    const qs = new URLSearchParams();
+    if (include_heuristic) {
+      qs.set('include_heuristic', 'true');
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<PlanDraftStatusResponse>(`/api/v1/plan/draft${suffix}`, {}, signal);
+  },
+
+  approvePlanDraft(replace_active = false): Promise<ApprovePlanDraftResponse> {
+    if (isStaticPortalMode()) {
+      return Promise.reject(readOnlyMutationError('plan draft approval'));
+    }
+    return requestJson<ApprovePlanDraftResponse>('/api/v1/plan/draft/approve', {
+      method: 'POST',
+      body: JSON.stringify({ replace_active }),
+    });
+  },
+
+  discardPlanDraft(): Promise<DiscardPlanDraftResponse> {
+    if (isStaticPortalMode()) {
+      return Promise.reject(readOnlyMutationError('plan draft discard'));
+    }
+    return requestJson<DiscardPlanDraftResponse>('/api/v1/plan/draft/discard', {
+      method: 'POST',
+    });
+  },
+
+  simulatePlan(
+    params: { source?: 'draft' | 'active'; include_heuristic?: boolean } = {},
+  ): Promise<PlanSimulationReport> {
+    if (isStaticPortalMode()) {
+      return Promise.reject(readOnlyMutationError('plan simulation'));
+    }
+    return requestJson<PlanSimulationReport>('/api/v1/plan/simulate', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
 };
+
+export const fetchGraphPaths = (
+  params: { from: string; to: string; max_depth?: number; include_heuristic?: boolean },
+  signal?: AbortSignal,
+) => studioApi.fetchGraphPaths(params, signal);
+
+export const fetchGraphOverview = (signal?: AbortSignal) => studioApi.fetchGraphOverview(signal);
+
+export const fetchGraphDiff = (
+  params?: { baseline?: string; include_heuristic?: boolean },
+  signal?: AbortSignal,
+) => studioApi.fetchGraphDiff(params, signal);
+
+export const fetchPlanDraft = (include_heuristic?: boolean, signal?: AbortSignal) =>
+  studioApi.fetchPlanDraft(include_heuristic, signal);
+
+export const approvePlanDraft = (replace_active?: boolean) =>
+  studioApi.approvePlanDraft(replace_active);
+
+export const discardPlanDraft = () => studioApi.discardPlanDraft();
+
+export const simulatePlan = (params?: {
+  source?: 'draft' | 'active';
+  include_heuristic?: boolean;
+}) => studioApi.simulatePlan(params);

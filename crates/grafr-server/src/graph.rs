@@ -179,6 +179,8 @@ pub struct HierarchyNode {
     pub domain_concepts: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contract_keys: Vec<String>,
+    #[serde(default)]
+    pub linked_test_count: usize,
     pub badges: Vec<String>,
 }
 
@@ -374,6 +376,7 @@ pub(crate) struct EntityRecord {
     pub start_line: Option<u32>,
     pub end_line: Option<u32>,
     pub has_parse_error: bool,
+    pub is_test_entity: bool,
     pub roles: BTreeSet<String>,
     pub contract_keys: BTreeSet<String>,
     pub enclosing_module: Option<String>,
@@ -627,6 +630,7 @@ pub(crate) struct WorkspaceGraphSnapshot {
     pub external_packages: BTreeMap<String, (String, String, usize)>,
     pub structural_edges: Vec<StructuralEdgeRecord>,
     pub contract_edges: Vec<ContractEdgeRecord>,
+    pub verifies_by_target: BTreeMap<String, BTreeSet<String>>,
     pub outbound_edge_counts: HashMap<String, usize>,
     pub outbound_struct_adj: HashMap<String, Vec<usize>>,
     pub inbound_struct_adj: HashMap<String, Vec<usize>>,
@@ -678,6 +682,7 @@ impl WorkspaceGraphSnapshot {
             external_packages,
             structural_edges,
             contract_edges,
+            verifies_by_target,
         ) = parse_actual_graph(actual_triples, include_heuristic);
 
         // Link each entity to its enclosing module.
@@ -1101,6 +1106,7 @@ impl WorkspaceGraphSnapshot {
             external_packages,
             structural_edges,
             contract_edges,
+            verifies_by_target,
             outbound_edge_counts,
             outbound_struct_adj,
             inbound_struct_adj,
@@ -1115,6 +1121,54 @@ impl WorkspaceGraphSnapshot {
             utility_entities,
             behavioral_failed,
         }
+    }
+
+    pub(crate) fn linked_test_count_for_entity(&self, iri: &str) -> usize {
+        let mut tests = BTreeSet::new();
+        if let Some(direct) = self.verifies_by_target.get(iri) {
+            tests.extend(direct.iter().cloned());
+        }
+        if let Some(kids) = self.module_children.get(iri) {
+            for k in kids {
+                if let Some(t) = self.verifies_by_target.get(k) {
+                    tests.extend(t.iter().cloned());
+                }
+            }
+        }
+        tests.len()
+    }
+
+    pub(crate) fn linked_test_count_for_target(&self, iri: &str) -> usize {
+        let mut tests = BTreeSet::new();
+        if let Some(direct) = self.verifies_by_target.get(iri) {
+            tests.extend(direct.iter().cloned());
+        }
+        if let Some(kids) = self.module_children.get(iri) {
+            for k in kids {
+                if let Some(t) = self.verifies_by_target.get(k) {
+                    tests.extend(t.iter().cloned());
+                }
+            }
+        }
+        if let Some(subtree) = self.concept_descendants.get(iri) {
+            for sub_c in subtree {
+                if let Some(bound) = self.entities_by_concept.get(sub_c) {
+                    for ent_iri in bound {
+                        if let Some(t) = self.verifies_by_target.get(ent_iri) {
+                            tests.extend(t.iter().cloned());
+                        }
+                        if let Some(kids) = self.module_children.get(ent_iri) {
+                            for k in kids {
+                                if let Some(t) = self.verifies_by_target.get(k) {
+                                    tests.extend(t.iter().cloned());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        tests.len()
     }
 }
 
@@ -1589,7 +1643,7 @@ pub(crate) fn is_excluded_test_entity(
     ent_iri: &str,
     ent: &EntityRecord,
 ) -> bool {
-    if !grafr_semantic::enrich::is_test_or_fixture_path(&ent.repo_path) {
+    if !(ent.is_test_entity || grafr_semantic::enrich::is_test_or_fixture_path(&ent.repo_path)) {
         return false;
     }
     if snap
@@ -1614,7 +1668,9 @@ fn is_excluded_test_module(snap: &WorkspaceGraphSnapshot, mod_iri: &str) -> bool
     let Some(mod_ent) = snap.entities.get(mod_iri) else {
         return false;
     };
-    if !grafr_semantic::enrich::is_test_or_fixture_path(&mod_ent.repo_path) {
+    if !(mod_ent.is_test_entity
+        || grafr_semantic::enrich::is_test_or_fixture_path(&mod_ent.repo_path))
+    {
         return false;
     }
     if snap
@@ -2118,6 +2174,7 @@ pub(crate) fn build_entity_hierarchy_node(
             architectural_roles: roles.into_iter().collect(),
             domain_concepts: concepts.into_iter().collect(),
             contract_keys: contracts.into_iter().collect(),
+            linked_test_count: snap.linked_test_count_for_entity(&ent.iri),
             badges: ordered_badges(snap.module_badges.get(&ent.iri)),
         };
     }
@@ -2167,6 +2224,7 @@ pub(crate) fn build_entity_hierarchy_node(
         architectural_roles: ent.roles.iter().cloned().collect(),
         domain_concepts: concepts,
         contract_keys: ent.contract_keys.iter().cloned().collect(),
+        linked_test_count: snap.linked_test_count_for_entity(&ent.iri),
         badges: ordered_badges(snap.entity_badges.get(&ent.iri)),
     }
 }
@@ -2208,6 +2266,7 @@ pub(crate) fn build_external_symbol_hierarchy_node(
         architectural_roles: Vec::new(),
         domain_concepts: Vec::new(),
         contract_keys: Vec::new(),
+        linked_test_count: 0,
         badges: Vec::new(),
     }
 }
@@ -2502,6 +2561,17 @@ fn build_level1_slice(
                 (Some(s), Some("synthesized".to_string()))
             };
             let display_name = humanize_display_name(&acc.kind, None, &acc.label, None);
+            let mut cluster_tests = BTreeSet::new();
+            for ent_iri in &acc.entities {
+                if let Some(tests) = snap.verifies_by_target.get(ent_iri) {
+                    cluster_tests.extend(tests.iter().cloned());
+                }
+            }
+            for mod_iri in &acc.modules {
+                if let Some(tests) = snap.verifies_by_target.get(mod_iri) {
+                    cluster_tests.extend(tests.iter().cloned());
+                }
+            }
             HierarchyNode {
                 drilldown_parent: Some(cid.clone()),
                 id: cid,
@@ -2528,6 +2598,7 @@ fn build_level1_slice(
                 architectural_roles: acc.roles.into_iter().collect(),
                 domain_concepts: Vec::new(),
                 contract_keys: acc.contract_keys.into_iter().collect(),
+                linked_test_count: cluster_tests.len(),
                 badges: ordered_badges(Some(&acc.badges)),
             }
         })
@@ -3024,6 +3095,7 @@ fn build_level2_slice(
                 architectural_roles: Vec::new(),
                 domain_concepts: Vec::new(),
                 contract_keys: Vec::new(),
+                linked_test_count: 0,
                 badges: Vec::new(),
             });
         } else if let Some(ops) = planned_modules.get(id) {
@@ -3089,6 +3161,7 @@ fn build_level2_slice(
                 architectural_roles: roles.into_iter().collect(),
                 domain_concepts: concepts.into_iter().collect(),
                 contract_keys: Vec::new(),
+                linked_test_count: 0,
                 badges: ordered_badges(Some(&b)),
             });
         }
@@ -3258,10 +3331,23 @@ fn build_level3_slice(
     }
 
     if let Some(ref mod_iri) = resolved_mod {
+        let mod_is_test = snap.entities.get(mod_iri).is_some_and(|m| {
+            m.is_test_entity || grafr_semantic::enrich::is_test_or_fixture_path(&m.repo_path)
+        });
         if let Some(kids) = snap.module_children.get(mod_iri) {
             for k in kids {
                 if !include_utilities && snap.utility_entities.contains(k) {
                     filtered_utilities += 1;
+                    continue;
+                }
+                if !include_tests
+                    && !mod_is_test
+                    && snap
+                        .entities
+                        .get(k)
+                        .is_some_and(|e| is_excluded_test_entity(snap, k, e))
+                {
+                    filtered_tests += 1;
                     continue;
                 }
                 seeds.insert(k.clone());
@@ -3494,6 +3580,7 @@ fn build_level3_slice(
                     .collect(),
                 domain_concepts: op.bound_concept.iter().cloned().collect(),
                 contract_keys: Vec::new(),
+                linked_test_count: 0,
                 badges: ordered_badges(Some(&b)),
             });
         }
@@ -3853,6 +3940,7 @@ type ParsedActualGraph = (
     BTreeMap<String, (String, String, usize)>,
     Vec<StructuralEdgeRecord>,
     Vec<ContractEdgeRecord>,
+    BTreeMap<String, BTreeSet<String>>,
 );
 
 fn parse_actual_graph(actual_triples: &[Triple], include_heuristic: bool) -> ParsedActualGraph {
@@ -3876,6 +3964,7 @@ fn parse_actual_graph(actual_triples: &[Triple], include_heuristic: bool) -> Par
     let p_start_line = format!("{GR_NAMESPACE}startLine");
     let p_end_line = format!("{GR_NAMESPACE}endLine");
     let p_parse_err = format!("{GR_NAMESPACE}hasParseError");
+    let p_is_test = format!("{GR_NAMESPACE}isTestEntity");
     let p_role = format!("{GR_NAMESPACE}hasRole");
     let p_contract = format!("{GR_NAMESPACE}contractKey");
     let p_eco = format!("{GR_NAMESPACE}ecosystem");
@@ -3885,6 +3974,7 @@ fn parse_actual_graph(actual_triples: &[Triple], include_heuristic: bool) -> Par
     let p_rel_kind = format!("{GR_NAMESPACE}relationKind");
     let p_res_conf = format!("{GR_NAMESPACE}resolutionConfidence");
     let p_comm_via = format!("{GR_NAMESPACE}communicatesVia");
+    let p_verifies = format!("{GR_NAMESPACE}verifies");
 
     let mut reified_iris = HashSet::new();
     let mut ext_iris = HashSet::new();
@@ -3925,6 +4015,7 @@ fn parse_actual_graph(actual_triples: &[Triple], include_heuristic: bool) -> Par
     let mut raw_rels: HashMap<String, RawRel> = HashMap::new();
     let mut module_children: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut raw_comm_pairs: HashSet<(String, String)> = HashSet::new();
+    let mut verifies_by_target: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
     for t in actual_triples {
         let NamedOrBlankNode::NamedNode(ref s) = t.subject else {
@@ -3988,6 +4079,15 @@ fn parse_actual_graph(actual_triples: &[Triple], include_heuristic: bool) -> Par
             }
             continue;
         }
+        if p == p_verifies {
+            if let Term::NamedNode(ref o) = t.object {
+                verifies_by_target
+                    .entry(o.as_str().to_string())
+                    .or_default()
+                    .insert(subj);
+            }
+            continue;
+        }
 
         let entry = raw_ents.entry(subj.clone()).or_insert_with(|| RawEnt {
             rec: EntityRecord {
@@ -4046,6 +4146,10 @@ fn parse_actual_graph(actual_triples: &[Triple], include_heuristic: bool) -> Par
         } else if p == p_parse_err {
             if let Term::Literal(ref lit) = t.object {
                 entry.rec.has_parse_error = lit.value() == "true";
+            }
+        } else if p == p_is_test {
+            if let Term::Literal(ref lit) = t.object {
+                entry.rec.is_test_entity = lit.value() == "true";
             }
         } else if p == p_role {
             if let Term::NamedNode(ref o) = t.object {
@@ -4122,6 +4226,12 @@ fn parse_actual_graph(actual_triples: &[Triple], include_heuristic: bool) -> Par
             continue;
         }
         let kind = r.kind.unwrap_or_else(|| "dependsOn".to_string());
+        if kind.eq_ignore_ascii_case("verifies") {
+            verifies_by_target
+                .entry(dst.clone())
+                .or_default()
+                .insert(src.clone());
+        }
         structural_set.insert(StructuralEdgeRecord {
             source_iri: src,
             target_iri: dst,
@@ -4142,7 +4252,7 @@ fn parse_actual_graph(actual_triples: &[Triple], include_heuristic: bool) -> Par
             .map(|e| &e.contract_keys)
             .cloned()
             .unwrap_or_default();
-        let shared: Vec<String> = src_keys.intersection(&dst_keys).cloned().collect();
+        let shared = shared_contract_keys(&src_keys, &dst_keys);
         contract_set.insert(ContractEdgeRecord {
             source_iri: src,
             target_iri: dst,
@@ -4158,5 +4268,44 @@ fn parse_actual_graph(actual_triples: &[Triple], include_heuristic: bool) -> Par
         external_packages,
         structural_set.into_iter().collect(),
         contract_set.into_iter().collect(),
+        verifies_by_target,
     )
+}
+
+fn shared_contract_keys(src_keys: &BTreeSet<String>, dst_keys: &BTreeSet<String>) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for s in src_keys {
+        if dst_keys.contains(s) {
+            out.insert(s.clone());
+            continue;
+        }
+        if let Some((s_method, s_path)) = split_http_key(s) {
+            for d in dst_keys {
+                if let Some((d_method, d_path)) = split_http_key(d)
+                    && s_path == d_path
+                    && (s_method.is_none() || d_method.is_none() || s_method == d_method)
+                {
+                    out.insert(if d_method.is_some() {
+                        d.clone()
+                    } else {
+                        s.clone()
+                    });
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn split_http_key(key: &str) -> Option<(Option<&str>, &str)> {
+    let rest = key.strip_prefix("http:")?;
+    if rest.starts_with('/') {
+        return Some((None, rest));
+    }
+    let (method, path) = rest.split_once(':')?;
+    if path.starts_with('/') && !method.is_empty() {
+        Some((Some(method), path))
+    } else {
+        None
+    }
 }

@@ -18,6 +18,33 @@ export type SummarySource = 'curated' | 'inferred' | 'docstring' | 'synthesized'
 export type SearchScope = 'all' | 'concept' | 'module' | 'symbol';
 export type FlowDirection = 'both' | 'upstream' | 'downstream';
 export type RiskLevel = 'low' | 'medium' | 'high';
+export type VerificationMode = 'fast' | 'affected' | 'full';
+export type DiffOverlayKind = 'added' | 'interface_changed' | 'removed' | 'out_of_scope';
+
+export interface FriendlyViolation {
+  focus_node: string;
+  display_name: string;
+  capability_label?: string | null;
+  repo_path?: string | null;
+  start_line?: number | null;
+  constraint_component: string;
+  plain_message: string;
+  remediation_hint: string;
+}
+
+export interface TestEvidenceSummary {
+  verified_with_test: number;
+  verified_with_contract: number;
+  advisory_no_evidence: number;
+  require_test_total: number;
+  require_test_satisfied: number;
+}
+
+export interface EdgeConfidenceSummary {
+  resolved_edges_in_slice: number;
+  heuristic_edges_in_slice: number;
+  resolved_percentage: number;
+}
 
 export interface HierarchyNode {
   id: string;
@@ -45,6 +72,8 @@ export interface HierarchyNode {
   architectural_roles?: string[];
   domain_concepts?: string[];
   contract_keys?: string[];
+  linked_test_count?: number;
+  diff_status?: DiffOverlayKind;
   badges: HealthBadge[];
 }
 
@@ -105,6 +134,7 @@ export interface NeighborhoodEntity {
   architectural_roles: string[];
   contract_keys: string[];
   semantic_bindings: ContextBindingSummary[];
+  linked_test_count?: number;
   badges: HealthBadge[];
 }
 
@@ -153,7 +183,13 @@ export type PlanOperationKind =
   | 'require_entity'
   | 'require_relation'
   | 'forbid_relation'
-  | 'intent_spec';
+  | 'intent_spec'
+  | 'scope_fence'
+  | 'require_contract'
+  | 'forbid_entity'
+  | 'freeze_interface'
+  | 'acceptance_criterion'
+  | 'require_test';
 
 export interface ViolatingRelation {
   source_iri: string;
@@ -182,6 +218,18 @@ export interface EvaluatedPlanOperation {
   relation_kind?: string;
   intent_prompt?: string;
   violating_relations?: ViolatingRelation[];
+  allowed_prefixes?: string[];
+  frozen_prefixes?: string[];
+  required_contract_key?: string;
+  contract_polarity?: string;
+  expected_fingerprint?: string;
+  observed_fingerprint?: string;
+  required_test_target?: string;
+  required_test_command?: string;
+  linked_intent?: string;
+  intent_verification_quality?: string;
+  verifying_test_iris?: string[];
+  require_semantic_binding?: boolean;
 }
 
 export interface ShaclViolation {
@@ -208,6 +256,8 @@ export interface NeighborhoodResponse {
   domain_concepts: DomainConceptDetail[];
   active_change_operations: EvaluatedPlanOperation[];
   shacl_violations: ShaclViolation[];
+  friendly_violations?: FriendlyViolation[];
+  linked_test_count?: number;
   badges_by_iri: Record<string, HealthBadge[]>;
 }
 
@@ -231,6 +281,7 @@ export interface ReconciliationPlanReport {
   affected_callers: AffectedCallerSummary[];
   domain_concepts: DomainConceptDetail[];
   architectural_invariants: ArchitecturalInvariantSummary[];
+  friendly_violations?: FriendlyViolation[];
 }
 
 export type PlanMutateRequest =
@@ -401,6 +452,8 @@ export interface VerifyRunRequest {
   baseline?: string;
   allow_governance_edits?: boolean;
   include_heuristic?: boolean;
+  mode?: VerificationMode;
+  ci?: boolean;
 }
 
 export interface GovernanceViolation {
@@ -453,9 +506,14 @@ export interface VerificationReport {
   worktree: string;
   baseline: string;
   include_heuristic: boolean;
+  mode?: VerificationMode;
+  scope_fence_passed?: boolean;
+  test_evidence_summary?: TestEvidenceSummary;
+  edge_confidence_summary?: EdgeConfidenceSummary;
   governance: GovernanceReport;
   semantic_gate: SemanticGateReport;
   behavioral_gate: BehavioralGateReport;
+  friendly_violations?: FriendlyViolation[];
 }
 
 export interface SparqlTermBinding {
@@ -611,4 +669,310 @@ export interface PlanBriefResponse {
   affected_modules: string[];
   agent_prompt: string;
   markdown_spec: string;
+}
+
+export interface DiffEntitySummary {
+  entity_iri: string;
+  entity_kind: string;
+  repo_path: string;
+  qualified_name: string;
+  visibility: string;
+  interface_fingerprint?: string;
+}
+
+export interface InterfaceChangedEntitySummary {
+  entity_iri: string;
+  entity_kind: string;
+  repo_path: string;
+  qualified_name: string;
+  old_fingerprint: string;
+  new_fingerprint: string;
+}
+
+export interface DiffEdgeSummary {
+  source_iri: string;
+  target_iri: string;
+  relation_kind: string;
+  resolution_confidence: string;
+  contract_keys?: string[];
+}
+
+export interface DriftedBindingSummary {
+  binding_iri: string;
+  subject_entity_iri: string;
+  concept_iri: string;
+  curation_state: string;
+  previous_drift_state: string;
+  current_drift_state: string;
+}
+
+export interface ArchitectureDiffSummary {
+  added_entity_count: number;
+  removed_entity_count: number;
+  interface_changed_count: number;
+  added_edge_count: number;
+  removed_edge_count: number;
+  out_of_scope_count: number;
+  undocumented_public_count: number;
+  newly_drifted_binding_count: number;
+  affected_capability_count: number;
+}
+
+export interface ArchitectureDiffReport {
+  baseline: string;
+  include_heuristic: boolean;
+  has_head_commit: boolean;
+  added_entities: DiffEntitySummary[];
+  removed_entities: DiffEntitySummary[];
+  interface_changed_entities: InterfaceChangedEntitySummary[];
+  added_edges: DiffEdgeSummary[];
+  removed_edges: DiffEdgeSummary[];
+  out_of_scope_paths: string[];
+  undocumented_public_entities: DiffEntitySummary[];
+  newly_drifted_bindings: DriftedBindingSummary[];
+  affected_capabilities: string[];
+  summary: ArchitectureDiffSummary;
+}
+
+export interface PlanSimulationReport {
+  predicted_passed: boolean;
+  new_violations: ShaclViolation[];
+  preexisting_violation_count: number;
+  risk_level: RiskLevel;
+  affected_capabilities: string[];
+  affected_endpoints: string[];
+  breaking_contract_warnings: string[];
+  edge_confidence_summary: EdgeConfidenceSummary;
+  friendly_violations?: FriendlyViolation[];
+}
+
+export interface PlanStatusReport {
+  active: boolean;
+  all_satisfied: boolean;
+  structural_satisfied: boolean;
+  include_heuristic: boolean;
+  total_operations: number;
+  satisfied_count: number;
+  unsatisfied_count: number;
+  operations: EvaluatedPlanOperation[];
+}
+
+export interface PlanDraftStatusResponse {
+  has_draft: boolean;
+  agent_id?: string | null;
+  draft_quad_count: number;
+  plan: PlanStatusReport;
+  simulation?: PlanSimulationReport | null;
+  friendly_violations?: FriendlyViolation[];
+}
+
+export interface ApprovePlanDraftResponse {
+  approved: boolean;
+  plan: ReconciliationPlanReport;
+  friendly_violations?: FriendlyViolation[];
+}
+
+export interface DiscardPlanDraftResponse {
+  discarded: boolean;
+}
+
+export interface CurationCoverageSummary {
+  curated: number;
+  inferred: number;
+  unmapped: number;
+}
+
+export interface TestTraceabilitySummary {
+  endpoints_with_tests: number;
+  total_endpoints: number;
+  coverage_percentage: number;
+}
+
+export interface ExecutiveSummary {
+  repo_name: string;
+  commit_sha: string;
+  generated_at: string;
+  language_breakdown: Record<string, number>;
+  total_capabilities: number;
+  total_modules: number;
+  total_entities: number;
+  total_endpoints: number;
+  total_datastores: number;
+  curation_coverage: CurationCoverageSummary;
+  guardrail_count: number;
+  shacl_violation_count: number;
+  test_traceability: TestTraceabilitySummary;
+  edge_confidence: EdgeConfidenceSummary;
+}
+
+export interface PortalConcept {
+  iri: string;
+  pref_label: string;
+  alt_labels?: string[];
+  definition?: string;
+  broader_iris?: string[];
+  curation_state: string;
+  summary?: string;
+  summary_source?: SummarySource;
+  member_module_count: number;
+  member_entity_count: number;
+  linked_test_count: number;
+  badges: HealthBadge[];
+}
+
+export interface PortalModule {
+  iri: string;
+  repo_path: string;
+  display_name: string;
+  summary?: string;
+  summary_source?: SummarySource;
+  language: string;
+  member_entity_count: number;
+  roles: string[];
+  domain_concepts: string[];
+  contract_keys: string[];
+  linked_test_count: number;
+  badges: HealthBadge[];
+}
+
+export interface PortalEntity {
+  iri: string;
+  entity_kind: string;
+  qualified_name: string;
+  display_name: string;
+  summary?: string;
+  summary_source?: SummarySource;
+  enclosing_module?: string;
+  repo_path: string;
+  language: string;
+  visibility: string;
+  signature?: string;
+  start_line?: number;
+  end_line?: number;
+  roles: string[];
+  domain_concepts: string[];
+  contract_keys: string[];
+  linked_test_count: number;
+  badges: HealthBadge[];
+}
+
+export interface PortalExternalSymbol {
+  iri: string;
+  package_iri: string;
+  ecosystem: string;
+  package_name: string;
+  qualified_name?: string;
+  display_name: string;
+}
+
+export interface PortalStructuralRelation {
+  source: string;
+  target: string;
+  kind: string;
+  confidence: string;
+}
+
+export interface PortalContractLink {
+  source: string;
+  target: string;
+  predicates: string[];
+  contract_keys: string[];
+}
+
+export interface PortalDataAccessAccessor {
+  entity_iri: string;
+  display_name: string;
+  repo_path: string;
+  module_iri?: string;
+  capability_iri?: string;
+  capability_label: string;
+  predicates: string[];
+}
+
+export interface PortalDataAccessEntry {
+  data_store_iri: string;
+  data_store_name: string;
+  repo_path: string;
+  contract_keys: string[];
+  readers: PortalDataAccessAccessor[];
+  writers: PortalDataAccessAccessor[];
+  reader_capabilities: string[];
+  writer_capabilities: string[];
+  multi_writer: boolean;
+}
+
+export interface PortalVendorEntry {
+  package_key: string;
+  ecosystem: string;
+  package_name: string;
+  capabilities: string[];
+  modules: string[];
+  symbol_count: number;
+}
+
+export interface PortalGuardrail {
+  shape_iri: string;
+  relative_file: string;
+  title: string;
+  description: string;
+  target_classes: string[];
+  violation_count: number;
+}
+
+export interface StaticPortalSnapshot {
+  schema_version: string;
+  redacted: boolean;
+  repo_name: string;
+  commit_sha: string;
+  generated_at: string;
+  executive_summary: ExecutiveSummary;
+  concepts: PortalConcept[];
+  modules: PortalModule[];
+  entities: PortalEntity[];
+  external_symbols: PortalExternalSymbol[];
+  relations: PortalStructuralRelation[];
+  contracts: PortalContractLink[];
+  data_access_matrix: PortalDataAccessEntry[];
+  vendor_footprint: PortalVendorEntry[];
+  guardrails: PortalGuardrail[];
+  active_plan_brief?: PlanBriefResponse;
+  source_snippets: Record<string, EntitySourceResponse>;
+}
+
+export interface PathStep {
+  source_iri: string;
+  source_label: string;
+  target_iri: string;
+  target_label: string;
+  predicate: string;
+  confidence: string;
+  plain_explanation: string;
+}
+
+export interface GraphPath {
+  steps: PathStep[];
+  summary: string;
+}
+
+export interface PathFinderResponse {
+  from_iri: string;
+  to_iri: string;
+  max_depth: number;
+  found: boolean;
+  paths: GraphPath[];
+  highlight_iris: string[];
+}
+
+export interface ExecutiveOverviewResponse {
+  executive_summary: ExecutiveSummary;
+  capabilities: PortalConcept[];
+  data_access_matrix: PortalDataAccessEntry[];
+  vendor_footprint: PortalVendorEntry[];
+  guardrails: PortalGuardrail[];
+}
+
+declare global {
+  interface Window {
+    __GRAFR_STATIC_SNAPSHOT__?: StaticPortalSnapshot;
+  }
 }

@@ -5,6 +5,8 @@ pub mod auth;
 pub mod brief;
 pub mod events;
 pub mod explore;
+pub mod export;
+pub mod export_docs;
 pub mod graph;
 pub mod mutations;
 pub mod neighborhood;
@@ -74,17 +76,24 @@ pub fn build_server_router_with_adapters(handle: DaemonHandle, adapters: ServerA
                 .delete(auth::delete_session),
         )
         .route("/api/v1/graph/hierarchy", get(graph::get_hierarchy))
+        .route("/api/v1/graph/diff", get(explore::get_graph_diff))
         .route("/api/v1/graph/search", get(explore::search_graph))
         .route("/api/v1/graph/flow", get(explore::get_flow))
         .route("/api/v1/graph/impact", get(explore::get_impact))
+        .route("/api/v1/graph/paths", get(explore::get_graph_paths))
+        .route("/api/v1/graph/overview", get(explore::get_graph_overview))
         .route("/api/v1/entity/source", get(explore::get_entity_source))
         .route(
             "/api/v1/graph/neighborhood",
-            get(neighborhood::get_neighborhood),
+            get(explore::get_enriched_neighborhood),
         )
         .route("/api/v1/plan", get(mutations::get_plan))
         .route("/api/v1/plan/brief", get(brief::get_plan_brief))
         .route("/api/v1/plan/mutate", post(mutations::mutate_plan))
+        .route("/api/v1/plan/draft", get(mutations::get_plan_draft))
+        .route("/api/v1/plan/draft/approve", post(mutations::approve_draft))
+        .route("/api/v1/plan/draft/discard", post(mutations::discard_draft))
+        .route("/api/v1/plan/simulate", post(mutations::simulate_plan))
         .route("/api/v1/semantic/enrich", post(mutations::enrich_semantics))
         .route(
             "/api/v1/semantic/enrich/status",
@@ -93,6 +102,16 @@ pub fn build_server_router_with_adapters(handle: DaemonHandle, adapters: ServerA
         .route("/api/v1/semantic/curate", post(mutations::curate_semantics))
         .route("/api/v1/shapes", get(mutations::get_shapes))
         .route("/api/v1/shapes/template", post(mutations::install_shape))
+        .route("/api/v1/export/snapshot", get(export::get_export_snapshot))
+        .route(
+            "/api/v1/export/mermaid",
+            get(export_docs::get_export_mermaid),
+        )
+        .route("/api/v1/export/svg", get(export_docs::get_export_svg))
+        .route(
+            "/api/v1/export/dossier",
+            get(export_docs::get_export_dossier),
+        )
         .route("/api/v1/verify/run", post(mutations::run_verify))
         .route("/api/v1/sparql", post(sparql::execute_sparql_workbench))
         .route("/api/v1/events", get(events::ws_events_handler))

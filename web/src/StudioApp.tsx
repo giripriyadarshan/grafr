@@ -19,9 +19,13 @@ import {
   resolveInitialStudioMode,
   type StudioMode,
 } from './audience';
+import { ExecutiveOverviewDrawer } from './components/ExecutiveOverviewDrawer';
 import { ExplorerInspector } from './components/ExplorerInspector';
 import { GlobalSearchBar } from './components/GlobalSearchBar';
+import { ManagerRecipesDrawer, type ManagerRecipeTab } from './components/ManagerRecipesDrawer';
 import { NeighborhoodInspector } from './components/NeighborhoodInspector';
+import { PlanDraftReviewCard } from './components/PlanDraftReviewCard';
+import { ReviewDiffDrawer } from './components/ReviewDiffDrawer';
 import { StudioCanvas } from './components/StudioCanvas';
 import {
   applySparqlHighlightsToNodes,
@@ -32,10 +36,18 @@ import {
   type C4EdgeData,
   type C4NodeData,
 } from './layout';
+import {
+  getStaticSnapshot,
+  isStaticPortalMode,
+  tryLoadStaticSnapshotFromHttp,
+} from './staticApi';
 import type {
+  ArchitectureDiffReport,
   C4Level,
   ControlPlaneEvent,
+  DiffOverlayKind,
   EnrichJobStatus,
+  ExecutiveOverviewResponse,
   FlowDirection,
   FlowEdge,
   FlowGraphResponse,
@@ -45,15 +57,29 @@ import type {
   HierarchyResponse,
   InstallShapeTemplateRequest,
   NeighborhoodResponse,
+  PlanDraftStatusResponse,
   PlanMutateRequest,
+  PortalConcept,
   ReconciliationPlanReport,
   SearchResultItem,
   SemanticCurateRequest,
   SemanticEnrichRequest,
   SessionStatusResponse,
   ShapesListReport,
+  VerificationMode,
   VerificationReport,
 } from './types';
+
+function formatSnapshotDate(raw?: string): string {
+  if (!raw) {
+    return 'Today';
+  }
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) {
+    return raw;
+  }
+  return parsed.toISOString().slice(0, 10);
+}
 
 const ChangePlanDrawer = lazy(() =>
   import('./components/ChangePlanDrawer').then((m) => ({ default: m.ChangePlanDrawer })),
@@ -78,6 +104,51 @@ const SparqlWorkbenchDrawer = lazy(() =>
 const EMPTY_HIGHLIGHTED_IRIS = new Set<string>();
 const REFRESH_COALESCE_MS = 50;
 
+function computeNodeDiffStatus(
+  node: HierarchyNode,
+  diff: ArchitectureDiffReport | null,
+): DiffOverlayKind | undefined {
+  if (!diff) {
+    return undefined;
+  }
+  const repoPath = node.repo_path;
+  if (
+    repoPath &&
+    diff.out_of_scope_paths.some(
+      (p) => repoPath === p || repoPath.startsWith(`${p}/`) || p.startsWith(`${repoPath}/`),
+    )
+  ) {
+    return 'out_of_scope';
+  }
+  const matchesEntity = (e: { entity_iri: string; repo_path: string }) =>
+    e.entity_iri === node.id ||
+    ((node.kind === 'module' || node.kind === 'planned_module') &&
+      Boolean(repoPath) &&
+      e.repo_path === repoPath);
+
+  if (diff.removed_entities.some(matchesEntity)) {
+    return 'removed';
+  }
+  if (diff.interface_changed_entities.some(matchesEntity)) {
+    return 'interface_changed';
+  }
+  if (diff.added_entities.some(matchesEntity)) {
+    return 'added';
+  }
+
+  if (node.kind === 'domain_concept') {
+    const labelMatches =
+      diff.affected_capabilities.includes(node.label) ||
+      (node.display_name ? diff.affected_capabilities.includes(node.display_name) : false);
+    if (labelMatches) {
+      if (diff.removed_entities.length > 0) return 'removed';
+      if (diff.interface_changed_entities.length > 0) return 'interface_changed';
+      if (diff.added_entities.length > 0) return 'added';
+    }
+  }
+  return undefined;
+}
+
 interface NavScope {
   level: C4Level;
   conceptStack: Array<{ id: string; label: string }>;
@@ -88,11 +159,17 @@ interface NavScope {
 
 export function StudioApp() {
   const [initialLaunchToken] = useState<string | null>(() => extractAndScrubLaunchToken());
-  const [mode, setMode] = useState<StudioMode>(() => resolveInitialStudioMode());
-  const [authState, setAuthState] = useState<'bootstrapping' | 'authenticated' | 'unauthenticated'>(
-    'bootstrapping',
+  const [staticMode, setStaticMode] = useState<boolean>(() => isStaticPortalMode());
+  const [mode, setMode] = useState<StudioMode>(() =>
+    isStaticPortalMode() ? 'explorer' : resolveInitialStudioMode(),
   );
-  const [session, setSession] = useState<SessionStatusResponse | null>(null);
+  const [authState, setAuthState] = useState<'bootstrapping' | 'authenticated' | 'unauthenticated'>(
+    () => (isStaticPortalMode() ? 'authenticated' : 'bootstrapping'),
+  );
+  const [session, setSession] = useState<SessionStatusResponse | null>(() => {
+    const snap = getStaticSnapshot();
+    return snap ? { authenticated: true, worktree: snap.repo_name } : null;
+  });
   const [authError, setAuthError] = useState<string | null>(null);
   const [manualToken, setManualToken] = useState('');
   const [wsConnected, setWsConnected] = useState(false);
@@ -194,10 +271,33 @@ export function StudioApp() {
   const [graphError, setGraphError] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Inspector, Drawers & SPARQL highlight state
+  // Inspector, Drawers & SPARQL / Path highlight state
   const [activeDrawer, setActiveDrawer] = useState<
-    'none' | 'plan' | 'composer' | 'semantic' | 'shapes' | 'sparql'
-  >('none');
+    | 'none'
+    | 'overview'
+    | 'recipes'
+    | 'plan'
+    | 'composer'
+    | 'semantic'
+    | 'shapes'
+    | 'sparql'
+    | 'review'
+  >(() => (isStaticPortalMode() ? 'overview' : 'none'));
+  const [recipesTab, setRecipesTab] = useState<ManagerRecipeTab>('paths');
+  const [overview, setOverview] = useState<ExecutiveOverviewResponse | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(false);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [overviewTick, setOverviewTick] = useState(0);
+  const [planDraft, setPlanDraft] = useState<PlanDraftStatusResponse | null>(null);
+  const [planDraftTick, setPlanDraftTick] = useState(0);
+  const [draftBannerDismissed, setDraftBannerDismissed] = useState(false);
+  const [draftBusy, setDraftBusy] = useState(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [reviewMode, setReviewMode] = useState(false);
+  const [graphDiff, setGraphDiff] = useState<ArchitectureDiffReport | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState<string | null>(null);
+  const [diffTick, setDiffTick] = useState(0);
   const [canvasConnectionMode, setCanvasConnectionMode] = useState<
     'require_relation' | 'forbid_relation'
   >('require_relation');
@@ -218,6 +318,17 @@ export function StudioApp() {
   const [neighborhoodLoading, setNeighborhoodLoading] = useState(false);
   const [neighborhoodError, setNeighborhoodError] = useState<string | null>(null);
   const [highlightedIris, setHighlightedIris] = useState<Set<string>>(() => new Set());
+  const [pathHighlightedIris, setPathHighlightedIris] = useState<Set<string>>(() => new Set());
+
+  const effectiveHighlightedIris = useMemo(() => {
+    const merged = new Set<string>(pathHighlightedIris);
+    if (mode !== 'explorer') {
+      for (const iri of highlightedIris) {
+        merged.add(iri);
+      }
+    }
+    return merged;
+  }, [mode, highlightedIris, pathHighlightedIris]);
 
   const effectiveLens: HierarchyLens = mode === 'explorer' ? 'domain' : lens;
   const effectiveIncludeNeighbors = mode === 'explorer' ? showNeighbors : true;
@@ -230,8 +341,10 @@ export function StudioApp() {
 
   const planRef = useRef<ReconciliationPlanReport | null>(plan);
   planRef.current = plan;
-  const highlightedIrisRef = useRef<Set<string>>(highlightedIris);
-  highlightedIrisRef.current = highlightedIris;
+  const highlightedIrisRef = useRef<Set<string>>(effectiveHighlightedIris);
+  highlightedIrisRef.current = effectiveHighlightedIris;
+  const activeDiffRef = useRef<ArchitectureDiffReport | null>(null);
+  activeDiffRef.current = reviewMode ? graphDiff : null;
 
   const activeParent = useMemo(() => {
     if (nav.level === 1 && nav.conceptStack.length > 0) {
@@ -272,16 +385,6 @@ export function StudioApp() {
     if (nextMode === 'explorer') {
       setHighlightedIris(new Set());
     }
-    setRfNodes((prev) =>
-      prev.map((n) => ({
-        ...n,
-        data: {
-          ...n.data,
-          mode: nextMode,
-          ...(nextMode === 'explorer' ? { sparqlHighlighted: false } : {}),
-        },
-      })),
-    );
     setActiveDrawer((curr) => {
       if (nextMode === 'explorer' && (curr === 'plan' || curr === 'shapes' || curr === 'sparql')) {
         return 'none';
@@ -298,6 +401,15 @@ export function StudioApp() {
       return;
     }
     bootstrappedRef.current = true;
+
+    if (isStaticPortalMode()) {
+      const snap = getStaticSnapshot();
+      setStaticMode(true);
+      setSession({ authenticated: true, worktree: snap?.repo_name });
+      setAuthState('authenticated');
+      setAuthError(null);
+      return;
+    }
 
     async function bootstrap() {
       try {
@@ -318,6 +430,18 @@ export function StudioApp() {
             setAuthError('Invalid daemon launch token.');
           }
         } else {
+          if (!initialLaunchToken) {
+            const loaded = await tryLoadStaticSnapshotFromHttp();
+            if (loaded) {
+              setStaticMode(true);
+              setMode('explorer');
+              setActiveDrawer('overview');
+              setSession({ authenticated: true, worktree: loaded.repo_name });
+              setAuthState('authenticated');
+              setAuthError(null);
+              return;
+            }
+          }
           setAuthState('unauthenticated');
           setAuthError(err instanceof Error ? err.message : 'Failed to connect to daemon');
         }
@@ -328,7 +452,7 @@ export function StudioApp() {
   }, [initialLaunchToken]);
 
   useEffect(() => {
-    if (authState !== 'authenticated') {
+    if (authState !== 'authenticated' || staticMode) {
       setWsConnected(false);
       return;
     }
@@ -474,6 +598,15 @@ export function StudioApp() {
             });
           }
 
+          if (ev.event === 'plan_draft_updated') {
+            setDraftBannerDismissed(false);
+            setPlanDraftTick((t) => t + 1);
+            if (ev.payload?.has_draft === false) {
+              setPlanDraft(null);
+            }
+            return;
+          }
+
           if (
             ev.event === 'index_updated' ||
             ev.event === 'bindings_relocated' ||
@@ -481,8 +614,10 @@ export function StudioApp() {
             ev.event === 'graph_updated'
           ) {
             scheduleRefresh({ graph: true });
+            setDiffTick((t) => t + 1);
           } else if (ev.event === 'plan_updated' || ev.event === 'semantic_updated') {
             scheduleRefresh({ graph: true, plan: true });
+            setDiffTick((t) => t + 1);
           } else if (ev.event === 'shapes_updated') {
             scheduleRefresh({ graph: true, shapes: true });
           } else if (
@@ -490,6 +625,7 @@ export function StudioApp() {
             ev.event === 'resync_required'
           ) {
             scheduleRefresh({ graph: true, plan: true, shapes: true });
+            setDiffTick((t) => t + 1);
           }
         } catch {
           scheduleRefresh({ graph: true, plan: true, shapes: true });
@@ -497,7 +633,7 @@ export function StudioApp() {
       };
     };
 
-    connect();
+    void connect();
 
     return () => {
       closedByEffect = true;
@@ -515,7 +651,7 @@ export function StudioApp() {
         ws = null;
       }
     };
-  }, [authState, scheduleRefresh]);
+  }, [authState, staticMode, scheduleRefresh]);
 
   const handleDrillDown = useCallback(
     (node: HierarchyNode) => {
@@ -561,6 +697,7 @@ export function StudioApp() {
   const handleInspect = useCallback((node: HierarchyNode) => {
     setSelectedEdge(null);
     setSelectedNode(node);
+    setActiveDrawer((curr) => (curr === 'overview' || curr === 'recipes' ? 'none' : curr));
   }, []);
 
   const onDrillDownRef = useRef(handleDrillDown);
@@ -693,10 +830,11 @@ export function StudioApp() {
   );
 
   const handleRunVerify = useCallback(
-    async (allowGovernanceEdits: boolean) => {
+    async (allowGovernanceEdits: boolean, verifyMode?: VerificationMode) => {
       const report = await studioApi.runVerification({
         allow_governance_edits: allowGovernanceEdits,
         include_heuristic: includeHeuristic,
+        mode: verifyMode,
       });
       setLastVerification(report);
       setLiveVerifyBanner({
@@ -708,9 +846,68 @@ export function StudioApp() {
         unsatisfiedPlanCount: report.semantic_gate.unsatisfied_plan_operations.length,
       });
       scheduleRefresh({ graph: true, plan: true, shapes: true });
+      setDiffTick((t) => t + 1);
     },
     [includeHeuristic, scheduleRefresh],
   );
+
+  const handleApproveDraft = useCallback(
+    async (replaceActive: boolean) => {
+      setDraftBusy(true);
+      setDraftError(null);
+      try {
+        const res = await studioApi.approvePlanDraft(replaceActive);
+        setPlan(res.plan);
+        setPlanDraft(null);
+        setDraftBannerDismissed(false);
+        setPlanDraftTick((t) => t + 1);
+        scheduleRefresh({ graph: true, plan: true });
+      } catch (err) {
+        setDraftError(err instanceof Error ? err.message : 'Failed to approve Change Plan draft');
+      } finally {
+        setDraftBusy(false);
+      }
+    },
+    [scheduleRefresh],
+  );
+
+  const handleDiscardDraft = useCallback(async () => {
+    setDraftBusy(true);
+    setDraftError(null);
+    try {
+      await studioApi.discardPlanDraft();
+      setPlanDraft(null);
+      setPlanDraftTick((t) => t + 1);
+    } catch (err) {
+      setDraftError(err instanceof Error ? err.message : 'Failed to discard Change Plan draft');
+    } finally {
+      setDraftBusy(false);
+    }
+  }, []);
+
+  const handleSimulateDraft = useCallback(async () => {
+    setDraftBusy(true);
+    setDraftError(null);
+    try {
+      const sim = await studioApi.simulatePlan({
+        source: 'draft',
+        include_heuristic: includeHeuristic,
+      });
+      setPlanDraft((prev) => (prev ? { ...prev, simulation: sim } : prev));
+    } catch (err) {
+      setDraftError(err instanceof Error ? err.message : 'Failed to simulate Change Plan draft');
+    } finally {
+      setDraftBusy(false);
+    }
+  }, [includeHeuristic]);
+
+  const handleToggleReviewMode = useCallback(() => {
+    setReviewMode((prev) => {
+      const next = !prev;
+      setActiveDrawer((curr) => (next ? 'review' : curr === 'review' ? 'none' : curr));
+      return next;
+    });
+  }, []);
 
   const runWithErrorBanner = useCallback(
     async (action: () => Promise<unknown>, fallbackMessage: string) => {
@@ -1015,7 +1212,19 @@ export function StudioApp() {
           });
           if (cancelled) return;
           laidOutEdgesRef.current = { view: 'flow', edges: result.cappedEdges };
-          setRfNodes(applySparqlHighlightsToNodes(result.nodes, EMPTY_HIGHLIGHTED_IRIS, 3));
+          const withHighlights = applySparqlHighlightsToNodes(
+            result.nodes,
+            EMPTY_HIGHLIGHTED_IRIS,
+            3,
+          );
+          setRfNodes(
+            withHighlights.map((n) => {
+              const diffStatus = computeNodeDiffStatus(n.data.node, activeDiffRef.current);
+              return diffStatus === n.data.node.diff_status
+                ? n
+                : { ...n, data: { ...n.data, node: { ...n.data.node, diff_status: diffStatus } } };
+            }),
+          );
           setRfEdges(decorateFlowEdges(result.cappedEdges as FlowEdge[], planRef.current, mode));
           setLayoutMeta({
             truncated: result.truncated,
@@ -1067,8 +1276,18 @@ export function StudioApp() {
         });
         if (cancelled) return;
         laidOutEdgesRef.current = { view: 'hierarchy', edges: result.cappedEdges };
+        const withHighlights = applySparqlHighlightsToNodes(
+          result.nodes,
+          highlightedIrisRef.current,
+          hierarchy.level,
+        );
         setRfNodes(
-          applySparqlHighlightsToNodes(result.nodes, highlightedIrisRef.current, hierarchy.level),
+          withHighlights.map((n) => {
+            const diffStatus = computeNodeDiffStatus(n.data.node, activeDiffRef.current);
+            return diffStatus === n.data.node.diff_status
+              ? n
+              : { ...n, data: { ...n.data, node: { ...n.data.node, diff_status: diffStatus } } };
+          }),
         );
         setRfEdges(decorateC4Edges(result.cappedEdges, planRef.current, mode));
         setLayoutMeta({
@@ -1096,12 +1315,44 @@ export function StudioApp() {
     };
   }, [canvasView, flowData, hierarchy, mode]);
 
-  // Synchronously patch SPARQL highlight flags without re-running ELK layout or fitView
+  // Synchronously patch SPARQL / Path Finder highlight flags without re-running ELK layout or fitView
   useEffect(() => {
     const level: C4Level = hierarchy?.level ?? 1;
-    const iris = canvasView === 'flow' ? EMPTY_HIGHLIGHTED_IRIS : highlightedIris;
+    const iris = canvasView === 'flow' ? EMPTY_HIGHLIGHTED_IRIS : effectiveHighlightedIris;
     setRfNodes((prev) => applySparqlHighlightsToNodes(prev, iris, level));
-  }, [highlightedIris, canvasView, hierarchy?.level]);
+  }, [effectiveHighlightedIris, canvasView, hierarchy?.level]);
+
+  // Load Executive System Overview & Manager Recipes inventory lazily when drawer opens
+  useEffect(() => {
+    if (
+      authState !== 'authenticated' ||
+      (activeDrawer !== 'overview' && activeDrawer !== 'recipes')
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    setOverviewLoading(true);
+    setOverviewError(null);
+
+    studioApi
+      .fetchGraphOverview(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setOverview(res);
+          setOverviewLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted && !isAbortError(err)) {
+          setOverviewError(err instanceof Error ? err.message : 'Failed to load system overview');
+          setOverviewLoading(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [authState, activeDrawer, graphTick, overviewTick]);
 
   // Synchronously re-decorate edges when Change Plan updates without re-running ELK layout or fitView
   useEffect(() => {
@@ -1115,6 +1366,87 @@ export function StudioApp() {
       setRfEdges(decorateC4Edges(laidOut.edges, plan, mode));
     }
   }, [plan, mode, canvasView]);
+
+  // Load pending AI Change Plan draft whenever authenticated or notified via WS
+  useEffect(() => {
+    if (authState !== 'authenticated' || staticMode) {
+      return;
+    }
+    const controller = new AbortController();
+
+    async function loadPlanDraft() {
+      try {
+        const draftRes = await studioApi.fetchPlanDraft(includeHeuristic, controller.signal);
+        if (controller.signal.aborted) return;
+        setPlanDraft(draftRes.has_draft ? draftRes : null);
+      } catch {
+        // Older mocks or unavailable draft endpoint: treat as no draft
+      }
+    }
+
+    void loadPlanDraft();
+    return () => {
+      controller.abort();
+    };
+  }, [authState, staticMode, includeHeuristic, planDraftTick]);
+
+  // Load HEAD architectural diff when Review Changes vs. HEAD mode is active
+  useEffect(() => {
+    if (authState !== 'authenticated' || !reviewMode || staticMode) {
+      return;
+    }
+    const controller = new AbortController();
+    setDiffLoading(true);
+    setDiffError(null);
+
+    studioApi
+      .fetchGraphDiff(
+        { baseline: 'HEAD', include_heuristic: includeHeuristic },
+        controller.signal,
+      )
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setGraphDiff(res);
+          setDiffLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted && !isAbortError(err)) {
+          setDiffError(err instanceof Error ? err.message : 'Failed to load architectural diff');
+          setDiffLoading(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [authState, reviewMode, includeHeuristic, diffTick]);
+
+  // Synchronously patch diff overlay badges onto laid-out nodes without re-running ELK layout
+  useEffect(() => {
+    const activeDiff = reviewMode ? graphDiff : null;
+    setRfNodes((prev) => {
+      let changed = false;
+      const next = prev.map((n) => {
+        const nextStatus = computeNodeDiffStatus(n.data.node, activeDiff);
+        if (n.data.node.diff_status === nextStatus) {
+          return n;
+        }
+        changed = true;
+        return {
+          ...n,
+          data: {
+            ...n.data,
+            node: {
+              ...n.data.node,
+              diff_status: nextStatus,
+            },
+          },
+        };
+      });
+      return changed ? next : prev;
+    });
+  }, [reviewMode, graphDiff, hierarchy, flowData]);
 
   // Synchronously update selection highlight without re-running ELK layout
   useEffect(() => {
@@ -1231,6 +1563,9 @@ export function StudioApp() {
       setNeighborhood(null);
       setLiveVerifyBanner(null);
       setLastVerification(null);
+      setPlanDraft(null);
+      setGraphDiff(null);
+      setReviewMode(false);
       setHighlightedIris(new Set());
       setActiveDrawer('none');
       setErrorMessage(null);
@@ -1281,7 +1616,9 @@ export function StudioApp() {
 
   const totalVisibleItems = rfNodes.length + rfEdges.length;
   const isExplorer = mode === 'explorer';
+  const staticSnapshot = staticMode ? getStaticSnapshot() : null;
   const showOnboardingBanner =
+    !staticMode &&
     isExplorer &&
     canvasView === 'hierarchy' &&
     nav.level === 1 &&
@@ -1295,16 +1632,66 @@ export function StudioApp() {
     nav.l1Parent ??
     (nav.conceptStack.length > 0 ? nav.conceptStack[nav.conceptStack.length - 1] : undefined);
 
+  const handleJumpToCapability = (cap: { id: string; label: string }) => {
+    setCanvasView('hierarchy');
+    setSelectedNode(null);
+    setSelectedEdge(null);
+    setNeighborhood(null);
+    const hasSubConcepts = (overview?.capabilities ?? []).some((c) =>
+      (c.broader_iris ?? []).includes(cap.id),
+    );
+    if (hasSubConcepts) {
+      setNav({ level: 1, conceptStack: [{ id: cap.id, label: cap.label }] });
+    } else {
+      setNav({ level: 2, conceptStack: [], l1Parent: { id: cap.id, label: cap.label } });
+    }
+    setActiveDrawer('none');
+  };
+
+  const handleFocusRecipeTarget = (target: {
+    id: string;
+    label: string;
+    kind: string;
+    repo_path?: string;
+  }) => {
+    setCanvasView('hierarchy');
+    setSelectedEdge(null);
+    if (target.kind === 'module') {
+      setNav({
+        level: 3,
+        conceptStack: [],
+        l2Parent: { id: target.id, label: target.label },
+      });
+    } else if (target.id.includes('#') && target.id.startsWith('urn:grafr:entity:')) {
+      const modIri = target.id.split('#')[0]!;
+      setNav({
+        level: 3,
+        conceptStack: [],
+        l2Parent: { id: modIri, label: target.repo_path ?? modIri.replace('urn:grafr:entity:', '') },
+        focusEntity: { id: target.id, label: target.label },
+      });
+    }
+    handleSelectNodeByIri(target);
+    setActiveDrawer('none');
+  };
+
   return (
     <div className={`studio-root ${isExplorer ? 'studio-mode-explorer' : 'studio-mode-architect'}`} data-testid="studio-authenticated">
       <header className="studio-header">
         <div className="studio-brand">
           <strong>Grafr Studio</strong>
           {session?.worktree && <span className="worktree-pill">{session.worktree}</span>}
-          <span className="ws-status" data-ws-connected={wsConnected ? 'true' : 'false'}>
-            {wsConnected ? (isExplorer ? 'Live' : 'Live WS') : isExplorer ? 'Offline' : 'WS Offline'}
-            {!isExplorer && lastWsEventName ? ` · ${lastWsEventName}` : ''}
-          </span>
+          {staticMode ? (
+            <span className="snapshot-pill" data-testid="static-snapshot-pill">
+              Read-Only Snapshot · Commit {staticSnapshot?.commit_sha ?? 'HEAD'} · Generated{' '}
+              {formatSnapshotDate(staticSnapshot?.generated_at)}
+            </span>
+          ) : (
+            <span className="ws-status" data-ws-connected={wsConnected ? 'true' : 'false'}>
+              {wsConnected ? (isExplorer ? 'Live' : 'Live WS') : isExplorer ? 'Offline' : 'WS Offline'}
+              {!isExplorer && lastWsEventName ? ` · ${lastWsEventName}` : ''}
+            </span>
+          )}
           <span
             className="items-pill"
             data-testid="visible-items-counter"
@@ -1339,70 +1726,130 @@ export function StudioApp() {
             <GlobalSearchBar onSelectResult={handleSearchSelect} includeTests={includeTests} />
             <button
               type="button"
-              className={activeDrawer === 'semantic' ? 'c4-btn-primary' : 'c4-btn-secondary'}
-              onClick={() => setActiveDrawer((d) => (d === 'semantic' ? 'none' : 'semantic'))}
+              data-testid="system-overview-btn"
+              className={activeDrawer === 'overview' ? 'c4-btn-primary' : 'c4-btn-secondary'}
+              onClick={() => setActiveDrawer((d) => (d === 'overview' ? 'none' : 'overview'))}
             >
-              Capability Map
+              System Overview
             </button>
             <button
               type="button"
-              className={activeDrawer === 'composer' ? 'c4-btn-primary' : 'c4-btn-secondary'}
-              onClick={() => setActiveDrawer((d) => (d === 'composer' ? 'none' : 'composer'))}
+              data-testid="manager-recipes-btn"
+              className={activeDrawer === 'recipes' ? 'c4-btn-primary' : 'c4-btn-secondary'}
+              onClick={() => setActiveDrawer((d) => (d === 'recipes' ? 'none' : 'recipes'))}
             >
-              Change Requests{plan?.active ? ` (${plan.unsatisfied_count})` : ''}
+              Manager Recipes
             </button>
-            <button
-              type="button"
-              className="c4-btn-secondary"
-              onClick={() => scheduleRefresh({ graph: true, plan: true, shapes: true })}
-            >
-              Refresh
-            </button>
-            <button
-              type="button"
-              className="c4-btn-secondary"
-              onClick={() => void handleSignOut()}
-            >
-              Sign Out
-            </button>
+            {!staticMode && (
+              <>
+                <button
+                  type="button"
+                  data-testid="review-diff-toggle"
+                  aria-pressed={reviewMode}
+                  className={reviewMode ? 'c4-btn-primary' : 'c4-btn-secondary'}
+                  onClick={handleToggleReviewMode}
+                >
+                  Review Changes vs. HEAD
+                </button>
+                <button
+                  type="button"
+                  className={activeDrawer === 'semantic' ? 'c4-btn-primary' : 'c4-btn-secondary'}
+                  onClick={() => setActiveDrawer((d) => (d === 'semantic' ? 'none' : 'semantic'))}
+                >
+                  Capability Map
+                </button>
+                <button
+                  type="button"
+                  className={activeDrawer === 'composer' ? 'c4-btn-primary' : 'c4-btn-secondary'}
+                  onClick={() => setActiveDrawer((d) => (d === 'composer' ? 'none' : 'composer'))}
+                >
+                  Change Requests{plan?.active ? ` (${plan.unsatisfied_count})` : ''}
+                  {planDraft?.has_draft ? ' · Draft' : ''}
+                </button>
+                <button
+                  type="button"
+                  className="c4-btn-secondary"
+                  onClick={() => scheduleRefresh({ graph: true, plan: true, shapes: true })}
+                >
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  className="c4-btn-secondary"
+                  onClick={() => void handleSignOut()}
+                >
+                  Sign Out
+                </button>
+              </>
+            )}
           </div>
         ) : (
           <div className="button-bar" role="navigation" aria-label="Studio drawers">
             <button
               type="button"
-              className={activeDrawer === 'plan' ? 'c4-btn-primary' : 'c4-btn-secondary'}
-              onClick={() => setActiveDrawer((d) => (d === 'plan' ? 'none' : 'plan'))}
+              data-testid="system-overview-btn"
+              className={activeDrawer === 'overview' ? 'c4-btn-primary' : 'c4-btn-secondary'}
+              onClick={() => setActiveDrawer((d) => (d === 'overview' ? 'none' : 'overview'))}
             >
-              Change Plan{plan?.active ? ` (${plan.unsatisfied_count})` : ''}
+              System Overview
             </button>
             <button
               type="button"
-              className={activeDrawer === 'semantic' ? 'c4-btn-primary' : 'c4-btn-secondary'}
-              onClick={() => setActiveDrawer((d) => (d === 'semantic' ? 'none' : 'semantic'))}
+              data-testid="manager-recipes-btn"
+              className={activeDrawer === 'recipes' ? 'c4-btn-primary' : 'c4-btn-secondary'}
+              onClick={() => setActiveDrawer((d) => (d === 'recipes' ? 'none' : 'recipes'))}
             >
-              Semantic &amp; Curation
+              Manager Recipes
             </button>
-            <button
-              type="button"
-              className={activeDrawer === 'shapes' ? 'c4-btn-primary' : 'c4-btn-secondary'}
-              onClick={() => setActiveDrawer((d) => (d === 'shapes' ? 'none' : 'shapes'))}
-            >
-              SHACL &amp; Verify
-            </button>
-            <button
-              type="button"
-              className={activeDrawer === 'sparql' ? 'c4-btn-primary' : 'c4-btn-secondary'}
-              onClick={() => setActiveDrawer((d) => (d === 'sparql' ? 'none' : 'sparql'))}
-            >
-              SPARQL Workbench
-            </button>
-            <button
-              type="button"
-              className="c4-btn-secondary"
-              onClick={() => void handleSignOut()}
-            >
-              Sign Out
-            </button>
+            {!staticMode && (
+              <>
+                <button
+                  type="button"
+                  data-testid="review-diff-toggle"
+                  aria-pressed={reviewMode}
+                  className={reviewMode ? 'c4-btn-primary' : 'c4-btn-secondary'}
+                  onClick={handleToggleReviewMode}
+                >
+                  Review Changes vs. HEAD
+                </button>
+                <button
+                  type="button"
+                  className={activeDrawer === 'plan' ? 'c4-btn-primary' : 'c4-btn-secondary'}
+                  onClick={() => setActiveDrawer((d) => (d === 'plan' ? 'none' : 'plan'))}
+                >
+                  Change Plan{plan?.active ? ` (${plan.unsatisfied_count})` : ''}
+                  {planDraft?.has_draft ? ' · Draft' : ''}
+                </button>
+                <button
+                  type="button"
+                  className={activeDrawer === 'semantic' ? 'c4-btn-primary' : 'c4-btn-secondary'}
+                  onClick={() => setActiveDrawer((d) => (d === 'semantic' ? 'none' : 'semantic'))}
+                >
+                  Semantic &amp; Curation
+                </button>
+                <button
+                  type="button"
+                  className={activeDrawer === 'shapes' ? 'c4-btn-primary' : 'c4-btn-secondary'}
+                  onClick={() => setActiveDrawer((d) => (d === 'shapes' ? 'none' : 'shapes'))}
+                >
+                  SHACL &amp; Verify
+                </button>
+                <button
+                  type="button"
+                  className={activeDrawer === 'sparql' ? 'c4-btn-primary' : 'c4-btn-secondary'}
+                  onClick={() => setActiveDrawer((d) => (d === 'sparql' ? 'none' : 'sparql'))}
+                >
+                  SPARQL Workbench
+                </button>
+                <button
+                  type="button"
+                  className="c4-btn-secondary"
+                  onClick={() => void handleSignOut()}
+                >
+                  Sign Out
+                </button>
+              </>
+            )}
           </div>
         )}
       </header>
@@ -1795,6 +2242,25 @@ export function StudioApp() {
         </div>
       )}
 
+      {(planDraft?.has_draft && !draftBannerDismissed) ||
+      activeDrawer === 'composer' ||
+      activeDrawer === 'plan' ? (
+        <PlanDraftReviewCard
+          draft={planDraft}
+          hasActivePlan={Boolean(plan?.active)}
+          busy={draftBusy}
+          error={draftError}
+          onApprove={handleApproveDraft}
+          onDiscard={handleDiscardDraft}
+          onSimulate={planDraft?.has_draft ? handleSimulateDraft : undefined}
+          onClose={
+            planDraft?.has_draft && activeDrawer !== 'composer' && activeDrawer !== 'plan'
+              ? () => setDraftBannerDismissed(true)
+              : undefined
+          }
+        />
+      ) : null}
+
       <div className="studio-workspace">
         <StudioCanvas
           nodes={rfNodes}
@@ -1858,7 +2324,62 @@ export function StudioApp() {
             />
           )}
 
-          {activeDrawer === 'sparql' && !isExplorer && (
+          {activeDrawer === 'review' && (
+            <ReviewDiffDrawer
+              diff={graphDiff}
+              loading={diffLoading}
+              error={diffError}
+              plan={plan}
+              lastVerification={lastVerification}
+              busy={draftBusy}
+              onRefresh={() => setDiffTick((t) => t + 1)}
+              onRunVerify={(m) => handleRunVerify(!isExplorer, m)}
+              onCompletePlan={() =>
+                handlePlanMutate({
+                  action: 'complete',
+                  force: false,
+                  include_heuristic: includeHeuristic,
+                })
+              }
+              onClose={() => setActiveDrawer('none')}
+            />
+          )}
+
+          {activeDrawer === 'overview' && (
+            <ExecutiveOverviewDrawer
+              overview={overview}
+              loading={overviewLoading}
+              error={overviewError}
+              isStaticPortal={staticMode}
+              onSelectCapability={(cap: PortalConcept) =>
+                handleJumpToCapability({ id: cap.iri, label: cap.pref_label })
+              }
+              onOpenRecipes={(tab) => {
+                setRecipesTab(tab ?? 'paths');
+                setActiveDrawer('recipes');
+              }}
+              onRefresh={() => setOverviewTick((t) => t + 1)}
+              onClose={() => setActiveDrawer('none')}
+            />
+          )}
+
+          {activeDrawer === 'recipes' && (
+            <ManagerRecipesDrawer
+              overview={overview}
+              overviewLoading={overviewLoading}
+              overviewError={overviewError}
+              initialTab={recipesTab}
+              highlightedCount={pathHighlightedIris.size}
+              onHighlightPathIris={(iris) => setPathHighlightedIris(new Set(iris))}
+              onClearHighlights={() => setPathHighlightedIris(new Set())}
+              onFocusCapability={handleJumpToCapability}
+              onFocusTarget={handleFocusRecipeTarget}
+              onOpenBlastRadius={handleFocusRecipeTarget}
+              onClose={() => setActiveDrawer('none')}
+            />
+          )}
+
+          {activeDrawer === 'sparql' && !isExplorer && !staticMode && (
             <SparqlWorkbenchDrawer
               highlightedCount={highlightedIris.size}
               onExecute={handleExecuteSparql}
@@ -1869,7 +2390,10 @@ export function StudioApp() {
         </Suspense>
 
         {isExplorer ? (
-          activeDrawer !== 'composer' && (
+          activeDrawer !== 'composer' &&
+          activeDrawer !== 'review' &&
+          activeDrawer !== 'overview' &&
+          activeDrawer !== 'recipes' && (
             <ExplorerInspector
               selectedNode={selectedNode}
               selectedEdge={selectedEdge}
