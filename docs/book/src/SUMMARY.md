@@ -45,3 +45,6 @@
   - [0007 — Single Hierarchical Canvas](design/adr/0007.md)
   - [0008 — Verified Zero-FFI Policy Kernel](design/adr/0008.md)
   - [0009 — Dual-Audience Explorer Mode](design/adr/0009.md)
+  - [0010 — LanguagePack & Schema Seams](design/adr/0010.md)
+  - [0011 — MCP Plan Draft Staging & Scope Fences](design/adr/0011.md)
+  - [0012 — Zero-Server Shareable Manager Portal](design/adr/0012.md)

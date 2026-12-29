@@ -49,7 +49,8 @@ and structural patterns:
 | Class | Meaning |
 | :--- | :--- |
 | `gr:ChangeOperation` | Base class of plan operations |
-| `gr:RequireEntity`, `gr:RequireRelation`, `gr:ForbidRelation`, `gr:IntentSpec` | Subclasses of `ChangeOperation`; see [Change Plans](../concepts/change-plans.md) |
+| `gr:RequireEntity`, `gr:RequireRelation`, `gr:ForbidRelation`, `gr:IntentSpec` | Core structural and intent Change Plan operations |
+| `gr:ScopeFence`, `gr:RequireContract`, `gr:ForbidEntity`, `gr:FreezeInterface`, `gr:RequireTest`, `gr:AcceptanceCriterion` | Governance fence, contract, API-freeze, and test-traceability operations; see [Change Plans](../concepts/change-plans.md) |
 
 ## Properties
 
@@ -64,6 +65,7 @@ and structural patterns:
 | `gr:visibility` | Visibility of the symbol |
 | `gr:bodyDigest` | Body hash (local cache only; never exported to Git) |
 | `gr:hasParseError` | `true` if the file had syntax errors (valid siblings are still extracted) |
+| `gr:isTestEntity` | `true` if the entity is a test suite, test function, or test class (`xsd:boolean`) |
 | `gr:contractKey` | Normalized route template, RPC name, or table name used to match Contract Links |
 | `gr:docSummary` | Extracted doc comment summary for the entity (`xsd:string`) |
 | `gr:startLine` | 1-indexed start line in the source file (`xsd:integer`) |
@@ -82,6 +84,14 @@ and structural patterns:
 | `gr:calls` | Callable → callable |
 | `gr:dependsOn` | General dependency (imports, type use, package dependency) |
 | `gr:communicatesVia` | Cross-language **Contract Link** (shared HTTP route, RPC name, or SQL table) |
+| `gr:implements` | Type/class → interface/trait/protocol it implements |
+| `gr:extends` | Type/class → base class/type it inherits or embeds |
+| `gr:readsFrom` | Entity → DataStore (table/collection) it queries (`SELECT`, `find`, `get`) |
+| `gr:writesTo` | Entity → DataStore it mutates (`INSERT`, `UPDATE`, `DELETE`, `save`) |
+| `gr:callsEndpoint` | Client/caller → Endpoint/RPC it invokes |
+| `gr:publishesTo` | Producer → Event topic/queue/exchange it emits to |
+| `gr:subscribesTo` | Consumer → Event topic/queue/handler it listens to |
+| `gr:verifies` | Test entity (`gr:isTestEntity true`) → production entity it exercises |
 
 When an edge needs metadata, it is reified as a `gr:StructuralRelation` with
 `gr:relationSource`, `gr:relationTarget`, `gr:relationKind`, and
@@ -108,6 +118,15 @@ When an edge needs metadata, it is reified as a `gr:StructuralRelation` with
 | `gr:relationSource`, `gr:relationTarget`, `gr:relationKind` | Endpoints and kind of a required/forbidden relation |
 | `gr:intentPrompt` | Natural-language requirement text |
 | `gr:realizedBy` | Concrete entity that realizes a `RequireEntity` placeholder |
+| `gr:allowedPathPrefix` | Allowed repository-relative path prefix on a `gr:ScopeFence` |
+| `gr:frozenPathPrefix` | Frozen path prefix on a `gr:ScopeFence` (overrides `gr:allowedPathPrefix`) |
+| `gr:requiredContractKey` | Normalized contract key required by `gr:RequireContract` |
+| `gr:contractPolarity` | Expected contract polarity (`provider`, `consumer`, or `producer`) |
+| `gr:expectedFingerprint` | Expected `blake3:...` interface digest enforced by `gr:FreezeInterface` |
+| `gr:requiredTestTarget` | Target entity requiring `gr:verifies` test coverage |
+| `gr:requiredTestCommand` | Explicitly trusted verification command required by `gr:RequireTest` / `gr:AcceptanceCriterion` |
+| `gr:linkedIntent` | Links a `RequireTest` or `AcceptanceCriterion` to its governing `gr:IntentSpec` |
+| `gr:requireSemanticBinding` | `true` to require a documented `gr:SemanticBinding` (`rdfs:comment`) on realized entities |
 
 ## Vocabulary (SKOS)
 

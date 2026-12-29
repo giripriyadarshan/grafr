@@ -1,0 +1,5 @@
+# Zero-Server Shareable Manager Portal and Source Redaction
+
+Grafr packages its read-only Explorer Mode (Executive System Overview, Path Finder, Vendor Footprint, Data Access Matrix, Flow Trace, Blast-Radius Impact, and C4 drill-down) as a zero-server static HTML bundle or self-contained `--single-file` artifact (`grafr export html`) backed by a deterministic JSON `StaticPortalSnapshot`, alongside offline Mermaid, SVG, and Markdown Architecture Dossier exporters (`grafr export mermaid|svg|dossier`). A static adapter (`web/src/staticApi.ts`) lets the Studio SPA run from `file://` or static artifact hosts with zero daemon, database, or network calls.
+
+To make executive and external-stakeholder sharing safe by construction, `--redact-source` strips all raw source code snippets, host filesystem paths, daemon metadata, and secret/token patterns, and validates the resulting snapshot through pure rules in `crates/grafr-kernel/src/redaction.rs` verified by Kani proofs (ADR-0008). Offline exports (`--offline`) read `.grafr/` canonical graphs through an ephemeral store without spawning a daemon or mutating `.grafr/db/`.

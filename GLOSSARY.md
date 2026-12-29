@@ -16,6 +16,10 @@ _Avoid_: Third-party node, vendor entity
 A directed dependency between code entities or external symbols, such as containment, invocation, inheritance, or module dependency.
 _Avoid_: Link, syntax edge
 
+**Test Traceability**:
+A deterministic structural link (`gr:verifies`) connecting a test entity (`gr:isTestEntity true`) to the production code entities it exercises, surfaced in verification evidence and Studio views.
+_Avoid_: Coverage percentage, test tag
+
 **Resolution Confidence**:
 The certainty of a structural relation, classified as either statically **Resolved** across module scopes or **Heuristic** when inferred from unbound symbol names.
 _Avoid_: Edge weight, probability score
@@ -87,3 +91,19 @@ _Avoid_: Structural diff, schema check
 **Behavioral Gate**:
 The verification check confirming that all configured repository typecheck, lint, and test suites pass against the current working tree.
 _Avoid_: Test runner, CI build
+
+**Scope Fence**:
+A declarative edit boundary (`gr:ScopeFence`) in a change plan specifying allowed and precedence-winning frozen repository path prefixes enforced fail-closed during Stage 1 governance verification.
+_Avoid_: File lock, gitignore, allowlist
+
+**Plan Draft**:
+An isolated, W3C PROV-O attributed candidate change plan staged in `.grafr/plan-draft.trig` by an external MCP agent for pre-flight SHACL simulation and human approval before promotion to `.grafr/desired.trig`.
+_Avoid_: Uncommitted plan, scratch spec
+
+**Verification Receipt**:
+A deterministic JSON audit artifact emitted by `grafr verify --receipt` capturing commit SHA, governance artifact hashes, plan convergence, scope fence verdict, SHACL summary, edge confidence, and behavioral gate results.
+_Avoid_: Test log, CI badge
+
+**Manager Portal**:
+A zero-server static read-only Explorer bundle exported via `grafr export html` (including `--single-file` and `--redact-source` modes) for offline stakeholder architecture review.
+_Avoid_: Live dashboard, web server

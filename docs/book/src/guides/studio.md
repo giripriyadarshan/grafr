@@ -95,11 +95,15 @@ Nodes carry badges that summarize their state at a glance:
 
 ## Drawers
 
-The **Change Request Composer** (Explorer Mode) and four **Architect Mode** drawers drive the
+The **Change Request Composer** (Explorer Mode), **Plan Draft Review Card**, **Review Changes vs. HEAD**, **System Overview**, **Manager Recipes**, and four **Architect Mode** drawers drive the
 same operations as the CLI:
 
-| Drawer | Mode | What you can do | CLI equivalent |
+| Drawer / Card | Mode | What you can do | CLI / API equivalent |
 | :--- | :--- | :--- | :--- |
+| **System Overview** | Explorer | View repository KPIs, language breakdown, curation coverage, capabilities, and standing guardrails | `GET /api/v1/graph/overview` |
+| **Manager Recipes** | Explorer | Run **Path Finder** (shortest multi-hop paths across services/tables), inspect **Vendor Footprint**, and audit the **Data Access Matrix** | `GET /api/v1/graph/paths`, `GET /api/v1/graph/overview` |
+| **Review Changes vs. HEAD** | Both | Inspect visual diff (`+Added`, `~Interface Changed`, `-Removed`, `!Out of Scope`), Plan-vs-Reality Scorecard, Scope Fence verdict, and trigger `fast`/`affected`/`full` verification | `GET /api/v1/graph/diff`, `grafr verify` |
+| **Plan Draft Review Card** | Both | Review AI-staged drafts in `.grafr/plan-draft.trig`, re-run SHACL simulation, approve into `.grafr/desired.trig`, discard, or copy the `"Draft a Plan with AI Agent"` prompt | `grafr plan draft show\|discard`, `grafr plan approve` |
 | **Change Request Composer** | Explorer | Draft plain-English change requests and copy a stakeholder Markdown spec or coding-agent handoff prompt (`GET /api/v1/plan/brief`) | `grafr plan brief` |
 | **Change Plan** | Architect | Add `RequireEntity` placeholders, draw `RequireRelation` edges, mark `ForbidRelation`, attach `IntentSpec`s, remove operations, complete the plan. The button shows the unsatisfied count. | `grafr plan …` |
 | **Semantic & Curation** | Architect | Estimate and run enrichment (including background async jobs with live batch progress); promote, reject, or merge concepts and bindings | `grafr enrich`, `grafr curate …` |
@@ -108,6 +112,24 @@ same operations as the CLI:
 
 Every change writes through to the canonical files under `.grafr/` immediately; review it with
 `git diff` like any other change.
+
+## Zero-Server Static Portal Mode
+
+Export a read-only **Manager Portal** for offline sharing or CI artifact hosting using `grafr export html`:
+
+```sh
+grafr export html --out portal.html --single-file --redact-source --offline
+```
+
+When opened directly from `file://` or any static web host, the Studio automatically switches to
+**Static Portal Mode** (`web/src/staticApi.ts`) backed by the embedded `StaticPortalSnapshot`:
+
+- **Explorer Mode only:** System Overview, Manager Recipes (Path Finder, Vendor Footprint, Data
+  Access Matrix), C4 drill-down, Global Search, Flow Trace, Blast-Radius Impact, and Guardrails
+  all run deterministically in the browser with zero daemon or network calls.
+- **Privacy by construction (`--redact-source`):** Source Peek, Architect editing drawers, raw
+  code snippets, host paths, and daemon tokens are omitted and verified clean by
+  `grafr-kernel::redaction`.
 
 ## Live updates
 

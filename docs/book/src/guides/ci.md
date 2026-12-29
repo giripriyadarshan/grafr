@@ -36,13 +36,40 @@ jobs:
       - name: Trust the repository's verification commands
         run: grafr trust --yes               # see the note below
 
-      - name: Verify
-        run: grafr verify --ci --baseline origin/${{ github.base_ref }} --json | tee grafr-report.json
+      - name: Verify & emit PR report + Verification Receipt
+        run: |
+          grafr verify --ci --mode full --baseline origin/${{ github.base_ref }} \
+            --pr-report grafr-pr-review.md \
+            --receipt grafr-receipt.json \
+            --json | tee grafr-report.json
+
+      - name: Export redacted offline Manager Portal & Architecture Dossier
+        run: |
+          grafr export html --out grafr-portal.html --single-file --redact-source --offline
+          grafr export dossier --out grafr-dossier.md --redact-source --offline
 
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: grafr-report, path: grafr-report.json }
+        with:
+          name: grafr-artifacts
+          path: |
+            grafr-report.json
+            grafr-pr-review.md
+            grafr-receipt.json
+            grafr-portal.html
+            grafr-dossier.md
 ```
+
+### Verification modes, PR reports, and receipts
+
+| Flag | Purpose |
+| :--- | :--- |
+| `--mode full` | Default under `--ci`: runs all Stage 1 Governance (including `ScopeFence`), Stage 2 Semantic Gate, and Stage 3 Behavioral Gate commands |
+| `--mode affected` | Runs `[verification.scoped]` commands matching changed repository paths (falls back to `[verification]` if unscoped) |
+| `--require-bindings` | Fails if any newly added public Code Entity lacks a documented `gr:SemanticBinding` |
+| `--pr-report <PATH>` | Writes a PR-ready Markdown summary covering blast radius, edge confidence, `ScopeFence`, SHACL guardrails, and test evidence |
+| `--receipt <PATH>` | Writes a deterministic JSON `VerificationReceipt` (`commit_sha`, `governance_artifact_hashes`, `plan_convergence`, `scope_fence_summary`, `shacl_summary`, `behavioral_results`) |
+| `grafr export ... --offline` | Exports `--single-file --redact-source` Manager Portals, Architecture Dossiers, or Mermaid/SVG diagrams without spawning a daemon or touching `.grafr/db/` |
 
 > [!WARNING]
 > `grafr trust --yes` makes CI execute whatever is in the PR's `[verification]` commands. For
