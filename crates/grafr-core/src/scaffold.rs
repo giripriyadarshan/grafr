@@ -20,6 +20,12 @@ const GRAFR_GITIGNORE_CONTENTS: &str = "/db/\n/daemon.json\n/daemon.sock\n/daemo
 
 pub const GRAFR_MERGE_DRIVER_ID: &str = "grafr-rdf";
 pub const GRAFR_MERGE_DRIVER_NAME: &str = "Grafr 3-way RDF semantic merge driver";
+pub const PLAN_DRAFT_REL_PATH: &str = grafr_kernel::governance::PLAN_DRAFT_REL_PATH;
+
+/// Returns `<worktree_root>/.grafr/plan-draft.trig` for Change Plan draft staging.
+pub fn plan_draft_path(worktree_root: &Path) -> PathBuf {
+    worktree_root.join(PLAN_DRAFT_REL_PATH)
+}
 
 const REQUIRED_GITATTRIBUTES_RULES: [(&str, &str); 4] = [
     (".grafr/*.ttl", "merge=grafr-rdf"),
@@ -362,6 +368,7 @@ fn format_sh_program(path: &Path) -> String {
 pub fn base_ontology_triples() -> Vec<Triple> {
     let rdf_type = NamedNode::new_unchecked(RDF_TYPE_IRI);
     let owl_class = NamedNode::new(format!("{OWL_NAMESPACE}Class")).expect("owl:Class");
+    let owl_thing = NamedNode::new(format!("{OWL_NAMESPACE}Thing")).expect("owl:Thing");
     let owl_obj_prop =
         NamedNode::new(format!("{OWL_NAMESPACE}ObjectProperty")).expect("owl:ObjectProperty");
     let owl_data_prop =
@@ -405,7 +412,12 @@ pub fn base_ontology_triples() -> Vec<Triple> {
     let has_parse_error = gr_node("hasParseError");
     push_node(has_parse_error.clone(), &rdf_type, owl_data_prop.clone());
     push_node(has_parse_error.clone(), &rdfs_domain, module.clone());
-    push_node(has_parse_error, &rdfs_range, xsd_boolean);
+    push_node(has_parse_error, &rdfs_range, xsd_boolean.clone());
+
+    let is_test_entity = gr_node("isTestEntity");
+    push_node(is_test_entity.clone(), &rdf_type, owl_data_prop.clone());
+    push_node(is_test_entity.clone(), &rdfs_domain, code_entity.clone());
+    push_node(is_test_entity, &rdfs_range, xsd_boolean.clone());
 
     for prop_name in [
         "repoPath",
@@ -472,6 +484,27 @@ pub fn base_ontology_triples() -> Vec<Triple> {
     push_node(gr_node("dependsOn"), &rdf_type, owl_obj_prop.clone());
     push_node(gr_node("communicatesVia"), &rdf_type, owl_obj_prop.clone());
 
+    // Additive v0.3.0 structural & directional contract predicates
+    for rel_name in [
+        "implements",
+        "extends",
+        "readsFrom",
+        "writesTo",
+        "callsEndpoint",
+        "publishesTo",
+        "subscribesTo",
+    ] {
+        let prop = gr_node(rel_name);
+        push_node(prop.clone(), &rdf_type, owl_obj_prop.clone());
+        push_node(prop.clone(), &rdfs_domain, code_entity.clone());
+        push_node(prop, &rdfs_range, owl_thing.clone());
+    }
+
+    let verifies = gr_node("verifies");
+    push_node(verifies.clone(), &rdf_type, owl_obj_prop.clone());
+    push_node(verifies.clone(), &rdfs_domain, code_entity.clone());
+    push_node(verifies, &rdfs_range, code_entity.clone());
+
     let res_conf = gr_node("resolutionConfidence");
     push_node(res_conf.clone(), &rdf_type, owl_data_prop.clone());
     push_node(res_conf, &rdfs_range, xsd_string.clone());
@@ -509,7 +542,17 @@ pub fn base_ontology_triples() -> Vec<Triple> {
     push_node(require_entity.clone(), &rdf_type, owl_class.clone());
     push_node(require_entity.clone(), &rdfs_sub_class, change_op.clone());
 
-    for op_subclass in ["RequireRelation", "ForbidRelation", "IntentSpec"] {
+    for op_subclass in [
+        "RequireRelation",
+        "ForbidRelation",
+        "IntentSpec",
+        "ScopeFence",
+        "RequireContract",
+        "ForbidEntity",
+        "FreezeInterface",
+        "AcceptanceCriterion",
+        "RequireTest",
+    ] {
         let cls = gr_node(op_subclass);
         push_node(cls.clone(), &rdf_type, owl_class.clone());
         push_node(cls, &rdfs_sub_class, change_op.clone());
@@ -520,8 +563,31 @@ pub fn base_ontology_triples() -> Vec<Triple> {
     push_node(intent_prompt, &rdfs_range, xsd_string.clone());
 
     let entity_kind = gr_node("entityKind");
-    push_node(entity_kind.clone(), &rdf_type, owl_data_prop);
-    push_node(entity_kind, &rdfs_range, xsd_string);
+    push_node(entity_kind.clone(), &rdf_type, owl_data_prop.clone());
+    push_node(entity_kind, &rdfs_range, xsd_string.clone());
+
+    for plan_str_prop in [
+        "allowedPathPrefix",
+        "frozenPathPrefix",
+        "requiredContractKey",
+        "contractPolarity",
+        "expectedFingerprint",
+        "requiredTestTarget",
+        "requiredTestCommand",
+    ] {
+        let prop = gr_node(plan_str_prop);
+        push_node(prop.clone(), &rdf_type, owl_data_prop.clone());
+        push_node(prop, &rdfs_range, xsd_string.clone());
+    }
+
+    let require_sem_binding = gr_node("requireSemanticBinding");
+    push_node(require_sem_binding.clone(), &rdf_type, owl_data_prop);
+    push_node(require_sem_binding, &rdfs_range, xsd_boolean);
+
+    let linked_intent = gr_node("linkedIntent");
+    push_node(linked_intent.clone(), &rdf_type, owl_obj_prop.clone());
+    push_node(linked_intent.clone(), &rdfs_domain, change_op);
+    push_node(linked_intent, &rdfs_range, gr_node("IntentSpec"));
 
     let target_entity = gr_node("targetEntity");
     push_node(target_entity, &rdf_type, owl_obj_prop.clone());
@@ -609,4 +675,78 @@ pub fn starter_shacl_triples() -> Vec<Triple> {
             Literal::new_typed_literal("1", xsd_integer),
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rdf::{parse_canonical_turtle, validate_triple_no_blank_nodes};
+
+    #[test]
+    fn base_ontology_v03_roundtrips_canonically_with_zero_blank_nodes() {
+        let triples = base_ontology_triples();
+        for triple in &triples {
+            validate_triple_no_blank_nodes(triple, "base_ontology_triples")
+                .expect("zero blank nodes in ontology");
+        }
+
+        let prefixes = canonical_prefixes();
+        let ttl =
+            serialize_canonical_turtle(&triples, &prefixes).expect("serialize canonical ontology");
+        assert!(
+            !ttl.contains("_:") && !ttl.contains("[]"),
+            "serialized ontology must contain zero blank nodes"
+        );
+
+        let parsed =
+            parse_canonical_turtle(&ttl, "ontology.ttl").expect("parse canonical ontology");
+        let reserialized =
+            serialize_canonical_turtle(&parsed, &prefixes).expect("re-serialize ontology");
+        assert_eq!(ttl, reserialized);
+
+        for required_local in [
+            "implements",
+            "extends",
+            "readsFrom",
+            "writesTo",
+            "callsEndpoint",
+            "publishesTo",
+            "subscribesTo",
+            "verifies",
+            "isTestEntity",
+            "ScopeFence",
+            "RequireContract",
+            "ForbidEntity",
+            "FreezeInterface",
+            "AcceptanceCriterion",
+            "RequireTest",
+            "allowedPathPrefix",
+            "frozenPathPrefix",
+            "requiredContractKey",
+            "contractPolarity",
+            "expectedFingerprint",
+            "requiredTestTarget",
+            "requiredTestCommand",
+            "linkedIntent",
+            "requireSemanticBinding",
+        ] {
+            let expected = gr_node(required_local);
+            assert!(
+                parsed
+                    .iter()
+                    .any(|t| matches!(&t.subject, oxrdf::NamedOrBlankNode::NamedNode(n) if n == &expected)),
+                "missing v0.3.0 ontology term gr:{required_local}"
+            );
+        }
+    }
+
+    #[test]
+    fn plan_draft_path_resolves_inside_dot_grafr() {
+        let root = Path::new("/tmp/sample-repo");
+        assert_eq!(PLAN_DRAFT_REL_PATH, ".grafr/plan-draft.trig");
+        assert_eq!(
+            plan_draft_path(root),
+            PathBuf::from("/tmp/sample-repo/.grafr/plan-draft.trig")
+        );
+    }
 }

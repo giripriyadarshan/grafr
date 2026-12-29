@@ -9,7 +9,6 @@ version = "0.3.0-dev"
 edition = "2024"
 rust-version = "1.91"
 license-file = "LICENSE"
-description = "Local-first W3C semantic codebase graph, architectural control plane, and verification oracle"
 repository = "https://github.com/giripriyadarshan/grafr"
 homepage = "https://grafr.giripriyadarshan.com/"
 

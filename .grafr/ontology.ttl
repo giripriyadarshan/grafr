@@ -7,6 +7,8 @@
 @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 
+gr:AcceptanceCriterion a owl:Class ;
+	rdfs:subClassOf gr:ChangeOperation .
 gr:ArchitecturalRole a owl:Class .
 gr:Callable a owl:Class ;
 	rdfs:subClassOf gr:CodeEntity .
@@ -19,7 +21,11 @@ gr:Endpoint a owl:Class ;
 gr:EventConsumer a gr:ArchitecturalRole .
 gr:EventPublisher a gr:ArchitecturalRole .
 gr:ExternalSymbol a owl:Class .
+gr:ForbidEntity a owl:Class ;
+	rdfs:subClassOf gr:ChangeOperation .
 gr:ForbidRelation a owl:Class ;
+	rdfs:subClassOf gr:ChangeOperation .
+gr:FreezeInterface a owl:Class ;
 	rdfs:subClassOf gr:ChangeOperation .
 gr:HttpHandler a gr:ArchitecturalRole .
 gr:IntentSpec a owl:Class ;
@@ -27,14 +33,22 @@ gr:IntentSpec a owl:Class ;
 gr:Module a owl:Class ;
 	rdfs:subClassOf gr:CodeEntity .
 gr:Repository a gr:ArchitecturalRole .
+gr:RequireContract a owl:Class ;
+	rdfs:subClassOf gr:ChangeOperation .
 gr:RequireEntity a owl:Class ;
 	rdfs:subClassOf gr:ChangeOperation .
 gr:RequireRelation a owl:Class ;
+	rdfs:subClassOf gr:ChangeOperation .
+gr:RequireTest a owl:Class ;
+	rdfs:subClassOf gr:ChangeOperation .
+gr:ScopeFence a owl:Class ;
 	rdfs:subClassOf gr:ChangeOperation .
 gr:SemanticBinding a owl:Class .
 gr:StructuralRelation a owl:Class .
 gr:TypeDefinition a owl:Class ;
 	rdfs:subClassOf gr:CodeEntity .
+gr:allowedPathPrefix a owl:DatatypeProperty ;
+	rdfs:range xsd:string .
 gr:bodyDigest a owl:DatatypeProperty ;
 	rdfs:range xsd:string .
 gr:boundConcept a owl:ObjectProperty ;
@@ -42,8 +56,13 @@ gr:boundConcept a owl:ObjectProperty ;
 	rdfs:range skos:Concept .
 gr:calls a owl:ObjectProperty ;
 	rdfs:domain gr:Callable .
+gr:callsEndpoint a owl:ObjectProperty ;
+	rdfs:domain gr:CodeEntity ;
+	rdfs:range owl:Thing .
 gr:communicatesVia a owl:ObjectProperty .
 gr:contractKey a owl:DatatypeProperty ;
+	rdfs:range xsd:string .
+gr:contractPolarity a owl:DatatypeProperty ;
 	rdfs:range xsd:string .
 gr:curationState a owl:DatatypeProperty ;
 	rdfs:range xsd:string .
@@ -61,12 +80,22 @@ gr:endLine a owl:DatatypeProperty ;
 	rdfs:range xsd:integer .
 gr:entityKind a owl:DatatypeProperty ;
 	rdfs:range xsd:string .
+gr:expectedFingerprint a owl:DatatypeProperty ;
+	rdfs:range xsd:string .
+gr:extends a owl:ObjectProperty ;
+	rdfs:domain gr:CodeEntity ;
+	rdfs:range owl:Thing .
+gr:frozenPathPrefix a owl:DatatypeProperty ;
+	rdfs:range xsd:string .
 gr:hasParseError a owl:DatatypeProperty ;
 	rdfs:domain gr:Module ;
 	rdfs:range xsd:boolean .
 gr:hasRole a owl:ObjectProperty ;
 	rdfs:domain gr:CodeEntity ;
 	rdfs:range gr:ArchitecturalRole .
+gr:implements a owl:ObjectProperty ;
+	rdfs:domain gr:CodeEntity ;
+	rdfs:range owl:Thing .
 gr:implementsConcept a owl:ObjectProperty ;
 	rdfs:domain gr:CodeEntity ;
 	rdfs:range skos:Concept .
@@ -74,12 +103,24 @@ gr:intentPrompt a owl:DatatypeProperty ;
 	rdfs:range xsd:string .
 gr:interfaceFingerprint a owl:DatatypeProperty ;
 	rdfs:range xsd:string .
+gr:isTestEntity a owl:DatatypeProperty ;
+	rdfs:domain gr:CodeEntity ;
+	rdfs:range xsd:boolean .
 gr:language a owl:DatatypeProperty ;
 	rdfs:range xsd:string .
+gr:linkedIntent a owl:ObjectProperty ;
+	rdfs:domain gr:ChangeOperation ;
+	rdfs:range gr:IntentSpec .
 gr:packageName a owl:DatatypeProperty ;
 	rdfs:range xsd:string .
+gr:publishesTo a owl:ObjectProperty ;
+	rdfs:domain gr:CodeEntity ;
+	rdfs:range owl:Thing .
 gr:qualifiedName a owl:DatatypeProperty ;
 	rdfs:range xsd:string .
+gr:readsFrom a owl:ObjectProperty ;
+	rdfs:domain gr:CodeEntity ;
+	rdfs:range owl:Thing .
 gr:realizedBy a owl:ObjectProperty ;
 	rdfs:domain gr:RequireEntity ;
 	rdfs:range gr:CodeEntity .
@@ -92,6 +133,14 @@ gr:relationTarget a owl:ObjectProperty ;
 	rdfs:domain gr:StructuralRelation .
 gr:repoPath a owl:DatatypeProperty ;
 	rdfs:range xsd:string .
+gr:requireSemanticBinding a owl:DatatypeProperty ;
+	rdfs:range xsd:boolean .
+gr:requiredContractKey a owl:DatatypeProperty ;
+	rdfs:range xsd:string .
+gr:requiredTestCommand a owl:DatatypeProperty ;
+	rdfs:range xsd:string .
+gr:requiredTestTarget a owl:DatatypeProperty ;
+	rdfs:range xsd:string .
 gr:resolutionConfidence a owl:DatatypeProperty ;
 	rdfs:range xsd:string .
 gr:signature a owl:DatatypeProperty ;
@@ -101,6 +150,15 @@ gr:startLine a owl:DatatypeProperty ;
 gr:subjectEntity a owl:ObjectProperty ;
 	rdfs:domain gr:SemanticBinding ;
 	rdfs:range gr:CodeEntity .
+gr:subscribesTo a owl:ObjectProperty ;
+	rdfs:domain gr:CodeEntity ;
+	rdfs:range owl:Thing .
 gr:targetEntity a owl:ObjectProperty .
+gr:verifies a owl:ObjectProperty ;
+	rdfs:domain gr:CodeEntity ;
+	rdfs:range gr:CodeEntity .
 gr:visibility a owl:DatatypeProperty ;
 	rdfs:range xsd:string .
+gr:writesTo a owl:ObjectProperty ;
+	rdfs:domain gr:CodeEntity ;
+	rdfs:range owl:Thing .

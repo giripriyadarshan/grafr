@@ -68,6 +68,16 @@ fn default_languages() -> Vec<String> {
         "javascript".to_string(),
         "python".to_string(),
         "sql".to_string(),
+        "go".to_string(),
+        "java".to_string(),
+        "kotlin".to_string(),
+        "csharp".to_string(),
+        "php".to_string(),
+        "ruby".to_string(),
+        "c".to_string(),
+        "cpp".to_string(),
+        "openapi".to_string(),
+        "protobuf".to_string(),
     ]
 }
 
@@ -192,6 +202,8 @@ pub struct VerificationConfig {
     pub lint: Vec<String>,
     #[serde(default)]
     pub test: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scoped: BTreeMap<String, Vec<String>>,
 }
 
 impl GrafrConfig {
@@ -305,13 +317,14 @@ fn is_secret_like_key(key: &str) -> bool {
 fn validate_toml_value_no_secrets(val: &toml::Value, path_prefix: &str) -> Result<(), ConfigError> {
     match val {
         toml::Value::Table(table) => {
+            let is_scoped_prefix_map = path_prefix == "verification.scoped";
             for (k, v) in table {
                 let full_key = if path_prefix.is_empty() {
                     k.clone()
                 } else {
                     format!("{path_prefix}.{k}")
                 };
-                if is_secret_like_key(k) {
+                if !(is_scoped_prefix_map && !v.is_table()) && is_secret_like_key(k) {
                     return Err(ConfigError::EmbeddedSecretForbidden { key: full_key });
                 }
                 validate_toml_value_no_secrets(v, &full_key)?;
@@ -367,7 +380,9 @@ mod tests {
             "bin",
             "binary",
             "executable",
+            "exe",
             "args",
+            "arguments",
             "shell",
             "script",
         ] {
@@ -379,5 +394,82 @@ mod tests {
                 "key={key} err={err:?}"
             );
         }
+    }
+
+    #[test]
+    fn v02_compat_and_v03_scoped_verification_config_roundtrip() {
+        let default_toml = GrafrConfig::default()
+            .to_canonical_toml()
+            .expect("default config serializes");
+        assert!(default_toml.contains("test = []"));
+        assert!(!default_toml.contains("[verification.scoped]"));
+
+        let cfg = GrafrConfig::default();
+        for lang in [
+            "rust",
+            "typescript",
+            "javascript",
+            "python",
+            "sql",
+            "go",
+            "java",
+            "kotlin",
+            "csharp",
+            "php",
+            "ruby",
+            "c",
+            "cpp",
+            "openapi",
+            "protobuf",
+        ] {
+            assert!(
+                cfg.project.languages.iter().any(|l| l == lang),
+                "missing default language `{lang}`"
+            );
+        }
+
+        let v02_raw = r#"
+[project]
+languages = ["rust", "python"]
+exclude = ["target"]
+
+[verification]
+typecheck = ["cargo check"]
+lint = []
+test = ["cargo test"]
+"#;
+        let v02_cfg = GrafrConfig::parse_toml(v02_raw, "v02.toml").expect("v0.2.0 config parses");
+        assert!(v02_cfg.verification.scoped.is_empty());
+        assert_eq!(v02_cfg.project.languages, vec!["rust", "python"]);
+
+        let v03_raw = r#"
+[verification]
+test = ["cargo test --workspace"]
+
+[verification.scoped]
+"crates/grafr-kernel" = ["cargo test -p grafr-kernel"]
+"src/auth" = ["npm test -- src/auth"]
+"#;
+        let v03_cfg = GrafrConfig::parse_toml(v03_raw, "v03.toml").expect("v0.3.0 config parses");
+        assert_eq!(
+            v03_cfg.verification.scoped.get("crates/grafr-kernel"),
+            Some(&vec!["cargo test -p grafr-kernel".to_string()])
+        );
+        assert_eq!(
+            v03_cfg.verification.scoped.get("src/auth"),
+            Some(&vec!["npm test -- src/auth".to_string()])
+        );
+        let re_rendered = v03_cfg.to_canonical_toml().expect("roundtrip");
+        assert!(re_rendered.contains("[verification.scoped]"));
+
+        let secret_err = GrafrConfig::parse_toml(
+            "[verification]\napi_key = \"sk-secret\"\n",
+            "bad-secret.toml",
+        )
+        .expect_err("secret keys in [verification] must still be rejected");
+        assert!(matches!(
+            secret_err,
+            ConfigError::EmbeddedSecretForbidden { .. }
+        ));
     }
 }

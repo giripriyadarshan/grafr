@@ -14,7 +14,10 @@ pub mod http_guard;
 pub mod iri;
 pub mod merge;
 pub mod path_guard;
+pub mod plan_draft;
 pub mod rdf_order;
+pub mod redaction;
+pub mod scope_fence;
 pub mod sparql_guard;
 
 pub const GR_NAMESPACE: &str = "https://grafr.dev/ontology/core#";

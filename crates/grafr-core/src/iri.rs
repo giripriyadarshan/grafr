@@ -169,7 +169,37 @@ pub fn structural_relation_iri(
         .expect("valid structural relation IRI")
 }
 
+/// Deterministic zero-blank-node IRI for a normalized schema or communication contract:
+/// `urn:grafr:contract:<encoded_contract_key>`.
+pub fn contract_iri(contract_key: &str) -> NamedNode {
+    let trimmed = contract_key.trim();
+    let encoded = if trimmed.is_empty() {
+        "unnamed".to_string()
+    } else {
+        encode_iri_segment(trimmed, false)
+    };
+    NamedNode::new(format!("urn:grafr:contract:{encoded}")).expect("valid contract IRI")
+}
+
+/// Canonical `gr:ChangeOperation` kind slugs recognized by [`change_operation_iri`].
+pub const CHANGE_OPERATION_KIND_SLUGS: [&str; 10] = [
+    "require-entity",
+    "require-relation",
+    "forbid-relation",
+    "intent-spec",
+    "scope-fence",
+    "require-contract",
+    "forbid-entity",
+    "freeze-interface",
+    "require-test",
+    "acceptance-criterion",
+];
+
 /// Deterministic zero-blank-node IRI for a `gr:ChangeOperation` in `urn:grafr:graph:desired`.
+///
+/// Supports both `v0.2.0` kinds (`"require-entity"`, `"require-relation"`, `"forbid-relation"`,
+/// `"intent-spec"`) and `v0.3.0` kinds (`"scope-fence"`, `"require-contract"`, `"forbid-entity"`,
+/// `"freeze-interface"`, `"require-test"`, `"acceptance-criterion"`).
 pub fn change_operation_iri(operation_kind: &str, canonical_key: &str) -> NamedNode {
     let kind_slug = slugify(operation_kind);
     let mut hasher = blake3::Hasher::new();
@@ -196,4 +226,37 @@ fn slugify(input: &str) -> String {
 
 fn encode_iri_segment(input: &str, allow_slash: bool) -> String {
     grafr_kernel::iri::encode_iri_segment(input, allow_slash)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contract_and_v03_change_operation_iris_are_deterministic_and_blank_node_free() {
+        let c1 = contract_iri("http:POST:/api/v1/orders");
+        let c2 = contract_iri("  http:POST:/api/v1/orders  ");
+        assert_eq!(c1, c2);
+        assert!(c1.as_str().starts_with("urn:grafr:contract:http:POST:"));
+        assert_eq!(contract_iri("   ").as_str(), "urn:grafr:contract:unnamed");
+
+        for kind in [
+            "scope-fence",
+            "require-contract",
+            "forbid-entity",
+            "freeze-interface",
+            "require-test",
+            "acceptance-criterion",
+        ] {
+            let iri_a = change_operation_iri(kind, "billing::orders");
+            let iri_b = change_operation_iri(kind, "billing::orders");
+            assert_eq!(iri_a, iri_b);
+            assert!(
+                iri_a
+                    .as_str()
+                    .starts_with(&format!("urn:grafr:plan:{kind}:")),
+                "unexpected IRI for {kind}: {iri_a}"
+            );
+        }
+    }
 }
