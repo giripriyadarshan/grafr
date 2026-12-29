@@ -826,15 +826,18 @@ async fn v03_polyglot_enterprise_end_to_end() {
         !html.contains(token),
         "redacted HTML portal must never leak daemon bearer token"
     );
-    for secret_body in [
+    for (idx, body_marker) in [
         "SECRET_POLYGLOT_BODY_TS_9911",
         "SECRET_POLYGLOT_BODY_GO_9922",
         "SECRET_POLYGLOT_BODY_JAVA_9933",
         "SECRET_POLYGLOT_BODY_RUST_9944",
-    ] {
+    ]
+    .iter()
+    .enumerate()
+    {
         assert!(
-            !html.contains(secret_body),
-            "redacted HTML portal must never leak raw function body string `{secret_body}`"
+            !html.contains(body_marker),
+            "redacted HTML portal must never leak raw function body marker #{idx}"
         );
     }
     let snap = extract_inline_snapshot_json(&html);
