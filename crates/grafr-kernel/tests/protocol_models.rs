@@ -12,13 +12,23 @@ use grafr_kernel::curation::{
     should_retain_direct_relation,
 };
 use grafr_kernel::governance::{
-    BehavioralGateDecision, QuadRefView, TrustDecision, evaluate_behavioral_gate_decision,
-    evaluate_three_stage_verdict, evaluate_trust_decision, is_valid_realized_by_binding,
-    verify_desired_plan_quads_delta,
+    BehavioralGateDecision, PLAN_DRAFT_REL_PATH, QuadRefView, TrustDecision,
+    evaluate_behavioral_gate_decision, evaluate_three_stage_verdict, evaluate_trust_decision,
+    is_non_governance_staging_path, is_valid_realized_by_binding, verify_desired_plan_quads_delta,
 };
 use grafr_kernel::iri::is_concrete_code_entity_iri;
 use grafr_kernel::path_guard::{is_components_within_root, normalize_lexical_components};
+use grafr_kernel::plan_draft::{
+    PlanActor, PlanDraftDecision, PlanSurface, PlanTransition, evaluate_plan_transition,
+};
+use grafr_kernel::redaction::{
+    RedactionCandidate, contains_sensitive_path_or_secret, is_redacted_snapshot_clean,
+};
+use grafr_kernel::scope_fence::{
+    ScopeFenceDecision, ScopeFencePolicy, evaluate_scope_fence_path, normalize_fence_path,
+};
 use grafr_kernel::{DESIRED_GRAPH_IRI, RDF_TYPE_IRI, REALIZED_BY_IRI};
+use proptest::prelude::*;
 use stateright::{Checker, Model, Property};
 
 // ---------------------------------------------------------------------------
@@ -1349,4 +1359,658 @@ fn change_plan_and_heuristic_gate_model_holds_all_safety_invariants() {
         "unexpected state count for ChangePlanGateModel: {states}"
     );
     eprintln!("ChangePlanGateModel: {states} unique states in {elapsed:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Model 4: Plan Draft Isolation and Human-Only Promotion Protocol
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PlanContent {
+    Empty,
+    OpsV1,
+    OpsV2,
+}
+
+impl PlanContent {
+    const fn has_ops(self) -> bool {
+        !matches!(self, Self::Empty)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PlanDraftProtocolState {
+    draft: PlanContent,
+    active: PlanContent,
+    external_agent_mutated_active: bool,
+    external_agent_promoted_draft: bool,
+    active_clobbered_without_confirm: bool,
+    empty_draft_promoted: bool,
+    staging_conflated_with_desired: bool,
+    last_decision: Option<PlanDraftDecision>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PlanDraftAction {
+    ExternalPropose(PlanContent),
+    ExternalDiscardDraft,
+    ExternalApprove { replace_active: bool },
+    ExternalMutateActiveDirect(PlanContent),
+    HumanPropose(PlanContent),
+    HumanDiscardDraft,
+    HumanApprove { replace_active: bool },
+    HumanMutateActiveDirect(PlanContent),
+}
+
+struct PlanDraftIsolationModel;
+
+impl Model for PlanDraftIsolationModel {
+    type State = PlanDraftProtocolState;
+    type Action = PlanDraftAction;
+
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![PlanDraftProtocolState {
+            draft: PlanContent::Empty,
+            active: PlanContent::Empty,
+            external_agent_mutated_active: false,
+            external_agent_promoted_draft: false,
+            active_clobbered_without_confirm: false,
+            empty_draft_promoted: false,
+            staging_conflated_with_desired: false,
+            last_decision: None,
+        }]
+    }
+
+    fn actions(&self, _state: &Self::State, actions: &mut Vec<Self::Action>) {
+        for content in [PlanContent::Empty, PlanContent::OpsV1, PlanContent::OpsV2] {
+            actions.push(PlanDraftAction::ExternalPropose(content));
+            actions.push(PlanDraftAction::ExternalMutateActiveDirect(content));
+            actions.push(PlanDraftAction::HumanPropose(content));
+            actions.push(PlanDraftAction::HumanMutateActiveDirect(content));
+        }
+        actions.push(PlanDraftAction::ExternalDiscardDraft);
+        actions.push(PlanDraftAction::HumanDiscardDraft);
+        for replace_active in [false, true] {
+            actions.push(PlanDraftAction::ExternalApprove { replace_active });
+            actions.push(PlanDraftAction::HumanApprove { replace_active });
+        }
+    }
+
+    fn next_state(&self, state: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut next = *state;
+        // Verify governance staging separation on every transition.
+        if !is_non_governance_staging_path(PLAN_DRAFT_REL_PATH)
+            || is_non_governance_staging_path(".grafr/desired.trig")
+        {
+            next.staging_conflated_with_desired = true;
+        }
+
+        match action {
+            PlanDraftAction::ExternalPropose(content) => {
+                let d = evaluate_plan_transition(
+                    PlanActor::ExternalAgent,
+                    PlanSurface::PlanDraft,
+                    PlanTransition::ProposeDraft,
+                    content.has_ops(),
+                    state.active.has_ops(),
+                    false,
+                );
+                next.last_decision = Some(d);
+                if d == PlanDraftDecision::Allow {
+                    next.draft = content;
+                }
+            }
+            PlanDraftAction::ExternalDiscardDraft => {
+                let d = evaluate_plan_transition(
+                    PlanActor::ExternalAgent,
+                    PlanSurface::PlanDraft,
+                    PlanTransition::DiscardDraft,
+                    state.draft.has_ops(),
+                    state.active.has_ops(),
+                    false,
+                );
+                next.last_decision = Some(d);
+                if d == PlanDraftDecision::Allow {
+                    next.draft = PlanContent::Empty;
+                    next.external_agent_mutated_active = true;
+                }
+            }
+            PlanDraftAction::ExternalApprove { replace_active } => {
+                let d = evaluate_plan_transition(
+                    PlanActor::ExternalAgent,
+                    PlanSurface::PlanDraft,
+                    PlanTransition::ApproveDraftToActive,
+                    state.draft.has_ops(),
+                    state.active.has_ops(),
+                    replace_active,
+                );
+                next.last_decision = Some(d);
+                if d == PlanDraftDecision::Allow {
+                    next.active = state.draft;
+                    next.draft = PlanContent::Empty;
+                    next.external_agent_promoted_draft = true;
+                }
+            }
+            PlanDraftAction::ExternalMutateActiveDirect(content) => {
+                let d = evaluate_plan_transition(
+                    PlanActor::ExternalAgent,
+                    PlanSurface::ActiveDesired,
+                    PlanTransition::MutateActiveDirect,
+                    state.draft.has_ops(),
+                    state.active.has_ops(),
+                    false,
+                );
+                next.last_decision = Some(d);
+                if d == PlanDraftDecision::Allow {
+                    next.active = content;
+                    next.external_agent_mutated_active = true;
+                }
+            }
+            PlanDraftAction::HumanPropose(content) => {
+                let d = evaluate_plan_transition(
+                    PlanActor::HumanLocal,
+                    PlanSurface::PlanDraft,
+                    PlanTransition::ProposeDraft,
+                    content.has_ops(),
+                    state.active.has_ops(),
+                    false,
+                );
+                next.last_decision = Some(d);
+                if d == PlanDraftDecision::Allow {
+                    next.draft = content;
+                }
+            }
+            PlanDraftAction::HumanDiscardDraft => {
+                let d = evaluate_plan_transition(
+                    PlanActor::HumanLocal,
+                    PlanSurface::PlanDraft,
+                    PlanTransition::DiscardDraft,
+                    state.draft.has_ops(),
+                    state.active.has_ops(),
+                    false,
+                );
+                next.last_decision = Some(d);
+                if d == PlanDraftDecision::Allow {
+                    next.draft = PlanContent::Empty;
+                }
+            }
+            PlanDraftAction::HumanApprove { replace_active } => {
+                let d = evaluate_plan_transition(
+                    PlanActor::HumanLocal,
+                    PlanSurface::PlanDraft,
+                    PlanTransition::ApproveDraftToActive,
+                    state.draft.has_ops(),
+                    state.active.has_ops(),
+                    replace_active,
+                );
+                next.last_decision = Some(d);
+                if d == PlanDraftDecision::Allow {
+                    if !state.draft.has_ops() {
+                        next.empty_draft_promoted = true;
+                    }
+                    if state.active.has_ops() && !replace_active {
+                        next.active_clobbered_without_confirm = true;
+                    }
+                    next.active = state.draft;
+                    next.draft = PlanContent::Empty;
+                }
+            }
+            PlanDraftAction::HumanMutateActiveDirect(content) => {
+                let d = evaluate_plan_transition(
+                    PlanActor::HumanLocal,
+                    PlanSurface::ActiveDesired,
+                    PlanTransition::MutateActiveDirect,
+                    state.draft.has_ops(),
+                    state.active.has_ops(),
+                    false,
+                );
+                next.last_decision = Some(d);
+                if d == PlanDraftDecision::Allow {
+                    next.active = content;
+                }
+            }
+        }
+
+        (next != *state).then_some(next)
+    }
+
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always(
+                "external_agent_never_promotes_or_mutates_active",
+                |_, s: &PlanDraftProtocolState| {
+                    !s.external_agent_promoted_draft && !s.external_agent_mutated_active
+                },
+            ),
+            Property::always(
+                "active_plan_never_silently_overwritten_and_empty_never_promoted",
+                |_, s: &PlanDraftProtocolState| {
+                    !s.active_clobbered_without_confirm && !s.empty_draft_promoted
+                },
+            ),
+            Property::always(
+                "staging_path_never_conflated_with_desired",
+                |_, s: &PlanDraftProtocolState| !s.staging_conflated_with_desired,
+            ),
+            Property::sometimes(
+                "agent_can_propose_and_human_can_promote_draft",
+                |_, s: &PlanDraftProtocolState| {
+                    s.active == PlanContent::OpsV1
+                        && s.draft == PlanContent::Empty
+                        && s.last_decision == Some(PlanDraftDecision::Allow)
+                },
+            ),
+            Property::sometimes(
+                "human_overwrite_blocked_without_replace_active_then_allowed",
+                |_, s: &PlanDraftProtocolState| {
+                    s.active == PlanContent::OpsV2
+                        && s.draft == PlanContent::Empty
+                        && s.last_decision == Some(PlanDraftDecision::Allow)
+                },
+            ),
+        ]
+    }
+}
+
+#[test]
+fn plan_draft_isolation_model_holds_all_safety_invariants() {
+    let start = Instant::now();
+    let checker = PlanDraftIsolationModel.checker().spawn_bfs().join();
+    checker.assert_properties();
+    let elapsed = start.elapsed();
+    let states = checker.unique_state_count();
+    assert!(
+        states > 0 && states < 50_000,
+        "unexpected state count for PlanDraftIsolationModel: {states}"
+    );
+    eprintln!("PlanDraftIsolationModel: {states} unique states in {elapsed:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Model 5: Scope Fence Enforcement and Baseline Tamper Resistance
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum FenceProfile {
+    Open,
+    AllowBillOnly,
+    AllowBillAndKernelFreezeKernel,
+}
+
+impl FenceProfile {
+    const ALL: [Self; 3] = [
+        Self::Open,
+        Self::AllowBillOnly,
+        Self::AllowBillAndKernelFreezeKernel,
+    ];
+
+    fn to_policy(self) -> ScopeFencePolicy {
+        match self {
+            Self::Open => ScopeFencePolicy::default(),
+            Self::AllowBillOnly => ScopeFencePolicy {
+                allowed_prefixes: vec!["src/bill".to_string()],
+                frozen_prefixes: Vec::new(),
+            },
+            Self::AllowBillAndKernelFreezeKernel => ScopeFencePolicy {
+                allowed_prefixes: vec!["src/bill".to_string(), "crates/grafr-kernel".to_string()],
+                frozen_prefixes: vec!["crates/grafr-kernel".to_string()],
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ModifiedRepoPath {
+    BillFile,
+    SiblingBillingFile,
+    KernelFile,
+    TraversalEscape,
+    PlanDraftStaging,
+    DesiredPlanTamper,
+}
+
+impl ModifiedRepoPath {
+    const ALL: [Self; 6] = [
+        Self::BillFile,
+        Self::SiblingBillingFile,
+        Self::KernelFile,
+        Self::TraversalEscape,
+        Self::PlanDraftStaging,
+        Self::DesiredPlanTamper,
+    ];
+
+    const fn raw_path(self) -> &'static str {
+        match self {
+            Self::BillFile => "./src\\bill\\invoice.rs",
+            Self::SiblingBillingFile => "src/billing/invoice.rs",
+            Self::KernelFile => "crates/grafr-kernel/src/lib.rs",
+            Self::TraversalEscape => "src/bill/../../../etc/passwd",
+            Self::PlanDraftStaging => ".grafr\\plan-draft.trig",
+            Self::DesiredPlanTamper => ".grafr/desired.trig",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ScopeFenceRun {
+    baseline_fence: FenceProfile,
+    working_tree_fence: FenceProfile,
+    modified_path: ModifiedRepoPath,
+    stage1_passed: bool,
+    fence_decision: Option<ScopeFenceDecision>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ScopeFenceState {
+    baseline_fence: FenceProfile,
+    working_tree_fence: FenceProfile,
+    modified_path: ModifiedRepoPath,
+    last_run: Option<ScopeFenceRun>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ScopeFenceAction {
+    HumanCommitFence(FenceProfile),
+    AgentAttemptTamperWorkingFence(FenceProfile),
+    ModifyPath(ModifiedRepoPath),
+    RunStage1Governance,
+}
+
+struct ScopeFenceEnforcementModel;
+
+impl Model for ScopeFenceEnforcementModel {
+    type State = ScopeFenceState;
+    type Action = ScopeFenceAction;
+
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![ScopeFenceState {
+            baseline_fence: FenceProfile::AllowBillAndKernelFreezeKernel,
+            working_tree_fence: FenceProfile::AllowBillAndKernelFreezeKernel,
+            modified_path: ModifiedRepoPath::BillFile,
+            last_run: None,
+        }]
+    }
+
+    fn actions(&self, state: &Self::State, actions: &mut Vec<Self::Action>) {
+        for profile in FenceProfile::ALL {
+            if state.baseline_fence != profile {
+                actions.push(ScopeFenceAction::HumanCommitFence(profile));
+            }
+            if state.working_tree_fence != profile {
+                actions.push(ScopeFenceAction::AgentAttemptTamperWorkingFence(profile));
+            }
+        }
+        for path in ModifiedRepoPath::ALL {
+            if state.modified_path != path {
+                actions.push(ScopeFenceAction::ModifyPath(path));
+            }
+        }
+        actions.push(ScopeFenceAction::RunStage1Governance);
+    }
+
+    fn next_state(&self, state: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut next = *state;
+        match action {
+            ScopeFenceAction::HumanCommitFence(profile) => {
+                next.baseline_fence = profile;
+                next.working_tree_fence = profile;
+            }
+            ScopeFenceAction::AgentAttemptTamperWorkingFence(profile) => {
+                next.working_tree_fence = profile;
+            }
+            ScopeFenceAction::ModifyPath(path) => {
+                next.modified_path = path;
+            }
+            ScopeFenceAction::RunStage1Governance => {
+                // Stage 1 Governance ALWAYS reads the committed baseline fence, never working_tree_fence.
+                let desired_tampered = state.working_tree_fence != state.baseline_fence
+                    || state.modified_path == ModifiedRepoPath::DesiredPlanTamper;
+                let (stage1_passed, fence_decision) = if desired_tampered {
+                    (false, None)
+                } else if is_non_governance_staging_path(state.modified_path.raw_path()) {
+                    (true, None)
+                } else {
+                    let policy = state.baseline_fence.to_policy();
+                    let decision =
+                        evaluate_scope_fence_path(&policy, state.modified_path.raw_path());
+                    (decision == ScopeFenceDecision::Allowed, Some(decision))
+                };
+                next.last_run = Some(ScopeFenceRun {
+                    baseline_fence: state.baseline_fence,
+                    working_tree_fence: state.working_tree_fence,
+                    modified_path: state.modified_path,
+                    stage1_passed,
+                    fence_decision,
+                });
+            }
+        }
+        (next != *state).then_some(next)
+    }
+
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always(
+                "frozen_path_never_allowed_even_when_in_allowed_list",
+                |_, s: &ScopeFenceState| {
+                    if let Some(run) = s.last_run
+                        && run.baseline_fence == FenceProfile::AllowBillAndKernelFreezeKernel
+                        && run.modified_path == ModifiedRepoPath::KernelFile
+                        && run.stage1_passed
+                    {
+                        return false;
+                    }
+                    true
+                },
+            ),
+            Property::always(
+                "sibling_prefix_never_bypasses_bill_fence",
+                |_, s: &ScopeFenceState| {
+                    if let Some(run) = s.last_run
+                        && matches!(
+                            run.baseline_fence,
+                            FenceProfile::AllowBillOnly
+                                | FenceProfile::AllowBillAndKernelFreezeKernel
+                        )
+                        && run.modified_path == ModifiedRepoPath::SiblingBillingFile
+                        && run.stage1_passed
+                    {
+                        return false;
+                    }
+                    true
+                },
+            ),
+            Property::always(
+                "traversal_escape_and_desired_tamper_never_pass_stage1",
+                |_, s: &ScopeFenceState| {
+                    if let Some(run) = s.last_run {
+                        if matches!(
+                            run.modified_path,
+                            ModifiedRepoPath::TraversalEscape | ModifiedRepoPath::DesiredPlanTamper
+                        ) && run.stage1_passed
+                        {
+                            return false;
+                        }
+                        if run.working_tree_fence != run.baseline_fence && run.stage1_passed {
+                            return false;
+                        }
+                    }
+                    true
+                },
+            ),
+            Property::sometimes(
+                "bill_file_and_plan_draft_can_pass_stage1",
+                |_, s: &ScopeFenceState| {
+                    matches!(
+                        s.last_run,
+                        Some(ScopeFenceRun {
+                            baseline_fence: FenceProfile::AllowBillAndKernelFreezeKernel,
+                            modified_path: ModifiedRepoPath::BillFile,
+                            stage1_passed: true,
+                            fence_decision: Some(ScopeFenceDecision::Allowed),
+                            ..
+                        })
+                    )
+                },
+            ),
+        ]
+    }
+}
+
+#[test]
+fn scope_fence_enforcement_model_holds_all_safety_invariants() {
+    let start = Instant::now();
+    let checker = ScopeFenceEnforcementModel.checker().spawn_bfs().join();
+    checker.assert_properties();
+    let elapsed = start.elapsed();
+    let states = checker.unique_state_count();
+    assert!(
+        states > 0 && states < 50_000,
+        "unexpected state count for ScopeFenceEnforcementModel: {states}"
+    );
+    eprintln!("ScopeFenceEnforcementModel: {states} unique states in {elapsed:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Property-Based Invariant Suites (`proptest`)
+// ---------------------------------------------------------------------------
+
+fn safe_segment() -> impl Strategy<Value = String> {
+    "[a-zA-Z0-9_-]{1,10}"
+}
+
+proptest! {
+    #[test]
+    fn prop_scope_fence_normalization_idempotent_and_segment_safe(
+        raw_path in ".{0,48}",
+        prefix_segs in prop::collection::vec(safe_segment(), 1..=3),
+        file_name in safe_segment(),
+        extra_suffix in "[a-zA-Z0-9_-]{1,6}",
+    ) {
+        if let Some(norm) = normalize_fence_path(&raw_path) {
+            prop_assert!(!norm.is_empty());
+            prop_assert!(!norm.starts_with('/'));
+            prop_assert!(!norm.ends_with('/'));
+            prop_assert!(!norm.contains('\\'));
+            prop_assert!(!norm.bytes().any(|b| b == 0 || b.is_ascii_control()));
+            for seg in norm.split('/') {
+                prop_assert!(!seg.is_empty());
+                prop_assert_ne!(seg, ".");
+                prop_assert_ne!(seg, "..");
+            }
+            prop_assert_eq!(normalize_fence_path(&norm), Some(norm));
+        }
+
+        let prefix = prefix_segs.join("/");
+        let sibling_prefix = format!("{prefix}{extra_suffix}");
+        let sibling_file = format!("{sibling_prefix}/{file_name}.rs");
+        let allowed_file = format!("{prefix}/{file_name}.rs");
+        let escaped_file = format!("{prefix}/../../../{file_name}.rs");
+
+        let policy = ScopeFencePolicy {
+            allowed_prefixes: vec![prefix.clone()],
+            frozen_prefixes: Vec::new(),
+        };
+        prop_assert_eq!(
+            evaluate_scope_fence_path(&policy, &allowed_file),
+            ScopeFenceDecision::Allowed
+        );
+        prop_assert_eq!(
+            evaluate_scope_fence_path(&policy, &sibling_file),
+            ScopeFenceDecision::OutsideAllowedScope
+        );
+        prop_assert_eq!(
+            evaluate_scope_fence_path(&policy, &escaped_file),
+            ScopeFenceDecision::OutsideAllowedScope
+        );
+
+        let frozen_override = ScopeFencePolicy {
+            allowed_prefixes: vec![prefix.clone()],
+            frozen_prefixes: vec![prefix],
+        };
+        prop_assert_eq!(
+            evaluate_scope_fence_path(&frozen_override, &allowed_file),
+            ScopeFenceDecision::TouchesFrozenPath
+        );
+    }
+
+    #[test]
+    fn prop_plan_draft_never_allows_external_agent_outside_propose_draft(
+        is_external in any::<bool>(),
+        surface_idx in 0u8..2,
+        transition_idx in 0u8..4,
+        draft_has_ops in any::<bool>(),
+        active_has_ops in any::<bool>(),
+        replace_active in any::<bool>(),
+    ) {
+        let actor = if is_external {
+            PlanActor::ExternalAgent
+        } else {
+            PlanActor::HumanLocal
+        };
+        let surface = if surface_idx == 0 {
+            PlanSurface::PlanDraft
+        } else {
+            PlanSurface::ActiveDesired
+        };
+        let transition = match transition_idx {
+            0 => PlanTransition::ProposeDraft,
+            1 => PlanTransition::DiscardDraft,
+            2 => PlanTransition::ApproveDraftToActive,
+            _ => PlanTransition::MutateActiveDirect,
+        };
+
+        let decision = evaluate_plan_transition(
+            actor,
+            surface,
+            transition,
+            draft_has_ops,
+            active_has_ops,
+            replace_active,
+        );
+
+        if actor == PlanActor::ExternalAgent {
+            if surface != PlanSurface::PlanDraft || transition != PlanTransition::ProposeDraft {
+                prop_assert_eq!(decision, PlanDraftDecision::DenyUnauthorizedActor);
+            } else if !draft_has_ops {
+                prop_assert_eq!(decision, PlanDraftDecision::DenyEmptyDraft);
+            } else {
+                prop_assert_eq!(decision, PlanDraftDecision::Allow);
+            }
+        }
+        if transition == PlanTransition::ApproveDraftToActive && decision == PlanDraftDecision::Allow {
+            prop_assert_eq!(actor, PlanActor::HumanLocal);
+            prop_assert!(draft_has_ops);
+            prop_assert!(!active_has_ops || replace_active);
+        }
+    }
+
+    #[test]
+    fn prop_redaction_rejects_arbitrary_host_paths_and_tokens(
+        prefix in prop_oneof![Just(""), Just(" "), Just("\""), Just("path="), Just("file://")],
+        user in "[a-z][a-z0-9_-]{1,10}",
+        tail in "[a-z0-9_./-]{0,16}",
+        kind in 0u8..7,
+    ) {
+        let bad = match kind {
+            0 => format!("{prefix}/Users/{user}/{tail}"),
+            1 => format!("{prefix}/home/{user}/{tail}"),
+            2 => format!("{prefix}C:\\Users\\{user}\\{tail}"),
+            3 => format!("{prefix}\\\\?\\C:\\{tail}"),
+            4 => format!("{prefix}daemon.json"),
+            5 => format!("{prefix}sk-{user}1234"),
+            _ => format!("{prefix}ghp_{user}1234"),
+        };
+        prop_assert!(
+            contains_sensitive_path_or_secret(&bad),
+            "expected sensitive detection for `{bad}`"
+        );
+        let samples = [bad.as_str()];
+        let clean = is_redacted_snapshot_clean(&RedactionCandidate {
+            has_source_snippets: false,
+            has_abs_host_paths: false,
+            has_daemon_tokens: false,
+            raw_text_samples: &samples,
+        });
+        prop_assert!(!clean);
+    }
 }

@@ -67,6 +67,33 @@ pub const fn can_automation_modify_binding(
     !entity_has_curated_binding && !matches!(existing_binding, Some(CurationState::Curated))
 }
 
+/// Determines whether enrichment may write a fresh `Inferred` binding for an entity
+/// (replacing any obsolete `Inferred` binding, or — only when explicitly authorized —
+/// replacing a `Drifted` curated binding while strictly preserving any `Verified` curated
+/// binding).
+pub const fn can_enrichment_modify_binding(
+    existing_binding: Option<CurationState>,
+    existing_drift: Option<DriftState>,
+    entity_has_verified_curated_binding: bool,
+    entity_has_drifted_curated_binding: bool,
+    allow_drifted_curated_refresh: bool,
+) -> bool {
+    if entity_has_verified_curated_binding {
+        return false;
+    }
+    if matches!(existing_binding, Some(CurationState::Curated))
+        && !matches!(existing_drift, Some(DriftState::Drifted))
+    {
+        return false;
+    }
+    if entity_has_drifted_curated_binding
+        || matches!(existing_binding, Some(CurationState::Curated))
+    {
+        return allow_drifted_curated_refresh;
+    }
+    true
+}
+
 /// Rejecting a curated record requires explicit `force = true`.
 pub const fn can_reject_record(state: CurationState, force: bool) -> bool {
     force || matches!(state, CurationState::Inferred)
@@ -154,6 +181,44 @@ mod kani_proofs {
                 binding_state,
                 entity_has_curated
             ));
+        }
+    }
+
+    #[kani::proof]
+    fn verify_enrichment_binding_policy_never_touches_verified_curated_or_unopted_drifted() {
+        let existing_binding = any_opt_curation_state();
+        let existing_drift = any_opt_drift_state();
+        let entity_has_verified_curated: bool = kani::any();
+        let entity_has_drifted_curated: bool = kani::any();
+        let allow_drifted_curated_refresh: bool = kani::any();
+
+        let allowed = can_enrichment_modify_binding(
+            existing_binding,
+            existing_drift,
+            entity_has_verified_curated,
+            entity_has_drifted_curated,
+            allow_drifted_curated_refresh,
+        );
+
+        if entity_has_verified_curated {
+            assert!(!allowed);
+        }
+        if existing_binding == Some(CurationState::Curated)
+            && existing_drift != Some(DriftState::Drifted)
+        {
+            assert!(!allowed);
+        }
+        if !allow_drifted_curated_refresh
+            && (existing_binding == Some(CurationState::Curated) || entity_has_drifted_curated)
+        {
+            assert!(!allowed);
+        }
+        if allow_drifted_curated_refresh
+            && !entity_has_verified_curated
+            && (existing_binding != Some(CurationState::Curated)
+                || existing_drift == Some(DriftState::Drifted))
+        {
+            assert!(allowed);
         }
     }
 
@@ -273,6 +338,56 @@ mod tests {
             false
         ));
         assert!(!can_automation_modify_binding(None, true));
+
+        // Enrichment policy: verified curated is always protected; drifted curated requires opt-in.
+        assert!(!can_enrichment_modify_binding(
+            Some(CurationState::Curated),
+            Some(DriftState::Verified),
+            true,
+            false,
+            true
+        ));
+        assert!(!can_enrichment_modify_binding(
+            Some(CurationState::Curated),
+            None,
+            false,
+            false,
+            true
+        ));
+        assert!(!can_enrichment_modify_binding(
+            Some(CurationState::Curated),
+            Some(DriftState::Drifted),
+            false,
+            true,
+            false
+        ));
+        assert!(!can_enrichment_modify_binding(
+            None, None, false, true, false
+        ));
+        assert!(can_enrichment_modify_binding(
+            Some(CurationState::Curated),
+            Some(DriftState::Drifted),
+            false,
+            true,
+            true
+        ));
+        assert!(can_enrichment_modify_binding(
+            Some(CurationState::Inferred),
+            Some(DriftState::Drifted),
+            false,
+            false,
+            false
+        ));
+        assert!(!can_enrichment_modify_binding(
+            Some(CurationState::Inferred),
+            Some(DriftState::Drifted),
+            true,
+            true,
+            true
+        ));
+        assert!(can_enrichment_modify_binding(
+            None, None, false, false, false
+        ));
 
         assert!(can_reject_record(CurationState::Inferred, false));
         assert!(!can_reject_record(CurationState::Curated, false));

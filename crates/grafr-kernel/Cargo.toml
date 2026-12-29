@@ -13,6 +13,7 @@ readme = "../../README.md"
 subtle.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 stateright.workspace = true
 
 [lints.rust]

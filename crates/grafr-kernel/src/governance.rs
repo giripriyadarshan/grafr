@@ -5,6 +5,43 @@ use std::collections::BTreeSet;
 use crate::iri::is_concrete_code_entity_iri;
 use crate::{DESIRED_GRAPH_IRI, REALIZED_BY_IRI};
 
+/// Repository-relative path of the non-governance Change Plan staging artifact.
+///
+/// External coding/MCP agents may propose drafts here, and Stage 1 Governance treats this file
+/// as non-governance staging without ever weakening `.grafr/desired.trig` delta protection.
+pub const PLAN_DRAFT_REL_PATH: &str = ".grafr/plan-draft.trig";
+
+/// Returns `true` ONLY for `.grafr/plan-draft.trig` (after backslash and optional leading `./`
+/// normalization) so Stage 1 Governance never conflates `.grafr/plan-draft.trig` with
+/// `.grafr/desired.trig` or other protected governance artifacts.
+pub const fn is_non_governance_staging_path(rel_path: &str) -> bool {
+    is_non_governance_staging_path_bytes(rel_path.as_bytes())
+}
+
+const fn is_non_governance_staging_path_bytes(bytes: &[u8]) -> bool {
+    let target = PLAN_DRAFT_REL_PATH.as_bytes();
+    let mut start = 0;
+    while start + 1 < bytes.len()
+        && bytes[start] == b'.'
+        && (bytes[start + 1] == b'/' || bytes[start + 1] == b'\\')
+    {
+        start += 2;
+    }
+    if bytes.len() - start != target.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < target.len() {
+        let b = bytes[start + i];
+        let norm = if b == b'\\' { b'/' } else { b };
+        if norm != target[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// Borrowed IRI projection of a single RDF quad for pure governance verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuadRefView<'a> {
@@ -490,6 +527,50 @@ mod kani_proofs {
             assert!(!verdict);
         }
     }
+
+    #[kani::proof]
+    #[kani::unwind(28)]
+    fn verify_non_governance_staging_path_never_matches_governance_artifacts() {
+        assert!(is_non_governance_staging_path(PLAN_DRAFT_REL_PATH));
+        assert!(is_non_governance_staging_path(".grafr\\plan-draft.trig"));
+        assert!(is_non_governance_staging_path("./.grafr/plan-draft.trig"));
+
+        assert!(!is_non_governance_staging_path(".grafr/desired.trig"));
+        assert!(!is_non_governance_staging_path(".grafr/ontology.ttl"));
+        assert!(!is_non_governance_staging_path(".grafr/config.toml"));
+        assert!(!is_non_governance_staging_path(
+            ".grafr/shapes/architecture.shacl.ttl"
+        ));
+        assert!(!is_non_governance_staging_path(
+            "sub/.grafr/plan-draft.trig"
+        ));
+        assert!(!is_non_governance_staging_path(
+            ".grafr/../.grafr/desired.trig"
+        ));
+
+        let prefix = b".grafr/";
+        let suffix_len: usize = kani::any();
+        kani::assume(suffix_len <= 16);
+        let suffix: [u8; 16] = kani::any();
+        let mut buf = [0u8; 23];
+        let mut i = 0;
+        while i < prefix.len() {
+            buf[i] = prefix[i];
+            i += 1;
+        }
+        let mut j = 0;
+        while j < suffix_len {
+            buf[prefix.len() + j] = suffix[j];
+            j += 1;
+        }
+        // Any `.grafr/<suffix>` with suffix_len <= 16 cannot match `plan-draft.trig` (len 15)
+        // unless suffix_len == 15 and the bytes match `plan-draft.trig`.
+        if is_non_governance_staging_path_bytes(&buf[..prefix.len() + suffix_len]) {
+            assert_eq!(suffix_len, 15);
+            assert_eq!(buf[prefix.len()], b'p');
+            assert_eq!(buf[prefix.len() + 14], b'g');
+        }
+    }
 }
 
 #[cfg(test)]
@@ -607,5 +688,24 @@ mod tests {
         );
         assert!(evaluate_three_stage_verdict(true, true, true));
         assert!(!evaluate_three_stage_verdict(true, false, true));
+    }
+
+    #[test]
+    fn non_governance_staging_path_is_strictly_plan_draft() {
+        assert!(is_non_governance_staging_path(PLAN_DRAFT_REL_PATH));
+        assert!(is_non_governance_staging_path(".grafr\\plan-draft.trig"));
+        assert!(is_non_governance_staging_path("./.grafr/plan-draft.trig"));
+        assert!(!is_non_governance_staging_path(".grafr/desired.trig"));
+        assert!(!is_non_governance_staging_path(".grafr/ontology.ttl"));
+        assert!(!is_non_governance_staging_path(".grafr/config.toml"));
+        assert!(!is_non_governance_staging_path(
+            ".grafr/shapes/architecture.shacl.ttl"
+        ));
+        assert!(!is_non_governance_staging_path(
+            "nested/.grafr/plan-draft.trig"
+        ));
+        assert!(!is_non_governance_staging_path(
+            ".grafr/plan-draft.trig.bak"
+        ));
     }
 }

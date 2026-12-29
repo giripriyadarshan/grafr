@@ -103,6 +103,7 @@ struct CanonicalFileStamp {
 pub struct GrafrStore {
     grafr_dir: PathBuf,
     store: Store,
+    ephemeral: bool,
     last_canonical_stamps: RwLock<BTreeMap<PathBuf, CanonicalFileStamp>>,
     cached_actual_quad_count: Mutex<Option<usize>>,
     cached_actual_digest: Mutex<Option<[u8; 32]>>,
@@ -125,6 +126,30 @@ impl GrafrStore {
         let this = Self {
             grafr_dir,
             store,
+            ephemeral: false,
+            last_canonical_stamps: RwLock::new(BTreeMap::new()),
+            cached_actual_quad_count: Mutex::new(None),
+            cached_actual_digest: Mutex::new(None),
+            gen_ontology: AtomicU64::new(0),
+            gen_vocabulary: AtomicU64::new(0),
+            gen_actual: AtomicU64::new(0),
+            gen_semantic: AtomicU64::new(0),
+            gen_desired: AtomicU64::new(0),
+        };
+        this.reload_canonical_graphs()?;
+        Ok(this)
+    }
+
+    /// Opens an in-memory Oxigraph store (`Store::new()`) and loads all canonical Git-tracked
+    /// RDF files from `<worktree_root>/.grafr/` without creating `.grafr/db/` or acquiring any
+    /// RocksDB lock. Intended for lock-free `--offline` read and export operations.
+    pub fn open_ephemeral(worktree_root: &Path) -> Result<Self, StoreError> {
+        let grafr_dir = worktree_root.join(".grafr");
+        let store = Store::new()?;
+        let this = Self {
+            grafr_dir,
+            store,
+            ephemeral: true,
             last_canonical_stamps: RwLock::new(BTreeMap::new()),
             cached_actual_quad_count: Mutex::new(None),
             cached_actual_digest: Mutex::new(None),
@@ -557,7 +582,9 @@ impl GrafrStore {
 
     /// Flushes all RocksDB memtables and write-ahead logs to SST files on disk.
     pub fn flush(&self) -> Result<(), StoreError> {
-        self.store.flush()?;
+        if !self.ephemeral {
+            self.store.flush()?;
+        }
         Ok(())
     }
 
@@ -568,7 +595,9 @@ impl GrafrStore {
     /// Removes the cached `urn:grafr:graph:actual` BLAKE3 digest file inside `.grafr/db/`
     /// and clears the in-memory digest cache.
     pub fn clear_actual_quads_digest(&self) {
-        let _ = fs::remove_file(self.actual_digest_path());
+        if !self.ephemeral {
+            let _ = fs::remove_file(self.actual_digest_path());
+        }
         *self
             .cached_actual_digest
             .lock()
@@ -578,8 +607,10 @@ impl GrafrStore {
     /// Atomically persists the BLAKE3 digest and quad count of `urn:grafr:graph:actual` inside
     /// `.grafr/db/` (best-effort) and updates the in-memory actual quad count and digest caches.
     pub fn record_actual_quads_digest(&self, digest: &[u8; 32], count: usize) {
-        let content = format!("{} {count}\n", blake3::Hash::from_bytes(*digest).to_hex());
-        let _ = atomic_write_str(&self.actual_digest_path(), &content);
+        if !self.ephemeral {
+            let content = format!("{} {count}\n", blake3::Hash::from_bytes(*digest).to_hex());
+            let _ = atomic_write_str(&self.actual_digest_path(), &content);
+        }
         *self
             .cached_actual_quad_count
             .lock()
@@ -597,6 +628,9 @@ impl GrafrStore {
         expected_digest: &[u8; 32],
         expected_count: usize,
     ) -> Result<bool, StoreError> {
+        if self.ephemeral {
+            return Ok(false);
+        }
         let Ok(raw) = fs::read_to_string(self.actual_digest_path()) else {
             return Ok(false);
         };
@@ -881,6 +915,9 @@ impl GrafrStore {
     }
 
     pub fn write_through_vocabulary(&self, quads: &[Quad]) -> Result<(), StoreError> {
+        if self.ephemeral {
+            return Ok(());
+        }
         let triples: Vec<Triple> = quads
             .iter()
             .map(|q| Triple::new(q.subject.clone(), q.predicate.clone(), q.object.clone()))
@@ -892,6 +929,9 @@ impl GrafrStore {
     }
 
     pub fn write_through_desired(&self, quads: &[Quad]) -> Result<(), StoreError> {
+        if self.ephemeral {
+            return Ok(());
+        }
         let normalized = normalize_quads_into_graph(quads, GraphKind::Desired);
         let serialized = serialize_canonical_trig(&normalized, &canonical_prefixes())?;
         atomic_write_str(&self.grafr_dir.join("desired.trig"), &serialized)?;
@@ -902,6 +942,9 @@ impl GrafrStore {
     /// Writes `urn:grafr:graph:semantic` quads atomically across top-level directory shards
     /// `.grafr/semantic/<dir>.trig` and deletes any stale shard files whose bindings were removed.
     pub fn write_through_semantic(&self, quads: &[Quad]) -> Result<(), StoreError> {
+        if self.ephemeral {
+            return Ok(());
+        }
         let normalized = normalize_quads_into_graph(quads, GraphKind::Semantic);
         let subject_entity_pred = format!("{GR_NAMESPACE}subjectEntity");
 
@@ -1551,5 +1594,27 @@ mod tests {
         assert!(!store.canonical_files_changed_on_disk());
         fs::write(semantic_dir.join("src.trig"), "").expect("write shard");
         assert!(store.canonical_files_changed_on_disk());
+    }
+
+    #[test]
+    fn open_ephemeral_loads_canonical_graphs_without_creating_db_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let grafr_dir = dir.path().join(".grafr");
+        fs::create_dir_all(&grafr_dir).expect("mkdir .grafr");
+        fs::write(
+            grafr_dir.join("vocabulary.ttl"),
+            "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n<urn:grafr:concept:billing> a skos:Concept ; skos:prefLabel \"Billing\" .\n",
+        )
+        .expect("write vocabulary");
+
+        let eph = GrafrStore::open_ephemeral(dir.path()).expect("open ephemeral store");
+        assert!(
+            !grafr_dir.join("db").exists(),
+            "open_ephemeral must never create .grafr/db/ or LOCK files"
+        );
+        let counts = eph.quad_counts().expect("quad counts");
+        assert_eq!(counts.vocabulary, 2);
+        eph.record_actual_quads_digest(&[1u8; 32], 1);
+        assert!(!grafr_dir.join("db").exists());
     }
 }

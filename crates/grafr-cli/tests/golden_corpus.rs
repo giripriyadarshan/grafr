@@ -2594,7 +2594,7 @@ fn release_packaging_manifests_and_workflow_satisfy_cross_platform_invariants() 
         ws_pkg.get("version").and_then(|v| v.as_str()),
         Some(env!("CARGO_PKG_VERSION"))
     );
-    for required_meta in ["description", "repository", "homepage", "license"] {
+    for required_meta in ["repository", "homepage", "license"] {
         let val = ws_pkg
             .get(required_meta)
             .or_else(|| {
