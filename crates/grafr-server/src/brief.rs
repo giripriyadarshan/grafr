@@ -455,6 +455,12 @@ fn op_kind_label(kind: PlanOperationKind) -> &'static str {
         PlanOperationKind::RequireRelation => "RequireRelation",
         PlanOperationKind::ForbidRelation => "ForbidRelation",
         PlanOperationKind::IntentSpec => "IntentSpec",
+        PlanOperationKind::ScopeFence => "ScopeFence",
+        PlanOperationKind::RequireContract => "RequireContract",
+        PlanOperationKind::ForbidEntity => "ForbidEntity",
+        PlanOperationKind::FreezeInterface => "FreezeInterface",
+        PlanOperationKind::AcceptanceCriterion => "AcceptanceCriterion",
+        PlanOperationKind::RequireTest => "RequireTest",
     }
 }
 

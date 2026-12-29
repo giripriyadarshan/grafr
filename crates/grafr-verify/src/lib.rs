@@ -4,6 +4,7 @@
 pub mod behavioral;
 pub mod governance;
 pub mod plan;
+pub mod receipt;
 pub mod report;
 pub mod shacl_gate;
 pub mod shapes;
@@ -17,12 +18,18 @@ use grafr_core::daemon::server::WorktreeIndexer;
 use grafr_core::store::GrafrStore;
 use grafr_kernel::governance::evaluate_three_stage_verdict;
 
-use crate::behavioral::evaluate_behavioral_gate_with_governance;
+use crate::behavioral::{BehavioralGateContext, evaluate_behavioral_gate_with_context};
 use crate::governance::evaluate_governance_integrity;
-use crate::report::{
-    BehavioralGateReport, SemanticGateReport, VerificationOptions, VerificationReport, VerifyError,
+use crate::plan::{
+    evaluate_change_plan_with_context, extract_required_test_commands, summarize_test_evidence,
 };
-use crate::shacl_gate::evaluate_semantic_gate_with_backend;
+use crate::report::{
+    BehavioralGateReport, EdgeConfidenceSummary, SemanticGateReport, TestEvidenceSummary,
+    VerificationMode, VerificationOptions, VerificationReport, VerifyError,
+};
+use crate::shacl_gate::{
+    execute_prepared_semantic_gate, prepare_semantic_gate_inputs_with_options,
+};
 
 /// Execution target allowing the Three-Stage Verification Oracle to run either
 /// out-of-process over `.grafr/daemon.sock` (`grafr verify` CLI) or directly in-process
@@ -62,6 +69,13 @@ pub fn verify_worktree_with_backend(
     backend: &VerifyBackend<'_>,
     options: &VerificationOptions,
 ) -> Result<VerificationReport, VerifyError> {
+    if options.ci && options.mode == VerificationMode::Fast {
+        return Err(VerifyError::InvalidMode(
+            "--ci cannot be combined with --mode fast (CI verification must run Behavioral Gate checks)"
+                .to_string(),
+        ));
+    }
+
     let canonical_root =
         fs::canonicalize(worktree_root).unwrap_or_else(|_| worktree_root.to_path_buf());
     let grafr_dir = canonical_root.join(".grafr");
@@ -71,7 +85,7 @@ pub fn verify_worktree_with_backend(
         ));
     }
 
-    // Stage 1: Governance Artifact integrity check against `baseline` (`HEAD` by default).
+    // Stage 1: Governance Artifact integrity & Scope Fence check against `baseline`.
     let governance = evaluate_governance_integrity(
         &canonical_root,
         &options.baseline,
@@ -95,12 +109,7 @@ pub fn verify_worktree_with_backend(
     };
 
     // Stage 2: Semantic Gate (Change Plan convergence + SHACL Architectural Invariants).
-    let semantic_res = evaluate_semantic_gate_with_backend(
-        &canonical_root,
-        backend,
-        options.include_heuristic,
-        options.extra_actual_ttl.as_deref(),
-    );
+    let prepared_res = prepare_semantic_gate_inputs_with_options(&canonical_root, backend, options);
 
     if let VerifyBackend::Daemon { client, .. } = backend
         && options.ci
@@ -109,23 +118,65 @@ pub fn verify_worktree_with_backend(
         let _ = client.stop_no_spawn();
     }
 
-    let semantic_gate = semantic_res?;
+    let mut prepared = prepared_res?;
+    let desired_triples = std::mem::take(&mut prepared.desired_triples);
+    let actual_triples = std::mem::take(&mut prepared.actual_triples);
+    let semantic_triples = std::mem::take(&mut prepared.semantic_triples);
+    let mut plan_eval_ctx = std::mem::take(&mut prepared.plan_eval_context);
 
-    // Stage 3: Behavioral Gate (explicit configured commands gated on human trust ledger).
-    let behavioral_gate =
-        evaluate_behavioral_gate_with_governance(&canonical_root, governance.passed)?;
+    let mut semantic_gate = execute_prepared_semantic_gate(prepared)?;
+    let required_test_commands = extract_required_test_commands(&desired_triples);
+
+    // Stage 3: Behavioral Gate (explicit configured commands + trusted `gr:requiredTestCommand`).
+    let beh_ctx = BehavioralGateContext {
+        mode: options.mode,
+        baseline: &options.baseline,
+        actual_triples: &actual_triples,
+        required_test_commands: &required_test_commands,
+    };
+    let (behavioral_gate, plan_cmd_results) =
+        evaluate_behavioral_gate_with_context(&canonical_root, governance.passed, &beh_ctx)?;
+
+    // Reconcile Stage 3 `gr:requiredTestCommand` outcomes back onto `RequireTest` /
+    // `AcceptanceCriterion` / `IntentSpec` plan operations when Stage 3 was eligible to run.
+    if options.mode != VerificationMode::Fast && !required_test_commands.is_empty() {
+        plan_eval_ctx.check_test_commands = true;
+        plan_eval_ctx.command_results = plan_cmd_results;
+        let updated_plan = evaluate_change_plan_with_context(
+            &desired_triples,
+            &actual_triples,
+            &semantic_triples,
+            options.include_heuristic,
+            &plan_eval_ctx,
+        );
+        semantic_gate.test_evidence_summary = summarize_test_evidence(&updated_plan);
+        semantic_gate.unsatisfied_plan_operations = updated_plan
+            .operations
+            .into_iter()
+            .filter(|op| !op.satisfied)
+            .collect();
+        semantic_gate.passed = semantic_gate.violations.is_empty()
+            && semantic_gate.unsatisfied_plan_operations.is_empty();
+    }
 
     let passed = evaluate_three_stage_verdict(
         governance.passed,
         semantic_gate.passed,
         behavioral_gate.passed,
     );
+    let scope_fence_passed = governance.scope_fence_passed();
+    let test_evidence_summary = semantic_gate.test_evidence_summary.clone();
+    let edge_confidence_summary = semantic_gate.edge_confidence_summary.clone();
 
     Ok(VerificationReport {
         passed,
         worktree: canonical_root,
         baseline: options.baseline.clone(),
         include_heuristic: options.include_heuristic,
+        mode: options.mode,
+        scope_fence_passed,
+        test_evidence_summary,
+        edge_confidence_summary,
         governance,
         semantic_gate,
         behavioral_gate,
@@ -137,11 +188,16 @@ pub fn skipped_report_on_governance_failure(
     options: &VerificationOptions,
     governance: crate::report::GovernanceReport,
 ) -> VerificationReport {
+    let scope_fence_passed = governance.scope_fence_passed();
     VerificationReport {
         passed: false,
         worktree: canonical_root,
         baseline: options.baseline.clone(),
         include_heuristic: options.include_heuristic,
+        mode: options.mode,
+        scope_fence_passed,
+        test_evidence_summary: TestEvidenceSummary::default(),
+        edge_confidence_summary: EdgeConfidenceSummary::default(),
         governance,
         semantic_gate: SemanticGateReport {
             passed: false,
@@ -152,6 +208,8 @@ pub fn skipped_report_on_governance_failure(
             change_plan_operations: 0,
             unsatisfied_plan_operations: Vec::new(),
             violations: Vec::new(),
+            test_evidence_summary: TestEvidenceSummary::default(),
+            edge_confidence_summary: EdgeConfidenceSummary::default(),
         },
         behavioral_gate: BehavioralGateReport {
             passed: false,

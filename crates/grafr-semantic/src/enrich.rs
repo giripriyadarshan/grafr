@@ -17,7 +17,7 @@ use grafr_core::iri::{
 };
 use grafr_core::rdf::cmp_triples;
 use grafr_kernel::curation::{
-    CurationState, can_automation_modify_binding, can_automation_modify_concept,
+    CurationState, DriftState, can_automation_modify_concept, can_enrichment_modify_binding,
 };
 use grafr_kernel::enrichment_guard::{
     EnrichmentPolicyDecision, EnrichmentProviderKind, EnrichmentSurface, evaluate_enrichment_policy,
@@ -48,6 +48,8 @@ pub struct EnrichOptions {
     pub surface: EnrichmentSurface,
     pub module_prefix: Option<String>,
     pub drifted_only: bool,
+    #[serde(default)]
+    pub refresh_curated: bool,
     #[serde(default)]
     pub unmapped_only: bool,
     #[serde(default)]
@@ -106,6 +108,8 @@ pub struct EnrichReport {
     #[serde(default)]
     pub skipped_test_entities: usize,
     #[serde(default)]
+    pub skipped_curated_entities: usize,
+    #[serde(default)]
     pub dropped_invalid_bindings: usize,
     #[serde(default)]
     pub two_pass_taxonomy_used: bool,
@@ -124,6 +128,7 @@ struct PreparedEnrichmentSlice {
     vocab_triples: Vec<Triple>,
     semantic_triples: Vec<Triple>,
     skipped_test_entities: usize,
+    skipped_curated_entities: usize,
 }
 
 /// Resolves `.grafr/config.toml` (enforcing secret hygiene), computes upfront `--dry-run`
@@ -160,6 +165,11 @@ pub async fn run_enrichment_with_progress(
     if options.drifted_only && options.unmapped_only {
         return Err(SemanticError::InvalidInput(
             "`--drifted-only` and `--unmapped-only` cannot be combined".to_string(),
+        ));
+    }
+    if options.refresh_curated && !options.drifted_only {
+        return Err(SemanticError::InvalidInput(
+            "`--refresh-curated` requires `--drifted-only`".to_string(),
         ));
     }
 
@@ -326,6 +336,8 @@ pub async fn run_enrichment_with_progress(
 
     let slice = prepare_enrichment_slice(worktree_root, backend, options)?;
     let skipped_test_entities = slice.skipped_test_entities;
+    let skipped_curated_entities = slice.skipped_curated_entities;
+    let allow_drifted_curated_refresh = options.drifted_only && options.refresh_curated;
     let entities_count = slice.request.entities.len();
     let existing_concepts_count = slice.request.existing_concepts.len();
     let effective_batch_size = options
@@ -397,6 +409,7 @@ pub async fn run_enrichment_with_progress(
             batches_count,
             unbound_entities_remaining,
             skipped_test_entities,
+            skipped_curated_entities,
             dropped_invalid_bindings: 0,
             two_pass_taxonomy_used: use_two_pass,
             proposed_concepts_written: 0,
@@ -471,6 +484,7 @@ pub async fn run_enrichment_with_progress(
             &[],
             &agent_iri,
             true,
+            false,
         );
         backend
             .commit_vocabulary_and_semantic(&outcome.vocab_triples, &outcome.semantic_triples)?;
@@ -506,6 +520,7 @@ pub async fn run_enrichment_with_progress(
                 &response.proposed_bindings,
                 &agent_iri,
                 false,
+                allow_drifted_curated_refresh,
             );
             backend.commit_vocabulary_and_semantic(
                 &outcome.vocab_triples,
@@ -587,6 +602,7 @@ pub async fn run_enrichment_with_progress(
                 &response.proposed_bindings,
                 &agent_iri,
                 preserve_existing_inferred,
+                allow_drifted_curated_refresh,
             );
             backend.commit_vocabulary_and_semantic(
                 &outcome.vocab_triples,
@@ -626,6 +642,7 @@ pub async fn run_enrichment_with_progress(
         batches_count,
         unbound_entities_remaining,
         skipped_test_entities,
+        skipped_curated_entities,
         dropped_invalid_bindings,
         two_pass_taxonomy_used,
         proposed_concepts_written: concepts_written,
@@ -653,7 +670,7 @@ pub fn propose_inferred_semantic_bindings(
     let actual_triples = backend.fetch_graph_triples(GraphKind::Actual)?;
 
     let existing_concepts = parse_existing_domain_concepts(&vocab_triples);
-    let (_, all_actual_fingerprints) = parse_actual_enrichment_entities(&actual_triples);
+    let (_, all_actual_fingerprints, _) = parse_actual_enrichment_entities(&actual_triples);
 
     let synthetic_resp = EnrichmentResponse {
         proposed_concepts: proposed_concepts.to_vec(),
@@ -784,7 +801,8 @@ fn prepare_enrichment_slice(
     let actual_triples = backend.fetch_graph_triples(GraphKind::Actual)?;
 
     let existing_concepts = parse_existing_domain_concepts(&vocab_triples);
-    let (mut entities, all_actual_fingerprints) = parse_actual_enrichment_entities(&actual_triples);
+    let (mut entities, all_actual_fingerprints, test_entity_iris) =
+        parse_actual_enrichment_entities(&actual_triples);
 
     if let Some(ref raw_prefix) = options.module_prefix {
         let prefix = normalize_repo_path(raw_prefix.trim());
@@ -801,7 +819,9 @@ fn prepare_enrichment_slice(
         .is_some_and(is_test_or_fixture_path);
     if !options.include_tests && !explicit_test_scope {
         let before = entities.len();
-        entities.retain(|e| !is_test_or_fixture_path(&e.repo_path));
+        entities.retain(|e| {
+            !test_entity_iris.contains(&e.entity_iri) && !is_test_or_fixture_path(&e.repo_path)
+        });
         skipped_test_entities = before.saturating_sub(entities.len());
     }
 
@@ -818,6 +838,20 @@ fn prepare_enrichment_slice(
         });
     }
 
+    let (verified_curated, drifted_curated) = collect_entity_curated_drift_sets(&semantic_triples);
+    let allow_drifted_curated_refresh = options.drifted_only && options.refresh_curated;
+    let before_curated_filter = entities.len();
+    entities.retain(|e| {
+        can_enrichment_modify_binding(
+            None,
+            None,
+            verified_curated.contains(&e.entity_iri),
+            drifted_curated.contains(&e.entity_iri),
+            allow_drifted_curated_refresh,
+        )
+    });
+    let skipped_curated_entities = before_curated_filter.saturating_sub(entities.len());
+
     Ok(PreparedEnrichmentSlice {
         request: EnrichmentRequest {
             existing_concepts,
@@ -827,46 +861,14 @@ fn prepare_enrichment_slice(
         vocab_triples,
         semantic_triples,
         skipped_test_entities,
+        skipped_curated_entities,
     })
 }
 
 /// Returns `true` when `repo_path` points to a test suite, fixture, mock, benchmark, or example
 /// file so default enrichment maps the actual product architecture rather than test noise.
 pub fn is_test_or_fixture_path(repo_path: &str) -> bool {
-    let norm = normalize_repo_path(repo_path).to_ascii_lowercase();
-    let segments: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
-    if segments.iter().any(|seg| {
-        matches!(
-            *seg,
-            "tests"
-                | "test"
-                | "__tests__"
-                | "fixtures"
-                | "fixture"
-                | "testdata"
-                | "benches"
-                | "examples"
-                | "mocks"
-                | "__mocks__"
-        )
-    }) {
-        return true;
-    }
-    let Some(file_name) = segments.last().copied() else {
-        return false;
-    };
-    file_name.ends_with("_test.rs")
-        || file_name.ends_with("_test.py")
-        || (file_name.starts_with("test_") && file_name.ends_with(".py"))
-        || file_name.ends_with(".test.ts")
-        || file_name.ends_with(".test.tsx")
-        || file_name.ends_with(".test.js")
-        || file_name.ends_with(".test.jsx")
-        || file_name.ends_with(".spec.ts")
-        || file_name.ends_with(".spec.tsx")
-        || file_name.ends_with(".spec.js")
-        || file_name.ends_with(".spec.jsx")
-        || file_name.starts_with("test-setup.")
+    grafr_extract::walk::is_test_or_fixture_path(repo_path)
 }
 
 fn build_taxonomy_overview_request(
@@ -1012,6 +1014,64 @@ pub fn partition_enrichment_batches(
     batches
 }
 
+fn collect_entity_curated_drift_sets(
+    semantic_triples: &[Triple],
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let curation_state_pred = format!("{GR_NAMESPACE}curationState");
+    let drift_state_pred = format!("{GR_NAMESPACE}driftState");
+    let subject_entity_pred = format!("{GR_NAMESPACE}subjectEntity");
+
+    let mut binding_curation: BTreeMap<String, CurationState> = BTreeMap::new();
+    let mut binding_drift: BTreeMap<String, DriftState> = BTreeMap::new();
+    let mut binding_subject: BTreeMap<String, String> = BTreeMap::new();
+
+    for t in semantic_triples {
+        let NamedOrBlankNode::NamedNode(s) = &t.subject else {
+            continue;
+        };
+        let p = t.predicate.as_str();
+        if p == curation_state_pred {
+            if let Term::Literal(lit) = &t.object
+                && let Some(state) = CurationState::parse(lit.value())
+            {
+                binding_curation
+                    .entry(s.as_str().to_string())
+                    .and_modify(|cur| {
+                        if state == CurationState::Curated {
+                            *cur = state;
+                        }
+                    })
+                    .or_insert(state);
+            }
+        } else if p == drift_state_pred {
+            if let Term::Literal(lit) = &t.object
+                && let Some(drift) = DriftState::parse(lit.value())
+            {
+                binding_drift.insert(s.as_str().to_string(), drift);
+            }
+        } else if p == subject_entity_pred
+            && let Term::NamedNode(o) = &t.object
+        {
+            binding_subject.insert(s.as_str().to_string(), o.as_str().to_string());
+        }
+    }
+
+    let mut verified_curated_entities = BTreeSet::new();
+    let mut drifted_curated_entities = BTreeSet::new();
+    for (b_iri, state) in &binding_curation {
+        if *state == CurationState::Curated
+            && let Some(ent_iri) = binding_subject.get(b_iri)
+        {
+            if binding_drift.get(b_iri).copied() == Some(DriftState::Drifted) {
+                drifted_curated_entities.insert(ent_iri.clone());
+            } else {
+                verified_curated_entities.insert(ent_iri.clone());
+            }
+        }
+    }
+    (verified_curated_entities, drifted_curated_entities)
+}
+
 fn collect_drifted_subject_entities(semantic_triples: &[Triple]) -> BTreeSet<String> {
     let subject_pred = format!("{GR_NAMESPACE}subjectEntity");
     let drift_pred = format!("{GR_NAMESPACE}driftState");
@@ -1043,7 +1103,11 @@ fn collect_drifted_subject_entities(semantic_triples: &[Triple]) -> BTreeSet<Str
 
 fn parse_actual_enrichment_entities(
     actual_triples: &[Triple],
-) -> (Vec<EnrichmentEntityInput>, BTreeMap<String, String>) {
+) -> (
+    Vec<EnrichmentEntityInput>,
+    BTreeMap<String, String>,
+    BTreeSet<String>,
+) {
     let code_entity_cls = format!("{GR_NAMESPACE}CodeEntity");
     let module_cls = format!("{GR_NAMESPACE}Module");
     let type_cls = format!("{GR_NAMESPACE}TypeDefinition");
@@ -1057,6 +1121,7 @@ fn parse_actual_enrichment_entities(
     let signature_pred = format!("{GR_NAMESPACE}signature");
     let doc_summary_pred = format!("{GR_NAMESPACE}docSummary");
     let fp_pred = format!("{GR_NAMESPACE}interfaceFingerprint");
+    let is_test_pred = format!("{GR_NAMESPACE}isTestEntity");
     let rel_source_pred = format!("{GR_NAMESPACE}relationSource");
     let rel_target_pred = format!("{GR_NAMESPACE}relationTarget");
     let rel_kind_pred = format!("{GR_NAMESPACE}relationKind");
@@ -1065,6 +1130,7 @@ fn parse_actual_enrichment_entities(
     #[derive(Default)]
     struct RawEnt {
         is_code_entity: bool,
+        is_test_entity: bool,
         types: BTreeSet<String>,
         repo_path: String,
         qualified_name: String,
@@ -1127,6 +1193,10 @@ fn parse_actual_enrichment_entities(
             if let Term::Literal(lit) = &t.object {
                 ents.entry(s).or_default().fp = lit.value().to_string();
             }
+        } else if p == is_test_pred {
+            if let Term::Literal(lit) = &t.object {
+                ents.entry(s).or_default().is_test_entity = lit.value() == "true";
+            }
         } else if p == rel_source_pred {
             if let Term::NamedNode(o) = &t.object {
                 rels.entry(s).or_default().src = Some(o.as_str().to_string());
@@ -1164,6 +1234,7 @@ fn parse_actual_enrichment_entities(
     }
 
     let mut all_fps = BTreeMap::new();
+    let mut test_entity_iris = BTreeSet::new();
     let mut non_module_inputs = Vec::new();
     let mut module_inputs = Vec::new();
     let mut files_with_symbols = BTreeSet::new();
@@ -1173,6 +1244,9 @@ fn parse_actual_enrichment_entities(
             continue;
         }
         all_fps.insert(iri.clone(), raw.fp.clone());
+        if raw.is_test_entity {
+            test_entity_iris.insert(iri.clone());
+        }
 
         let is_module = raw.types.contains(&module_cls);
         let entity_kind = if raw.types.contains(&endpoint_cls) {
@@ -1217,7 +1291,7 @@ fn parse_actual_enrichment_entities(
     }
 
     non_module_inputs.sort_by(|a, b| a.entity_iri.cmp(&b.entity_iri));
-    (non_module_inputs, all_fps)
+    (non_module_inputs, all_fps, test_entity_iris)
 }
 
 fn validate_enrichment_response(
@@ -1354,9 +1428,11 @@ pub fn apply_inferred_proposals_to_triples(
         proposed_bindings,
         attributed_to,
         false,
+        false,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_inferred_proposals_to_triples_with_options(
     vocab_triples: &[Triple],
     semantic_triples: &[Triple],
@@ -1365,8 +1441,10 @@ fn apply_inferred_proposals_to_triples_with_options(
     proposed_bindings: &[SemanticBindingProposal],
     attributed_to: &NamedNode,
     preserve_existing_inferred_concepts: bool,
+    allow_drifted_curated_refresh: bool,
 ) -> AppliedTriplesOutcome {
     let curation_state_pred = format!("{GR_NAMESPACE}curationState");
+    let drift_state_pred = format!("{GR_NAMESPACE}driftState");
     let subject_entity_pred = format!("{GR_NAMESPACE}subjectEntity");
     let bound_concept_pred = format!("{GR_NAMESPACE}boundConcept");
     let impl_concept_pred = format!("{GR_NAMESPACE}implementsConcept");
@@ -1499,8 +1577,9 @@ fn apply_inferred_proposals_to_triples_with_options(
     out_vocab.sort_by(cmp_triples);
     out_vocab.dedup();
 
-    // 2. Identify all `"curated"` SemanticBindings and the `CodeEntity` IRIs they protect.
+    // 2. Identify all `"curated"` SemanticBindings (verified vs drifted) and the `CodeEntity` IRIs they protect.
     let mut binding_curation: BTreeMap<String, CurationState> = BTreeMap::new();
+    let mut binding_drift: BTreeMap<String, DriftState> = BTreeMap::new();
     let mut binding_subject: BTreeMap<String, String> = BTreeMap::new();
     let mut binding_concept: BTreeMap<String, String> = BTreeMap::new();
 
@@ -1522,6 +1601,12 @@ fn apply_inferred_proposals_to_triples_with_options(
                     })
                     .or_insert(state);
             }
+        } else if p == drift_state_pred {
+            if let Term::Literal(lit) = &t.object
+                && let Some(drift) = DriftState::parse(lit.value())
+            {
+                binding_drift.insert(s.as_str().to_string(), drift);
+            }
         } else if p == subject_entity_pred {
             if let Term::NamedNode(o) = &t.object {
                 binding_subject.insert(s.as_str().to_string(), o.as_str().to_string());
@@ -1533,12 +1618,17 @@ fn apply_inferred_proposals_to_triples_with_options(
         }
     }
 
-    let mut curated_entity_iris: BTreeSet<String> = BTreeSet::new();
+    let mut verified_curated_entities: BTreeSet<String> = BTreeSet::new();
+    let mut drifted_curated_entities: BTreeSet<String> = BTreeSet::new();
     for (b_iri, state) in &binding_curation {
         if *state == CurationState::Curated
             && let Some(ent_iri) = binding_subject.get(b_iri)
         {
-            curated_entity_iris.insert(ent_iri.clone());
+            if binding_drift.get(b_iri).copied() == Some(DriftState::Drifted) {
+                drifted_curated_entities.insert(ent_iri.clone());
+            } else {
+                verified_curated_entities.insert(ent_iri.clone());
+            }
         }
     }
 
@@ -1552,9 +1642,12 @@ fn apply_inferred_proposals_to_triples_with_options(
         let concept_node = normalize_concept_ref(&proposal.concept_slug);
         let binding_node = semantic_binding_iri(ent_iri, concept_node.as_str());
 
-        if !can_automation_modify_binding(
+        if !can_enrichment_modify_binding(
             binding_curation.get(binding_node.as_str()).copied(),
-            curated_entity_iris.contains(ent_iri),
+            binding_drift.get(binding_node.as_str()).copied(),
+            verified_curated_entities.contains(ent_iri),
+            drifted_curated_entities.contains(ent_iri),
+            allow_drifted_curated_refresh,
         ) {
             skipped_curated_bindings += 1;
             continue;
@@ -1623,16 +1716,19 @@ fn apply_inferred_proposals_to_triples_with_options(
         new_semantic_triples.push(Triple::new(ent_node, p_impl_concept.clone(), concept_node));
     }
 
-    // Remove previous `"inferred"` bindings (and their `gr:implementsConcept` triples) for entities
-    // that just received updated `"inferred"` bindings in this run, preserving all other entities
-    // and strictly preserving all `"curated"` bindings.
+    // Remove previous `"inferred"` bindings (and, when explicitly authorized, replaced `"curated"` + `"drifted"`
+    // bindings) along with their `gr:implementsConcept` triples for entities that just received updated
+    // `"inferred"` bindings in this run, strictly preserving all `"verified"` `"curated"` bindings.
     let mut obsolete_inferred_bindings: BTreeSet<String> = BTreeSet::new();
     let mut obsolete_impl_pairs: BTreeSet<(String, String)> = BTreeSet::new();
     for (b_iri, ent_iri) in &binding_subject {
         if refreshed_entities.contains(ent_iri)
-            && can_automation_modify_binding(
+            && can_enrichment_modify_binding(
                 binding_curation.get(b_iri).copied(),
-                curated_entity_iris.contains(ent_iri),
+                binding_drift.get(b_iri).copied(),
+                verified_curated_entities.contains(ent_iri),
+                drifted_curated_entities.contains(ent_iri),
+                allow_drifted_curated_refresh,
             )
         {
             obsolete_inferred_bindings.insert(b_iri.clone());

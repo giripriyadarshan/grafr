@@ -164,6 +164,8 @@ impl From<PlanMutateRequest> for PlanMutation {
                 target_entity,
                 bound_concept,
                 intent_prompt,
+                required_test_target: None,
+                required_test_command: None,
             }),
             PlanMutateRequest::BindOperation {
                 operation_iri,
@@ -296,6 +298,8 @@ pub struct SemanticEnrichRequest {
     #[serde(default)]
     pub drifted_only: bool,
     #[serde(default)]
+    pub refresh_curated: bool,
+    #[serde(default)]
     pub unmapped_only: bool,
     #[serde(default)]
     pub include_tests: bool,
@@ -363,6 +367,7 @@ pub async fn enrich_semantics(
         surface: EnrichmentSurface::HttpApi,
         module_prefix: req.module_prefix,
         drifted_only: req.drifted_only,
+        refresh_curated: req.refresh_curated,
         unmapped_only: req.unmapped_only,
         include_tests: req.include_tests,
         two_pass: None,
@@ -797,6 +802,8 @@ pub async fn run_verify(
             include_heuristic: req.include_heuristic,
             ci: false,
             extra_actual_ttl: None,
+            mode: grafr_verify::report::VerificationMode::Full,
+            require_bindings: false,
         };
 
         let governance = evaluate_governance_integrity(
@@ -826,6 +833,10 @@ pub async fn run_verify(
                 worktree: root,
                 baseline: options.baseline,
                 include_heuristic: options.include_heuristic,
+                mode: options.mode,
+                scope_fence_passed: true,
+                test_evidence_summary: Default::default(),
+                edge_confidence_summary: Default::default(),
                 governance,
                 semantic_gate,
                 behavioral_gate,

@@ -47,6 +47,10 @@ pub struct EnrichArgs {
     #[arg(long)]
     pub drifted_only: bool,
 
+    /// Allow `--drifted-only` to replace drifted curated bindings with fresh inferred proposals for re-curation
+    #[arg(long)]
+    pub refresh_curated: bool,
+
     /// Enrich only Code Entities that do not yet have any Semantic Binding
     #[arg(long)]
     pub unmapped_only: bool,
@@ -95,6 +99,7 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
         surface: EnrichmentSurface::Cli,
         module_prefix: args.module,
         drifted_only: args.drifted_only,
+        refresh_curated: args.refresh_curated,
         unmapped_only: args.unmapped_only,
         include_tests: args.include_tests,
         two_pass: if args.two_pass { Some(true) } else { None },
@@ -245,8 +250,16 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
         } else {
             String::new()
         };
+        let curated_note = if report.skipped_curated_entities > 0 {
+            format!(
+                ", skipped {} protected curated entities",
+                report.skipped_curated_entities
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "Dry-run enrichment estimate ({} / {}): {} entities{batch_note}{test_note}, {} existing concepts, {} input + {} output = {} tokens, estimated cost ${:.6} USD",
+            "Dry-run enrichment estimate ({} / {}): {} entities{batch_note}{test_note}{curated_note}, {} existing concepts, {} input + {} output = {} tokens, estimated cost ${:.6} USD",
             report.provider,
             report.model,
             report.entities_count,
@@ -256,6 +269,12 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
             report.usage.total_tokens,
             report.estimated_cost_usd
         );
+        if options.drifted_only && report.entities_count == 0 && report.skipped_curated_entities > 0
+        {
+            println!(
+                "All drifted entities are curated and protected. Run `grafr curate promote --all` to re-verify them as-is, or `grafr enrich --drifted-only --refresh-curated` to propose fresh inferred replacements."
+            );
+        }
     } else {
         let batch_note = if report.batches_count > 1 {
             format!(" across {} batches", report.batches_count)
@@ -266,6 +285,14 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
             format!(
                 "; skipped {} test/fixture entities",
                 report.skipped_test_entities
+            )
+        } else {
+            String::new()
+        };
+        let curated_note = if report.skipped_curated_entities > 0 {
+            format!(
+                "; skipped {} protected curated entities",
+                report.skipped_curated_entities
             )
         } else {
             String::new()
@@ -287,7 +314,7 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
             String::new()
         };
         println!(
-            "Enriched {} entities{batch_note} via {} / {} (wrote {} inferred concepts, {} inferred bindings; protected {} curated concepts, {} curated bindings{test_note}{dropped_note}{remaining_note}; {} tokens, ${:.6} USD)",
+            "Enriched {} entities{batch_note} via {} / {} (wrote {} inferred concepts, {} inferred bindings; protected {} curated concepts, {} curated bindings{test_note}{curated_note}{dropped_note}{remaining_note}; {} tokens, ${:.6} USD)",
             report.entities_count,
             report.provider,
             report.model,
@@ -298,6 +325,12 @@ pub fn run(args: EnrichArgs) -> anyhow::Result<()> {
             report.usage.total_tokens,
             report.estimated_cost_usd
         );
+        if options.drifted_only && report.entities_count == 0 && report.skipped_curated_entities > 0
+        {
+            println!(
+                "All drifted entities are curated and protected. Run `grafr curate promote --all` to re-verify them as-is, or `grafr enrich --drifted-only --refresh-curated` to propose fresh inferred replacements."
+            );
+        }
     }
     Ok(())
 }

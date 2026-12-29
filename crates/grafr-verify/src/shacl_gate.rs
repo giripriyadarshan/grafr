@@ -18,8 +18,14 @@ use shacl_rust::validation::dataset::ValidationDataset;
 use shacl_rust::{Path as ShaclPath, PathElement, parse_shapes, sh, validate};
 
 use crate::VerifyBackend;
-use crate::plan::{EvaluatedPlanOperation, evaluate_change_plan_from_triples};
-use crate::report::{SemanticGateReport, ShaclViolation, VerifyError};
+use crate::plan::{
+    EvaluatedPlanOperation, PlanEvalContext, collect_newly_added_public_entities,
+    evaluate_change_plan_with_context, summarize_edge_confidence, summarize_test_evidence,
+};
+use crate::report::{
+    EdgeConfidenceSummary, SemanticGateReport, ShaclViolation, TestEvidenceSummary,
+    VerificationOptions, VerifyError,
+};
 use crate::shapes::collect_shape_ttl_files;
 
 /// Pre-extracted snapshot of graph data and SHACL shapes so callers holding a `Mutex<GrafrStore>`
@@ -33,6 +39,12 @@ pub struct PreparedSemanticGateInputs {
     pub filtered_heuristic_relations: usize,
     pub change_plan_operations: usize,
     pub unsatisfied_plan_operations: Vec<EvaluatedPlanOperation>,
+    pub test_evidence_summary: TestEvidenceSummary,
+    pub edge_confidence_summary: EdgeConfidenceSummary,
+    pub desired_triples: Vec<Triple>,
+    pub actual_triples: Vec<Triple>,
+    pub semantic_triples: Vec<Triple>,
+    pub plan_eval_context: PlanEvalContext,
 }
 
 pub fn evaluate_semantic_gate(
@@ -71,6 +83,20 @@ pub fn prepare_semantic_gate_inputs(
     include_heuristic: bool,
     extra_actual_ttl: Option<&Path>,
 ) -> Result<PreparedSemanticGateInputs, VerifyError> {
+    let options = VerificationOptions {
+        include_heuristic,
+        extra_actual_ttl: extra_actual_ttl.map(Path::to_path_buf),
+        ..VerificationOptions::default()
+    };
+    prepare_semantic_gate_inputs_with_options(worktree_root, backend, &options)
+}
+
+pub fn prepare_semantic_gate_inputs_with_options(
+    worktree_root: &Path,
+    backend: &VerifyBackend<'_>,
+    options: &VerificationOptions,
+) -> Result<PreparedSemanticGateInputs, VerifyError> {
+    let include_heuristic = options.include_heuristic;
     let shapes_dir = worktree_root.join(".grafr/shapes");
     let shape_paths = collect_shape_ttl_files(&shapes_dir)?;
 
@@ -96,7 +122,11 @@ pub fn prepare_semantic_gate_inputs(
         true
     };
 
-    if all_shape_triples.is_empty() && desired_empty_on_disk {
+    if all_shape_triples.is_empty()
+        && desired_empty_on_disk
+        && !options.require_bindings
+        && options.mode != crate::report::VerificationMode::Affected
+    {
         match backend {
             VerifyBackend::Store { store, indexer } => {
                 sync_store_worktree(worktree_root, store, *indexer)?;
@@ -114,6 +144,12 @@ pub fn prepare_semantic_gate_inputs(
             filtered_heuristic_relations: 0,
             change_plan_operations: 0,
             unsatisfied_plan_operations: Vec::new(),
+            test_evidence_summary: TestEvidenceSummary::default(),
+            edge_confidence_summary: EdgeConfidenceSummary::from_counts(0, 0),
+            desired_triples: Vec::new(),
+            actual_triples: Vec::new(),
+            semantic_triples: Vec::new(),
+            plan_eval_context: PlanEvalContext::default(),
         });
     }
 
@@ -139,14 +175,58 @@ pub fn prepare_semantic_gate_inputs(
         }
     };
 
-    if let Some(extra_path) = extra_actual_ttl {
+    if let Some(ref extra_path) = options.extra_actual_ttl {
         let raw = fs::read_to_string(extra_path)?;
         let extra = parse_canonical_turtle(&raw, &extra_path.display().to_string())?;
         actual_triples.extend(extra);
     }
 
-    let plan_status =
-        evaluate_change_plan_from_triples(&desired_triples, &actual_triples, include_heuristic);
+    let req_binding_pred = format!("{GR_NAMESPACE}requireSemanticBinding");
+    let plan_needs_bindings = options.require_bindings
+        || desired_triples.iter().any(|t| {
+            t.predicate.as_str() == req_binding_pred
+                && matches!(&t.object, Term::Literal(l) if l.value().trim().eq_ignore_ascii_case("true"))
+        });
+
+    let newly_added_public_entities = if plan_needs_bindings {
+        collect_newly_added_public_entities(worktree_root, &options.baseline, &actual_triples)
+    } else {
+        BTreeSet::new()
+    };
+
+    let plan_eval_context = PlanEvalContext {
+        require_bindings_override: options.require_bindings,
+        newly_added_public_entities,
+        changed_repo_paths: None,
+        allow_governance_edits: options.allow_governance_edits,
+        check_test_commands: false,
+        command_results: BTreeMap::new(),
+    };
+
+    let plan_status = evaluate_change_plan_with_context(
+        &desired_triples,
+        &actual_triples,
+        &semantic_triples,
+        include_heuristic,
+        &plan_eval_context,
+    );
+    let test_evidence_summary = summarize_test_evidence(&plan_status);
+    let mut focus_entities = BTreeSet::new();
+    for op in &plan_status.operations {
+        for ep in [
+            op.resolved_entity_iri.as_deref(),
+            op.resolved_source_iri.as_deref(),
+            op.resolved_target_iri.as_deref(),
+            op.target_entity.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            focus_entities.insert(ep.to_string());
+        }
+    }
+    let edge_confidence_summary = summarize_edge_confidence(&actual_triples, &focus_entities);
+
     let change_plan_operations = plan_status.total_operations;
     let unsatisfied_plan_operations: Vec<EvaluatedPlanOperation> = plan_status
         .operations
@@ -167,6 +247,12 @@ pub fn prepare_semantic_gate_inputs(
             filtered_heuristic_relations,
             change_plan_operations,
             unsatisfied_plan_operations,
+            test_evidence_summary,
+            edge_confidence_summary,
+            desired_triples,
+            actual_triples,
+            semantic_triples,
+            plan_eval_context,
         });
     }
 
@@ -178,7 +264,7 @@ pub fn prepare_semantic_gate_inputs(
     );
     merged_data_triples.extend(ontology_triples);
     merged_data_triples.extend(vocabulary_triples);
-    merged_data_triples.extend(semantic_triples);
+    merged_data_triples.extend(semantic_triples.clone());
     merged_data_triples.extend(normalized_actual);
 
     let prefixes = canonical_prefixes();
@@ -194,6 +280,12 @@ pub fn prepare_semantic_gate_inputs(
         filtered_heuristic_relations,
         change_plan_operations,
         unsatisfied_plan_operations,
+        test_evidence_summary,
+        edge_confidence_summary,
+        desired_triples,
+        actual_triples,
+        semantic_triples,
+        plan_eval_context,
     })
 }
 
@@ -225,6 +317,8 @@ pub fn execute_prepared_semantic_gate(
         change_plan_operations: prepared.change_plan_operations,
         unsatisfied_plan_operations: prepared.unsatisfied_plan_operations,
         violations,
+        test_evidence_summary: prepared.test_evidence_summary,
+        edge_confidence_summary: prepared.edge_confidence_summary,
     })
 }
 
@@ -322,6 +416,8 @@ pub fn filter_and_normalize_actual_relations(
     let res_conf_pred = format!("{GR_NAMESPACE}resolutionConfidence");
     let depends_on_pred = format!("{GR_NAMESPACE}dependsOn");
     let calls_pred = format!("{GR_NAMESPACE}calls");
+    let implements_pred = format!("{GR_NAMESPACE}implements");
+    let extends_pred = format!("{GR_NAMESPACE}extends");
 
     let mut known_modules = BTreeSet::new();
     let mut external_symbols = BTreeSet::new();
@@ -413,9 +509,15 @@ pub fn filter_and_normalize_actual_relations(
     let mut excluded_relation_iris = BTreeSet::new();
     let mut heuristic_tainted_pairs = BTreeSet::new();
     let mut supported_pairs = BTreeSet::new();
+    let mut heuristic_tainted_implements = BTreeSet::new();
+    let mut supported_implements = BTreeSet::new();
+    let mut heuristic_tainted_extends = BTreeSet::new();
+    let mut supported_extends = BTreeSet::new();
     let mut materialized_triples = Vec::new();
     let depends_on_node = gr_node("dependsOn");
     let calls_node = gr_node("calls");
+    let implements_node = gr_node("implements");
+    let extends_node = gr_node("extends");
 
     let mut filtered_heuristic_count = 0usize;
 
@@ -430,6 +532,12 @@ pub fn filter_and_normalize_actual_relations(
             excluded_relation_iris.insert(rel_iri.clone());
             if let (Some(src), Some(dst)) = (&rel.source, &rel.target) {
                 heuristic_tainted_pairs.insert((src.clone(), dst.clone()));
+                if kind_is_implements(rel.kind.as_deref()) {
+                    heuristic_tainted_implements.insert((src.clone(), dst.clone()));
+                }
+                if kind_is_extends(rel.kind.as_deref()) {
+                    heuristic_tainted_extends.insert((src.clone(), dst.clone()));
+                }
                 if let Some(mod_src) = resolve_enclosing_module(src) {
                     if let Some(mod_dst) = resolve_enclosing_module(dst)
                         && mod_src != mod_dst
@@ -456,8 +564,22 @@ pub fn filter_and_normalize_actual_relations(
             ));
             if kind_is_calls(rel.kind.as_deref()) {
                 materialized_triples.push(Triple::new(
-                    src_node,
+                    src_node.clone(),
                     calls_node.clone(),
+                    dst_node.clone(),
+                ));
+            } else if kind_is_implements(rel.kind.as_deref()) {
+                supported_implements.insert((src.clone(), dst.clone()));
+                materialized_triples.push(Triple::new(
+                    src_node.clone(),
+                    implements_node.clone(),
+                    dst_node.clone(),
+                ));
+            } else if kind_is_extends(rel.kind.as_deref()) {
+                supported_extends.insert((src.clone(), dst.clone()));
+                materialized_triples.push(Triple::new(
+                    src_node,
+                    extends_node.clone(),
                     dst_node.clone(),
                 ));
             }
@@ -502,7 +624,31 @@ pub fn filter_and_normalize_actual_relations(
         }
 
         let pred = t.predicate.as_str();
-        if (pred == depends_on_pred || pred == calls_pred)
+        if pred == implements_pred
+            && let (NamedOrBlankNode::NamedNode(subj), Term::NamedNode(obj)) =
+                (&t.subject, &t.object)
+        {
+            let pair = (subj.as_str().to_string(), obj.as_str().to_string());
+            if !should_retain_direct_relation(
+                include_heuristic,
+                heuristic_tainted_implements.contains(&pair),
+                supported_implements.contains(&pair),
+            ) {
+                continue;
+            }
+        } else if pred == extends_pred
+            && let (NamedOrBlankNode::NamedNode(subj), Term::NamedNode(obj)) =
+                (&t.subject, &t.object)
+        {
+            let pair = (subj.as_str().to_string(), obj.as_str().to_string());
+            if !should_retain_direct_relation(
+                include_heuristic,
+                heuristic_tainted_extends.contains(&pair),
+                supported_extends.contains(&pair),
+            ) {
+                continue;
+            }
+        } else if (pred == depends_on_pred || pred == calls_pred)
             && let (NamedOrBlankNode::NamedNode(subj), Term::NamedNode(obj)) =
                 (&t.subject, &t.object)
         {
@@ -569,6 +715,20 @@ fn kind_is_calls(kind: Option<&str>) -> bool {
     kind.is_some_and(|k| {
         let trimmed = k.trim();
         trimmed.eq_ignore_ascii_case("calls") || trimmed.ends_with("#calls")
+    })
+}
+
+fn kind_is_implements(kind: Option<&str>) -> bool {
+    kind.is_some_and(|k| {
+        let trimmed = k.trim();
+        trimmed.eq_ignore_ascii_case("implements") || trimmed.ends_with("#implements")
+    })
+}
+
+fn kind_is_extends(kind: Option<&str>) -> bool {
+    kind.is_some_and(|k| {
+        let trimmed = k.trim();
+        trimmed.eq_ignore_ascii_case("extends") || trimmed.ends_with("#extends")
     })
 }
 
@@ -918,5 +1078,45 @@ gr:ErrorLabelProp a sh:PropertyShape ;
         let from_triples = run_shacl_validation_triples(data_triples, shape_triples)
             .expect("triple SHACL validation");
         assert_eq!(from_triples, from_ttl);
+    }
+
+    #[test]
+    fn filters_heuristic_implements_and_extends_edges_by_default() {
+        let raw = r#"@prefix gr: <https://grafr.dev/ontology/core#> .
+<urn:grafr:entity:src/a.rs#Impl> a gr:TypeDefinition ;
+    gr:implements <urn:grafr:entity:src/iface.rs#Trait> ;
+    gr:extends <urn:grafr:entity:src/base.rs#Base> .
+
+<urn:grafr:relation:r_impl_heur> a gr:StructuralRelation ;
+    gr:relationSource <urn:grafr:entity:src/a.rs#Impl> ;
+    gr:relationTarget <urn:grafr:entity:src/iface.rs#Trait> ;
+    gr:relationKind "implements" ;
+    gr:resolutionConfidence "heuristic" .
+
+<urn:grafr:relation:r_ext_res> a gr:StructuralRelation ;
+    gr:relationSource <urn:grafr:entity:src/a.rs#Impl> ;
+    gr:relationTarget <urn:grafr:entity:src/base.rs#Base> ;
+    gr:relationKind "extends" ;
+    gr:resolutionConfidence "resolved" .
+"#;
+        let triples = parse_canonical_turtle(raw, "inherit").expect("parse");
+        let (filtered, count) = filter_and_normalize_actual_relations(&triples, false);
+        assert_eq!(count, 1);
+
+        let impl_pred = format!("{GR_NAMESPACE}implements");
+        let ext_pred = format!("{GR_NAMESPACE}extends");
+        assert!(
+            !filtered.iter().any(|t| t.predicate.as_str() == impl_pred),
+            "heuristic gr:implements must be stripped when include_heuristic=false"
+        );
+        assert!(
+            filtered.iter().any(|t| t.predicate.as_str() == ext_pred),
+            "resolved gr:extends must be retained"
+        );
+
+        let (included, count_inc) = filter_and_normalize_actual_relations(&triples, true);
+        assert_eq!(count_inc, 0);
+        assert!(included.iter().any(|t| t.predicate.as_str() == impl_pred));
+        assert!(included.iter().any(|t| t.predicate.as_str() == ext_pred));
     }
 }

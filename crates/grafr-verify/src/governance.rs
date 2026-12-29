@@ -15,11 +15,15 @@ use std::process::Command;
 use grafr_core::iri::{DESIRED_GRAPH_IRI, GR_NAMESPACE, RDF_TYPE_IRI, canonical_prefixes};
 use grafr_core::rdf::{RdfError, cmp_quads, parse_canonical_trig, serialize_canonical_trig};
 use grafr_kernel::governance::{
-    DesiredDeltaRejection, QuadRefView, is_valid_realized_by_binding,
-    verify_desired_plan_quads_delta,
+    DesiredDeltaRejection, QuadRefView, is_non_governance_staging_path,
+    is_valid_realized_by_binding, verify_desired_plan_quads_delta,
 };
-use oxrdf::{GraphName, NamedOrBlankNode, Quad, Term};
+use grafr_kernel::scope_fence::{
+    ScopeFenceDecision, ScopeFencePolicy, evaluate_scope_fence_path, normalize_fence_path,
+};
+use oxrdf::{GraphName, NamedOrBlankNode, Quad, Term, Triple};
 
+use crate::plan::{ActiveScopeFence, extract_scope_fences_from_triples};
 use crate::report::{GovernanceReport, GovernanceViolation, GovernanceViolationKind, VerifyError};
 
 const PROTECTED_SINGLE_FILES: [&str; 3] = [
@@ -87,6 +91,7 @@ pub fn evaluate_governance_integrity(
 
     let mut violations = Vec::new();
     let mut authorized_realized_by_count = 0usize;
+    let mut baseline_desired_bytes: Option<Vec<u8>> = None;
 
     for rel_path in all_paths {
         let in_base = baseline_paths.contains(&rel_path);
@@ -113,6 +118,9 @@ pub fn evaluate_governance_integrity(
             }
             (true, true) => {
                 let base_bytes = read_git_blob(worktree_root, &resolved_rev, &rel_path)?;
+                if rel_path == ".grafr/desired.trig" {
+                    baseline_desired_bytes = Some(base_bytes.clone());
+                }
                 let work_bytes = fs::read(worktree_root.join(&rel_path))?;
 
                 if base_bytes == work_bytes {
@@ -137,6 +145,28 @@ pub fn evaluate_governance_integrity(
                 }
             }
             (false, false) => {}
+        }
+    }
+
+    // Enforce active `gr:ScopeFence` operations read strictly from baseline `.grafr/desired.trig`.
+    if !allow_governance_edits
+        && let Some(ref base_bytes) = baseline_desired_bytes
+        && let Ok(base_raw) = std::str::from_utf8(base_bytes)
+        && let Ok(base_quads) = parse_canonical_trig(base_raw, "baseline .grafr/desired.trig")
+    {
+        let base_triples: Vec<Triple> = base_quads
+            .into_iter()
+            .map(|q| Triple::new(q.subject, q.predicate, q.object))
+            .collect();
+        let fences = extract_scope_fences_from_triples(&base_triples);
+        if !fences.is_empty() {
+            enforce_scope_fences(
+                worktree_root,
+                Some(&resolved_rev),
+                false,
+                &fences,
+                &mut violations,
+            )?;
         }
     }
 
@@ -295,12 +325,36 @@ fn evaluate_blake3_governance_baseline(
         };
 
     if actual_hash.eq_ignore_ascii_case(baseline) {
+        let mut violations = Vec::new();
+        if !allow_governance_edits {
+            let desired_path = worktree_root.join(".grafr/desired.trig");
+            if desired_path.is_file()
+                && let Ok(raw) = fs::read_to_string(&desired_path)
+                && let Ok(quads) = parse_canonical_trig(&raw, ".grafr/desired.trig")
+            {
+                let triples: Vec<Triple> = quads
+                    .into_iter()
+                    .map(|q| Triple::new(q.subject, q.predicate, q.object))
+                    .collect();
+                let fences = extract_scope_fences_from_triples(&triples);
+                if !fences.is_empty() {
+                    let head_rev = resolve_git_commit(worktree_root, "HEAD").ok();
+                    enforce_scope_fences(
+                        worktree_root,
+                        head_rev.as_deref(),
+                        true,
+                        &fences,
+                        &mut violations,
+                    )?;
+                }
+            }
+        }
         return Ok(GovernanceReport {
-            passed: true,
+            passed: allow_governance_edits || violations.is_empty(),
             baseline: baseline.to_string(),
             allow_governance_edits,
             authorized_realized_by_count,
-            violations: Vec::new(),
+            violations,
         });
     }
 
@@ -522,4 +576,161 @@ fn read_git_blob(
         ))));
     }
     Ok(output.stdout)
+}
+
+/// Collects working-tree modified, added, deleted, and untracked non-ignored repository-relative
+/// paths relative to `rev` (or `HEAD` / staged index when `rev` is `None`).
+pub fn collect_working_tree_changed_paths(
+    worktree_root: &Path,
+    rev: Option<&str>,
+) -> Result<BTreeSet<String>, VerifyError> {
+    let mut changed = BTreeSet::new();
+
+    let resolved_rev = match rev {
+        Some(r) if !r.starts_with("blake3:") => resolve_git_commit(worktree_root, r).ok(),
+        _ => resolve_git_commit(worktree_root, "HEAD").ok(),
+    };
+
+    let diff_out = if let Some(ref sha) = resolved_rev {
+        Command::new("git")
+            .current_dir(worktree_root)
+            .args(["diff", "--name-only", sha])
+            .output()?
+    } else {
+        Command::new("git")
+            .current_dir(worktree_root)
+            .args(["diff", "--name-only", "--cached"])
+            .output()?
+    };
+    if diff_out.status.success() {
+        for line in String::from_utf8_lossy(&diff_out.stdout).lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                changed.insert(trimmed.replace('\\', "/"));
+            }
+        }
+    }
+
+    let untracked_out = Command::new("git")
+        .current_dir(worktree_root)
+        .args(["ls-files", "--others", "--exclude-standard"])
+        .output()?;
+    if untracked_out.status.success() {
+        for line in String::from_utf8_lossy(&untracked_out.stdout).lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                changed.insert(trimmed.replace('\\', "/"));
+            }
+        }
+    }
+
+    Ok(changed)
+}
+
+fn is_scope_fence_exempt_path(norm_path: &str, is_blake3_baseline: bool) -> bool {
+    if norm_path == ".grafr/vocabulary.ttl"
+        || norm_path == ".grafr/desired.trig"
+        || (norm_path.starts_with(".grafr/semantic/") && norm_path.ends_with(".trig"))
+        || is_non_governance_staging_path(norm_path)
+    {
+        return true;
+    }
+    if is_blake3_baseline
+        && (norm_path == ".grafr/config.toml"
+            || norm_path == ".grafr/ontology.ttl"
+            || norm_path == ".grafr/.gitignore"
+            || norm_path == ".gitattributes"
+            || norm_path.starts_with(".grafr/shapes/"))
+    {
+        return true;
+    }
+    false
+}
+
+fn enforce_scope_fences(
+    worktree_root: &Path,
+    diff_rev: Option<&str>,
+    is_blake3_baseline: bool,
+    fences: &[ActiveScopeFence],
+    violations: &mut Vec<GovernanceViolation>,
+) -> Result<(), VerifyError> {
+    let mut allowed_prefixes = Vec::new();
+    let mut frozen_prefixes = Vec::new();
+    for f in fences {
+        allowed_prefixes.extend(f.allowed_prefixes.iter().cloned());
+        frozen_prefixes.extend(f.frozen_prefixes.iter().cloned());
+    }
+
+    let policy = ScopeFencePolicy {
+        allowed_prefixes,
+        frozen_prefixes,
+    };
+
+    let changed_paths = collect_working_tree_changed_paths(worktree_root, diff_rev)?;
+
+    for raw_path in changed_paths {
+        let norm_opt = normalize_fence_path(&raw_path);
+        if let Some(ref norm_for_exempt) = norm_opt
+            && is_scope_fence_exempt_path(norm_for_exempt, is_blake3_baseline)
+        {
+            continue;
+        }
+        let display_path = norm_opt.unwrap_or_else(|| raw_path.replace('\\', "/"));
+
+        match evaluate_scope_fence_path(&policy, &raw_path) {
+            ScopeFenceDecision::Allowed => {}
+            ScopeFenceDecision::TouchesFrozenPath => {
+                let norm_path = normalize_fence_path(&raw_path);
+                let mut matching_fences: Vec<&str> = fences
+                    .iter()
+                    .filter(|f| {
+                        f.frozen_prefixes.iter().any(|fp| {
+                            if let (Some(np), Some(nf)) = (&norm_path, normalize_fence_path(fp)) {
+                                np == &nf || np.starts_with(&format!("{nf}/"))
+                            } else {
+                                true
+                            }
+                        })
+                    })
+                    .map(|f| f.operation_iri.as_str())
+                    .collect();
+                if matching_fences.is_empty() {
+                    matching_fences = fences.iter().map(|f| f.operation_iri.as_str()).collect();
+                }
+                violations.push(GovernanceViolation {
+                    path: display_path.clone(),
+                    kind: GovernanceViolationKind::FrozenPathModified,
+                    message: format!(
+                        "modified frozen path '{display_path}' violates ScopeFence {}",
+                        matching_fences.join(", ")
+                    ),
+                });
+            }
+            ScopeFenceDecision::OutsideAllowedScope => {
+                let allowed_fences: Vec<&str> = fences
+                    .iter()
+                    .filter(|f| !f.allowed_prefixes.is_empty())
+                    .map(|f| f.operation_iri.as_str())
+                    .collect();
+                let fence_list = if allowed_fences.is_empty() {
+                    fences
+                        .iter()
+                        .map(|f| f.operation_iri.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                } else {
+                    allowed_fences.join(", ")
+                };
+                violations.push(GovernanceViolation {
+                    path: display_path.clone(),
+                    kind: GovernanceViolationKind::OutOfScopeEdit,
+                    message: format!(
+                        "edited path '{display_path}' is outside allowed scope of ScopeFence {fence_list}"
+                    ),
+                });
+            }
+        }
+    }
+
+    Ok(())
 }

@@ -624,6 +624,12 @@ async fn mcp_stdio_and_streamable_http_transports_enforce_bearer_auth_serve_reso
             "propose_semantic_annotations",
             "query_sparql",
             "verify_changes",
+            "search_architecture",
+            "analyze_impact",
+            "trace_flow",
+            "get_architecture_diff",
+            "propose_change_plan",
+            "simulate_change_plan",
         ] {
             assert!(
                 tool_names.contains(&expected_tool),
@@ -643,6 +649,31 @@ async fn mcp_stdio_and_streamable_http_transports_enforce_bearer_auth_serve_reso
         assert!(resource_uris.contains(&"grafr://ontology"));
         assert!(resource_uris.contains(&"grafr://shapes"));
         assert!(resource_uris.contains(&"grafr://plan"));
+        assert!(resource_uris.contains(&"grafr://plan-draft"));
+
+        // Read `grafr://plan-draft` when absent (`application/trig` with zero quads & zero blank nodes)
+        let draft_read = client
+            .read_resource(ReadResourceRequestParams::new("grafr://plan-draft"))
+            .await
+            .expect("read grafr://plan-draft when absent");
+        match &draft_read.contents[0] {
+            ResourceContents::TextResourceContents {
+                uri,
+                mime_type,
+                text,
+                ..
+            } => {
+                assert_eq!(uri, "grafr://plan-draft");
+                assert_eq!(mime_type.as_deref(), Some("application/trig"));
+                assert!(
+                    text.contains("No pending Change Plan draft"),
+                    "expected clear empty draft message, got: {text}"
+                );
+                let quads = assert_zero_blank_nodes_in_trig("grafr://plan-draft (empty)", text);
+                assert!(quads.is_empty());
+            }
+            other => panic!("expected TextResourceContents, got {other:?}"),
+        }
 
         // Read `grafr://ontology` (`text/turtle`)
         let ont_read = client
@@ -1607,6 +1638,971 @@ async fn mcp_get_semantic_context_includes_heuristic_inbound_callers_only_when_r
     assert!(
         heuristic_callers.contains(&"urn:grafr:entity:src/heuristic.rs#heuristic_caller"),
         "include_heuristic=true must include heuristic inbound_callers: {heuristic_ctx}"
+    );
+
+    let _ = mcp.cancel().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_v2_search_impact_flow_and_architecture_diff_across_stdio_and_http() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"v2-explore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naxum = \"0.8\"\n",
+    );
+    repo.write_file("src/lib.rs", "pub mod api;\npub mod service;\n");
+    repo.write_file(
+        "src/service.rs",
+        "/// Validates and persists a customer order.\npub fn create_order(customer_id: &str) -> bool {\n    let _sql = \"SELECT id FROM orders\";\n    !customer_id.is_empty()\n}\n\npub fn legacy_helper() -> bool {\n    true\n}\n",
+    );
+    repo.write_file(
+        "src/api.rs",
+        "use axum::Json;\nuse crate::service::create_order;\n\n#[axum::post(\"/api/orders\")]\npub async fn post_order() -> Json<bool> {\n    Json(create_order(\"cust_1\"))\n}\n",
+    );
+    repo.write_file(
+        "frontend/orders.ts",
+        "export async function submitOrder(): Promise<unknown> {\n    const res = await fetch(\"/api/orders\", { method: \"POST\" });\n    return res.json();\n}\n",
+    );
+    repo.write_file(
+        "db/schema.sql",
+        "CREATE TABLE orders (\n    id TEXT PRIMARY KEY\n);\n",
+    );
+    repo.write_file(
+        "tests/orders_test.rs",
+        "use v2_explore::service::create_order;\n\n#[test]\nfn test_create_order() {\n    assert!(create_order(\"c1\"));\n}\n",
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+    repo.run_grafr(&[
+        "shapes",
+        "add-template",
+        "forbid-dependency",
+        "--from",
+        "src/api.rs",
+        "--to",
+        "src/legacy_only.rs",
+    ])
+    .assert_success();
+
+    // Seed Curated DomainConcept + SemanticBinding with rdfs:comment rationale + active ScopeFence.
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:vocabulary> {
+                <urn:grafr:concept:orders> a skos:Concept ;
+                    skos:prefLabel "Order Processing" ;
+                    skos:definition "Customer order submission and persistence" ;
+                    gr:curationState "curated" .
+            }
+            GRAPH <urn:grafr:graph:semantic> {
+                <urn:grafr:binding:create_order_orders> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:src/service.rs#create_order> ;
+                    gr:boundConcept <urn:grafr:concept:orders> ;
+                    gr:interfaceFingerprint "blake3:initial-seeded" ;
+                    gr:curationState "curated" ;
+                    gr:driftState "verified" ;
+                    rdfs:comment "Core order validation and storage workflow" .
+            }
+        }
+        "#,
+    ])
+    .assert_success();
+    repo.run_grafr(&[
+        "curate",
+        "promote",
+        "urn:grafr:entity:src/service.rs#create_order",
+    ])
+    .assert_success();
+    repo.run_grafr(&["plan", "add", "scope-fence", "--allow", "src/service.rs"])
+        .assert_success();
+    repo.git_commit_all("chore: commit baseline v2 exploration fixture");
+
+    let daemon_meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("parse daemon.json");
+    let port = daemon_meta["port"].as_u64().expect("port") as u16;
+    let token = daemon_meta["token"].as_str().expect("token").to_string();
+
+    let mut stdio_cmd = tokio::process::Command::new(ws.grafr_bin());
+    stdio_cmd.current_dir(repo.path()).arg("mcp");
+    let stdio_mcp =
+        ().serve(TokioChildProcess::new(stdio_cmd).expect("spawn grafr mcp"))
+            .await
+            .expect("connect stdio MCP");
+
+    let http_mcp = ()
+        .serve(StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
+                .auth_header(token),
+        ))
+        .await
+        .expect("connect HTTP MCP");
+
+    for (label, mcp) in [("stdio", &stdio_mcp), ("http", &http_mcp)] {
+        // 1. `search_architecture`: search across symbols/concepts/contracts + plain-English rationales + verifies_test_count.
+        let search_sym = extract_tool_json(
+            &mcp.call_tool(
+                CallToolRequestParams::new("search_architecture").with_arguments(json_args(
+                    serde_json::json!({
+                        "query": "create_order",
+                        "scope": "symbol",
+                        "limit": 10
+                    }),
+                )),
+            )
+            .await
+            .expect("search_architecture symbol"),
+        );
+        let sym_hit = search_sym["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "urn:grafr:entity:src/service.rs#create_order")
+            .unwrap_or_else(|| panic!("{label} missing create_order in search: {search_sym}"));
+        assert_eq!(sym_hit["parent_concept_label"], "Order Processing");
+        assert_eq!(sym_hit["parent_module_label"], "src/service.rs");
+        assert!(
+            sym_hit["verifies_test_count"].as_u64().unwrap() >= 1,
+            "{label} expected gr:verifies test count >= 1: {sym_hit}"
+        );
+        assert!(
+            sym_hit["rationales"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r.as_str().unwrap_or("").contains("Core order validation")),
+            "{label} expected rdfs:comment rationale: {sym_hit}"
+        );
+
+        let search_contract = extract_tool_json(
+            &mcp.call_tool(
+                CallToolRequestParams::new("search_architecture").with_arguments(json_args(
+                    serde_json::json!({
+                        "query": "sql:orders",
+                        "scope": "contract"
+                    }),
+                )),
+            )
+            .await
+            .expect("search_architecture contract"),
+        );
+        assert!(
+            search_contract["total_matches"].as_u64().unwrap() >= 1,
+            "{label} expected contract match for sql:orders: {search_contract}"
+        );
+
+        // Test entities hidden by default, shown when `include_tests: true`.
+        let search_test_hidden = extract_tool_json(
+            &mcp.call_tool(
+                CallToolRequestParams::new("search_architecture").with_arguments(json_args(
+                    serde_json::json!({
+                        "query": "test_create_order",
+                        "include_tests": false
+                    }),
+                )),
+            )
+            .await
+            .expect("search_architecture exclude tests"),
+        );
+        assert_eq!(search_test_hidden["total_matches"], 0);
+
+        let search_test_shown = extract_tool_json(
+            &mcp.call_tool(
+                CallToolRequestParams::new("search_architecture").with_arguments(json_args(
+                    serde_json::json!({
+                        "query": "test_create_order",
+                        "include_tests": true
+                    }),
+                )),
+            )
+            .await
+            .expect("search_architecture include tests"),
+        );
+        assert_eq!(search_test_shown["total_matches"], 1);
+
+        // Invalid scope fails cleanly.
+        let bad_scope = mcp
+            .call_tool(
+                CallToolRequestParams::new("search_architecture").with_arguments(json_args(
+                    serde_json::json!({
+                        "query": "orders",
+                        "scope": "invalid_scope"
+                    }),
+                )),
+            )
+            .await
+            .expect("search_architecture invalid scope");
+        assert_eq!(bad_scope.is_error, Some(true));
+
+        // 2. `analyze_impact`: reverse-BFS blast radius from `src/service.rs#create_order`.
+        let impact =
+            extract_tool_json(
+                &mcp.call_tool(CallToolRequestParams::new("analyze_impact").with_arguments(
+                    json_args(serde_json::json!({
+                        "target": "src/service.rs#create_order",
+                        "depth": 3
+                    })),
+                ))
+                .await
+                .expect("analyze_impact"),
+            );
+        assert!(
+            impact["direct_caller_count"].as_u64().unwrap() >= 1,
+            "{label} expected direct callers: {impact}"
+        );
+        assert!(
+            impact["transitive_caller_count"].as_u64().unwrap() >= 2,
+            "{label} expected transitive callers across HTTP ContractLink: {impact}"
+        );
+        assert!(
+            impact["affected_endpoints"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["entity_iri"] == "urn:grafr:entity:src/api.rs#post_order"),
+            "{label} expected post_order in affected_endpoints: {impact}"
+        );
+        assert!(
+            impact["affected_capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["concept_iri"] == "urn:grafr:concept:orders"),
+            "{label} expected orders in affected_capabilities: {impact}"
+        );
+        assert!(
+            !impact["applicable_invariants"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "{label} expected applicable SHACL invariants: {impact}"
+        );
+        assert!(impact["edge_confidence_summary"]["resolved_percentage"].is_u64());
+
+        // 3. `trace_flow`: bounded upstream + downstream across Rust calls & HTTP/SQL ContractLinks.
+        let flow = extract_tool_json(
+            &mcp.call_tool(
+                CallToolRequestParams::new("trace_flow").with_arguments(json_args(
+                    serde_json::json!({
+                        "target": "urn:grafr:entity:src/api.rs#post_order",
+                        "direction": "both",
+                        "depth": 2
+                    }),
+                )),
+            )
+            .await
+            .expect("trace_flow"),
+        );
+        assert!(
+            flow["upstream_steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["node_iri"] == "urn:grafr:entity:frontend/orders.ts#submitOrder"),
+            "{label} expected TS submitOrder upstream of post_order: {flow}"
+        );
+        assert!(
+            flow["downstream_steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["node_iri"] == "urn:grafr:entity:src/service.rs#create_order"),
+            "{label} expected create_order downstream of post_order: {flow}"
+        );
+
+        let bad_dir = mcp
+            .call_tool(
+                CallToolRequestParams::new("trace_flow").with_arguments(json_args(
+                    serde_json::json!({
+                        "target": "urn:grafr:entity:src/api.rs#post_order",
+                        "direction": "sideways"
+                    }),
+                )),
+            )
+            .await
+            .expect("trace_flow invalid direction");
+        assert_eq!(bad_dir.is_error, Some(true));
+    }
+
+    // 4. Mutate working tree relative to HEAD and inspect `get_architecture_diff`:
+    //    - Modify `create_order` signature -> interface_changed_entities + newly_drifted_bindings
+    //    - Remove `legacy_helper` -> removed_entities
+    //    - Add `pub fn new_public_fn` without SemanticBinding -> added_entities + undocumented_public_entities
+    //    - Add `src/out_of_scope.rs` -> out_of_scope_paths (violating ScopeFence)
+    repo.write_file(
+        "src/lib.rs",
+        "pub mod api;\npub mod out_of_scope;\npub mod service;\n",
+    );
+    repo.write_file(
+        "src/service.rs",
+        "/// Validates and persists a customer order.\npub fn create_order(customer_id: &str, priority: u8) -> bool {\n    let _sql = \"SELECT id FROM orders\";\n    !customer_id.is_empty() && priority > 0\n}\n\npub fn new_public_fn(x: i32) -> i32 {\n    x + 1\n}\n",
+    );
+    repo.write_file(
+        "src/out_of_scope.rs",
+        "pub fn rogue_helper() -> bool {\n    false\n}\n",
+    );
+
+    // Reject non-HEAD baseline cleanly.
+    let bad_baseline = stdio_mcp
+        .call_tool(
+            CallToolRequestParams::new("get_architecture_diff").with_arguments(json_args(
+                serde_json::json!({
+                    "baseline": "HEAD~1"
+                }),
+            )),
+        )
+        .await
+        .expect("get_architecture_diff invalid baseline");
+    assert_eq!(bad_baseline.is_error, Some(true));
+
+    let diff = extract_tool_json(
+        &http_mcp
+            .call_tool(
+                CallToolRequestParams::new("get_architecture_diff").with_arguments(json_args(
+                    serde_json::json!({
+                        "baseline": "HEAD"
+                    }),
+                )),
+            )
+            .await
+            .expect("get_architecture_diff HEAD"),
+    );
+    assert_eq!(diff["baseline"], "HEAD");
+    assert_eq!(diff["has_head_commit"], true);
+    assert!(
+        diff["added_entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["entity_iri"] == "urn:grafr:entity:src/service.rs#new_public_fn"),
+        "expected new_public_fn in added_entities: {diff}"
+    );
+    assert!(
+        diff["removed_entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["entity_iri"] == "urn:grafr:entity:src/service.rs#legacy_helper"),
+        "expected legacy_helper in removed_entities: {diff}"
+    );
+    assert!(
+        diff["interface_changed_entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["entity_iri"] == "urn:grafr:entity:src/service.rs#create_order"),
+        "expected create_order in interface_changed_entities: {diff}"
+    );
+    assert!(
+        diff["undocumented_public_entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["entity_iri"] == "urn:grafr:entity:src/service.rs#new_public_fn"),
+        "expected new_public_fn in undocumented_public_entities: {diff}"
+    );
+    assert!(
+        diff["newly_drifted_bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["subject_entity_iri"] == "urn:grafr:entity:src/service.rs#create_order"),
+        "expected create_order binding in newly_drifted_bindings: {diff}"
+    );
+    assert!(
+        diff["out_of_scope_paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "src/out_of_scope.rs"),
+        "expected src/out_of_scope.rs in out_of_scope_paths: {diff}"
+    );
+    assert!(
+        diff["affected_capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "Order Processing"),
+        "expected Order Processing in affected_capabilities: {diff}"
+    );
+
+    let _ = stdio_mcp.cancel().await;
+    let _ = http_mcp.cancel().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_v2_plan_drafting_simulation_human_approval_and_verify_modes() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let trust_ledger = ws.non_git_dir().join("draft-verify-trust.json");
+    let trust_str = trust_ledger.to_str().expect("utf8 trust path");
+    let repo = ws
+        .repo()
+        .clone()
+        .with_env("GRAFR_TRUST_STORE_PATH", trust_str);
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"plan-draft-app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write_file("src/lib.rs", "pub mod api;\npub mod legacy;\n");
+    repo.write_file(
+        "src/legacy.rs",
+        "pub fn legacy_pay(cents: u64) -> bool {\n    cents > 0\n}\n",
+    );
+    repo.write_file(
+        "src/api.rs",
+        "pub fn checkout(cents: u64) -> bool {\n    cents > 0\n}\n",
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    // Configure both full `[verification]` and `[verification.scoped]` commands and trust them.
+    let base_cfg = repo.read_file(".grafr/config.toml");
+    let updated_cfg = base_cfg.replace(
+        "[verification]\ntypecheck = []\nlint = []\ntest = []",
+        "[verification]\ntypecheck = []\nlint = []\ntest = [\"test -f src/billing_v2.rs && grep -q charge_v2 src/billing_v2.rs\"]\n\n[verification.scoped]\n\"src/billing_v2.rs\" = [\"grep -q charge_v2 src/billing_v2.rs\"]",
+    );
+    repo.write_file(".grafr/config.toml", updated_cfg);
+    repo.run_grafr(&["trust", "--yes"]).assert_success();
+
+    // Standing SHACL invariant: `src/api.rs` must NEVER depend on `src/legacy.rs`.
+    repo.run_grafr(&[
+        "shapes",
+        "add-template",
+        "forbid-dependency",
+        "--from",
+        "src/api.rs",
+        "--to",
+        "src/legacy.rs",
+    ])
+    .assert_success();
+    repo.git_commit_all("chore: baseline repo with SHACL invariant and trusted gates");
+
+    let initial_desired = repo.read_file(".grafr/desired.trig");
+    let daemon_meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("parse daemon.json");
+    let port = daemon_meta["port"].as_u64().expect("port") as u16;
+    let token = daemon_meta["token"].as_str().expect("token").to_string();
+
+    // Subscribe to WebSocket `/api/v1/events` so we observe live `plan_draft_updated` broadcasts!
+    let ws_url = format!("ws://127.0.0.1:{port}/api/v1/events");
+    let mut ws_req = ws_url.into_client_request().unwrap();
+    ws_req.headers_mut().insert(
+        "Origin",
+        format!("http://127.0.0.1:{port}").parse().unwrap(),
+    );
+    ws_req
+        .headers_mut()
+        .insert("Authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut ws_stream, upgrade_resp) = tokio_tungstenite::connect_async(ws_req)
+        .await
+        .expect("connect WS /api/v1/events");
+    assert_eq!(upgrade_resp.status().as_u16(), 101);
+
+    // Connect external coding agent via Streamable HTTP `/mcp`.
+    let mcp = ()
+        .serve(StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
+                .auth_header(token),
+        ))
+        .await
+        .expect("connect HTTP MCP client");
+
+    // 1. Dry-run `simulate_change_plan` with inline `candidate_operations` writes NOTHING to disk.
+    let dry_run = extract_tool_json(
+        &mcp.call_tool(
+            CallToolRequestParams::new("simulate_change_plan").with_arguments(json_args(
+                serde_json::json!({
+                    "candidate_operations": {
+                        "require_relations": [
+                            {
+                                "source": "urn:grafr:entity:src/api.rs#checkout",
+                                "target": "urn:grafr:entity:src/legacy.rs#legacy_pay",
+                                "relation_kind": "calls"
+                            }
+                        ]
+                    }
+                }),
+            )),
+        )
+        .await
+        .expect("simulate_change_plan inline violation"),
+    );
+    assert_eq!(dry_run["predicted_passed"], false);
+    assert!(!dry_run["new_violations"].as_array().unwrap().is_empty());
+    assert!(!repo.path().join(".grafr/plan-draft.trig").exists());
+    assert_eq!(repo.read_file(".grafr/desired.trig"), initial_desired);
+
+    // 2. Agent calls `propose_change_plan` with a violating draft -> writes ONLY `.grafr/plan-draft.trig`,
+    //    leaves `.grafr/desired.trig` untouched, reports `predicted_passed: false`, and broadcasts `plan_draft_updated`.
+    let bad_draft = extract_tool_json(
+        &mcp.call_tool(
+            CallToolRequestParams::new("propose_change_plan").with_arguments(json_args(
+                serde_json::json!({
+                    "summary": "Initial draft accidentally referencing legacy",
+                    "agent_id": "codex-agent",
+                    "require_entities": [
+                        {
+                            "entity_kind": "Callable",
+                            "repo_path": "src/legacy.rs",
+                            "qualified_name": "legacy_pay_v2",
+                            "intent_prompt": "Add helper in legacy"
+                        }
+                    ],
+                    "require_relations": [
+                        {
+                            "source": "urn:grafr:entity:src/api.rs#checkout",
+                            "target": "urn:grafr:entity:src/legacy.rs#legacy_pay_v2",
+                            "relation_kind": "calls"
+                        }
+                    ]
+                }),
+            )),
+        )
+        .await
+        .expect("propose_change_plan violating draft"),
+    );
+    assert_eq!(bad_draft["draft_path"], ".grafr/plan-draft.trig");
+    assert_eq!(bad_draft["agent_id"], "urn:grafr:agent:mcp:codex-agent");
+    assert_eq!(bad_draft["approval_required"], true);
+    assert_eq!(bad_draft["simulation"]["predicted_passed"], false);
+    assert!(
+        !bad_draft["simulation"]["new_violations"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(repo.read_file(".grafr/desired.trig"), initial_desired);
+    let draft_trig_1 = repo.read_file(".grafr/plan-draft.trig");
+    assert_zero_blank_nodes_in_trig("plan-draft.trig (bad)", &draft_trig_1);
+    assert!(draft_trig_1.contains("wasAttributedTo"));
+    assert!(draft_trig_1.contains("urn:grafr:agent:mcp:codex-agent"));
+
+    // Confirm WebSocket received `plan_draft_updated`.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut saw_draft_event = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(WsMessage::Text(txt)))) =
+            tokio::time::timeout(std::time::Duration::from_millis(500), ws_stream.next()).await
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt)
+            && val["event"] == "plan_draft_updated"
+        {
+            saw_draft_event = true;
+            break;
+        }
+    }
+    assert!(
+        saw_draft_event,
+        "expected live plan_draft_updated WebSocket event"
+    );
+
+    // `grafr://plan-draft` exposes the staged draft.
+    let draft_res = mcp
+        .read_resource(ReadResourceRequestParams::new("grafr://plan-draft"))
+        .await
+        .expect("read grafr://plan-draft");
+    match &draft_res.contents[0] {
+        ResourceContents::TextResourceContents { text, .. } => {
+            assert_zero_blank_nodes_in_trig("grafr://plan-draft", text);
+            assert!(text.contains("legacy_pay_v2"));
+        }
+        other => panic!("expected TextResourceContents, got {other:?}"),
+    }
+
+    // `simulate_change_plan` with `source: "draft"` matches the staged draft violation.
+    let sim_bad_draft = extract_tool_json(
+        &mcp.call_tool(
+            CallToolRequestParams::new("simulate_change_plan")
+                .with_arguments(json_args(serde_json::json!({ "source": "draft" }))),
+        )
+        .await
+        .expect("simulate_change_plan draft"),
+    );
+    assert_eq!(sim_bad_draft["predicted_passed"], false);
+
+    // 3. Agent iterates: tests clean candidate via `simulate_change_plan` -> 0 violations,
+    //    then calls `propose_change_plan` to overwrite `.grafr/plan-draft.trig` cleanly.
+    let clean_sim = extract_tool_json(
+        &mcp.call_tool(
+            CallToolRequestParams::new("simulate_change_plan").with_arguments(json_args(
+                serde_json::json!({
+                    "candidate_operations": {
+                        "require_entities": [
+                            {
+                                "entity_kind": "Callable",
+                                "repo_path": "src/billing_v2.rs",
+                                "qualified_name": "charge_v2",
+                                "intent_prompt": "Implement v2 charge service"
+                            }
+                        ],
+                        "require_relations": [
+                            {
+                                "source": "urn:grafr:entity:src/api.rs#checkout",
+                                "target": "urn:grafr:entity:src/billing_v2.rs#charge_v2",
+                                "relation_kind": "calls"
+                            }
+                        ]
+                    }
+                }),
+            )),
+        )
+        .await
+        .expect("simulate clean candidate"),
+    );
+    assert_eq!(clean_sim["predicted_passed"], true);
+    assert!(clean_sim["new_violations"].as_array().unwrap().is_empty());
+
+    let clean_draft = extract_tool_json(
+        &mcp.call_tool(
+            CallToolRequestParams::new("propose_change_plan").with_arguments(json_args(
+                serde_json::json!({
+                    "summary": "Clean billing_v2 migration plan",
+                    "agent_id": "codex-agent",
+                    "require_entities": [
+                        {
+                            "entity_kind": "Callable",
+                            "repo_path": "src/billing_v2.rs",
+                            "qualified_name": "charge_v2",
+                            "intent_prompt": "Implement v2 charge service"
+                        }
+                    ],
+                    "require_relations": [
+                        {
+                            "source": "urn:grafr:entity:src/api.rs#checkout",
+                            "target": "urn:grafr:entity:src/billing_v2.rs#charge_v2",
+                            "relation_kind": "calls"
+                        }
+                    ]
+                }),
+            )),
+        )
+        .await
+        .expect("propose_change_plan clean draft"),
+    );
+    assert_eq!(clean_draft["simulation"]["predicted_passed"], true);
+    assert_eq!(clean_draft["operation_count"], 2);
+    assert_eq!(repo.read_file(".grafr/desired.trig"), initial_desired);
+
+    // Agent CANNOT bind draft operation before human approval, and CANNOT mutate desired.trig via SPARQL.
+    let draft_op_iri = clean_draft["operation_iris"][0].as_str().unwrap();
+    let unapproved_bind = mcp
+        .call_tool(
+            CallToolRequestParams::new("bind_change_operation").with_arguments(json_args(
+                serde_json::json!({
+                    "operation_iri": draft_op_iri,
+                    "realized_entity_iri": "urn:grafr:entity:src/billing_v2.rs#charge_v2"
+                }),
+            )),
+        )
+        .await
+        .expect("bind before approval");
+    assert_eq!(unapproved_bind.is_error, Some(true));
+
+    let sparql_tamper = mcp
+        .call_tool(
+            CallToolRequestParams::new("query_sparql").with_arguments(json_args(
+                serde_json::json!({
+                    "query": "INSERT DATA { GRAPH <urn:grafr:graph:desired> { <urn:grafr:plan:self> a <https://grafr.dev/ontology/core#RequireEntity> . } }"
+                }),
+            )),
+        )
+        .await
+        .expect("query_sparql tamper desired");
+    assert_eq!(sparql_tamper.is_error, Some(true));
+
+    // 4. Human runs `grafr plan approve` -> promotes `.grafr/plan-draft.trig` -> `.grafr/desired.trig` and clears draft!
+    let approved = repo
+        .run_grafr(&["plan", "approve", "--json"])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(approved["active"], true);
+    assert_eq!(approved["total_operations"], 2);
+    assert!(!repo.path().join(".grafr/plan-draft.trig").exists());
+    repo.git_commit_all("chore: human approved Change Plan");
+
+    // 5. Agent reconciles source code and verifies with `mode: "fast"`, `"affected"`, and `"full"`.
+    repo.write_file(
+        "src/lib.rs",
+        "pub mod api;\npub mod billing_v2;\npub mod legacy;\n",
+    );
+    repo.write_file(
+        "src/billing_v2.rs",
+        "pub fn charge_v2(cents: u64) -> bool {\n    cents > 0\n}\n",
+    );
+    repo.write_file(
+        "src/api.rs",
+        "use crate::billing_v2::charge_v2;\n\npub fn checkout(cents: u64) -> bool {\n    charge_v2(cents)\n}\n",
+    );
+
+    let bind_res = extract_tool_json(
+        &mcp.call_tool(
+            CallToolRequestParams::new("bind_change_operation").with_arguments(json_args(
+                serde_json::json!({
+                    "operation_iri": draft_op_iri,
+                    "realized_entity_iri": "urn:grafr:entity:src/billing_v2.rs#charge_v2"
+                }),
+            )),
+        )
+        .await
+        .expect("bind approved RequireEntity"),
+    );
+    assert_eq!(bind_res["satisfied"], true);
+
+    // Invalid verify mode rejected cleanly.
+    let bad_mode = mcp
+        .call_tool(
+            CallToolRequestParams::new("verify_changes")
+                .with_arguments(json_args(serde_json::json!({ "mode": "bogus" }))),
+        )
+        .await
+        .expect("verify_changes invalid mode");
+    assert_eq!(bad_mode.is_error, Some(true));
+
+    // `mode: "fast"` skips Stage 3 Behavioral Gate.
+    let fast_verify = extract_tool_json(
+        &mcp.call_tool(
+            CallToolRequestParams::new("verify_changes")
+                .with_arguments(json_args(serde_json::json!({ "mode": "fast" }))),
+        )
+        .await
+        .expect("verify_changes fast"),
+    );
+    assert_eq!(fast_verify["passed"], true);
+    assert_eq!(fast_verify["mode"], "fast");
+    assert_eq!(fast_verify["scope_fence_passed"], true);
+    assert_eq!(fast_verify["behavioral_gate"]["skipped"], true);
+    assert_eq!(
+        fast_verify["behavioral_gate"]["trust_status"],
+        "skipped_fast_mode"
+    );
+
+    // `mode: "affected"` runs scoped verification for changed `src/billing_v2.rs`.
+    let affected_verify = extract_tool_json(
+        &mcp.call_tool(
+            CallToolRequestParams::new("verify_changes")
+                .with_arguments(json_args(serde_json::json!({ "mode": "affected" }))),
+        )
+        .await
+        .expect("verify_changes affected"),
+    );
+    assert_eq!(affected_verify["passed"], true);
+    assert_eq!(affected_verify["mode"], "affected");
+    assert_eq!(affected_verify["behavioral_gate"]["skipped"], false);
+    assert_eq!(
+        affected_verify["behavioral_gate"]["results"][0]["phase"],
+        "scoped"
+    );
+
+    // `mode: "full"` runs all 3 stages.
+    let full_verify = extract_tool_json(
+        &mcp.call_tool(
+            CallToolRequestParams::new("verify_changes")
+                .with_arguments(json_args(serde_json::json!({ "mode": "full" }))),
+        )
+        .await
+        .expect("verify_changes full"),
+    );
+    assert_eq!(full_verify["passed"], true);
+    assert_eq!(full_verify["mode"], "full");
+    assert_eq!(full_verify["scope_fence_passed"], true);
+    assert_eq!(full_verify["behavioral_gate"]["passed"], true);
+    assert_eq!(
+        full_verify["behavioral_gate"]["results"][0]["phase"],
+        "test"
+    );
+    assert!(full_verify["edge_confidence_summary"]["resolved_percentage"].is_u64());
+    assert!(full_verify["test_evidence_summary"]["verified_with_test"].is_u64());
+
+    let _ = mcp.cancel().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_v2_get_semantic_context_ranking_summary_and_truncation() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"context-budget\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naxum = \"0.8\"\n",
+    );
+    let mut mod_rs = String::from(
+        "use axum::Json;\n\npub struct ExportedFacade {\n    pub ok: bool,\n}\n\n/// Seed coordinator function.\npub fn seed_hub() -> ExportedFacade {\n    let _x = helper_01();\n    let _y = helper_02();\n    let _z = helper_03();\n    let _w = helper_04();\n    let _u = helper_05();\n    let _v = helper_06();\n    let _a = plan_target_fn();\n    ExportedFacade { ok: true }\n}\n\n#[axum::get(\"/api/health\")]\npub async fn health_endpoint() -> Json<bool> {\n    let _ = seed_hub();\n    Json(true)\n}\n\npub fn plan_target_fn() -> bool {\n    true\n}\n",
+    );
+    for i in 1..=10 {
+        mod_rs.push_str(&format!(
+            "/// Helper {i}.\nfn helper_{i:02}() -> bool {{\n    true\n}}\n"
+        ));
+    }
+    repo.write_file("src/lib.rs", mod_rs);
+    repo.run_grafr(&["init"]).assert_success();
+
+    // Seed SemanticBinding on seed_hub and an active Change Plan targeting `plan_target_fn`.
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:vocabulary> {
+                <urn:grafr:concept:core-hub> a skos:Concept ;
+                    skos:prefLabel "Core Hub" ;
+                    gr:curationState "curated" .
+            }
+            GRAPH <urn:grafr:graph:semantic> {
+                <urn:grafr:binding:seed_hub_core> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:src/lib.rs#seed_hub> ;
+                    gr:boundConcept <urn:grafr:concept:core-hub> ;
+                    gr:interfaceFingerprint "blake3:seed" ;
+                    gr:curationState "curated" ;
+                    gr:driftState "verified" ;
+                    rdfs:comment "Central coordinator function" .
+            }
+        }
+        "#,
+    ])
+    .assert_success();
+    repo.run_grafr(&[
+        "plan",
+        "add",
+        "freeze-interface",
+        "--target",
+        "src/lib.rs#plan_target_fn",
+        "--fingerprint",
+        "blake3:dummy",
+    ])
+    .assert_success();
+
+    let mut stdio_cmd = tokio::process::Command::new(ws.grafr_bin());
+    stdio_cmd.current_dir(repo.path()).arg("mcp");
+    let mcp =
+        ().serve(TokioChildProcess::new(stdio_cmd).expect("spawn grafr mcp"))
+            .await
+            .expect("connect stdio MCP");
+
+    // 1. Invalid `detail_level` is rejected cleanly.
+    let bad_detail = mcp
+        .call_tool(
+            CallToolRequestParams::new("get_semantic_context").with_arguments(json_args(
+                serde_json::json!({
+                    "target": "urn:grafr:entity:src/lib.rs#seed_hub",
+                    "detail_level": "verbose"
+                }),
+            )),
+        )
+        .await
+        .expect("get_semantic_context invalid detail_level");
+    assert_eq!(bad_detail.is_error, Some(true));
+
+    // 2. Truncated `summary` mode with `max_entities: 4`:
+    //    Seed -> public Endpoint & public TypeDefinition -> Change Plan target outrank private helpers!
+    let summary_ctx = extract_tool_json(
+        &mcp.call_tool(
+            CallToolRequestParams::new("get_semantic_context").with_arguments(json_args(
+                serde_json::json!({
+                    "target": "urn:grafr:entity:src/lib.rs#seed_hub",
+                    "hops": 2,
+                    "detail_level": "summary",
+                    "max_entities": 4
+                }),
+            )),
+        )
+        .await
+        .expect("get_semantic_context summary truncated"),
+    );
+    assert_eq!(summary_ctx["detail_level"], "summary");
+    assert_eq!(summary_ctx["max_entities"], 4);
+    assert_eq!(summary_ctx["truncated"], true);
+    let total_matching = summary_ctx["total_matching_entities"].as_u64().unwrap();
+    assert!(
+        total_matching > 4,
+        "expected > 4 matching entities in fixture, got {total_matching}: {summary_ctx}"
+    );
+    assert_eq!(summary_ctx["omitted_entity_count"], total_matching - 4);
+    let entities = summary_ctx["entities"].as_array().unwrap();
+    assert_eq!(entities.len(), 4);
+    assert_eq!(
+        entities[0]["entity_iri"],
+        "urn:grafr:entity:src/lib.rs#seed_hub"
+    );
+    let kept_iris: Vec<&str> = entities
+        .iter()
+        .map(|e| e["entity_iri"].as_str().unwrap())
+        .collect();
+    assert!(
+        kept_iris.contains(&"urn:grafr:entity:src/lib.rs#health_endpoint"),
+        "expected public Endpoint prioritized in top 4: {kept_iris:?}"
+    );
+    assert!(
+        kept_iris.contains(&"urn:grafr:entity:src/lib.rs#ExportedFacade"),
+        "expected public TypeDefinition prioritized in top 4: {kept_iris:?}"
+    );
+    assert!(
+        kept_iris.contains(&"urn:grafr:entity:src/lib.rs#plan_target_fn"),
+        "expected active Change Plan target prioritized in top 4: {kept_iris:?}"
+    );
+
+    // Summary mode omits verbose signatures/doc details and compacts bindings.
+    let seed_ent = &entities[0];
+    assert!(
+        seed_ent.get("signature").is_none() || seed_ent["signature"] == "",
+        "summary mode must omit verbose signature: {seed_ent}"
+    );
+    assert!(seed_ent.get("doc_summary").is_none());
+    assert!(seed_ent.get("start_line").is_none());
+    let seed_binding = &seed_ent["semantic_bindings"][0];
+    assert!(seed_binding.get("rationale").is_none());
+    assert!(
+        seed_binding.get("interface_fingerprint").is_none()
+            || seed_binding["interface_fingerprint"] == ""
+    );
+
+    // 3. Full mode with high budget returns all entities un-truncated with full details.
+    let full_ctx = extract_tool_json(
+        &mcp.call_tool(
+            CallToolRequestParams::new("get_semantic_context").with_arguments(json_args(
+                serde_json::json!({
+                    "target": "urn:grafr:entity:src/lib.rs#seed_hub",
+                    "hops": 2,
+                    "detail_level": "full",
+                    "max_entities": 250
+                }),
+            )),
+        )
+        .await
+        .expect("get_semantic_context full"),
+    );
+    assert_eq!(full_ctx["detail_level"], "full");
+    assert_eq!(full_ctx["truncated"], false);
+    assert_eq!(full_ctx["omitted_entity_count"], 0);
+    assert_eq!(
+        full_ctx["entities"].as_array().unwrap().len() as u64,
+        total_matching
+    );
+    let full_seed = full_ctx["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["entity_iri"] == "urn:grafr:entity:src/lib.rs#seed_hub")
+        .unwrap();
+    assert!(!full_seed["signature"].as_str().unwrap_or("").is_empty());
+    assert_eq!(full_seed["doc_summary"], "Seed coordinator function.");
+    assert_eq!(
+        full_seed["semantic_bindings"][0]["rationale"],
+        "Central coordinator function"
     );
 
     let _ = mcp.cancel().await;
