@@ -1,0 +1,10 @@
+// Shared monetary value types.
+syntax = "proto3";
+
+package common.v1;
+
+// Monetary value represented in minor currency units.
+message Money {
+  string currency = 1;
+  int64 amount_cents = 2;
+}

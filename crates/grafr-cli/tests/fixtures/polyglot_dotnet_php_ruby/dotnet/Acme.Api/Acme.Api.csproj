@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>Acme.Api</RootNamespace>
+    <AssemblyName>Acme.Api</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Acme.Billing\Acme.Billing.csproj" />
+  </ItemGroup>
+</Project>

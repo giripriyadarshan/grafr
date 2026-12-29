@@ -3126,3 +3126,864 @@ fn crates_io_and_binstall_metadata_satisfy_publish_invariants() {
         "publish-crates-io must run locked workspace publish excluding grafr-test-support"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Reusable Polyglot Golden Precision/Recall Harness (Tickets 02–06)
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct GoldenExpectations<'a> {
+    expected_modules: &'a [&'a str],
+    expected_resolved_edges: &'a [(&'a str, &'a str, &'a str)],
+    expected_heuristic_edges: &'a [(&'a str, &'a str, &'a str)],
+    expected_inheritance_edges: &'a [(&'a str, &'a str, &'a str)],
+    expected_directional_contracts: &'a [(&'a str, &'a str, &'a str)],
+    forbidden_contract_links: &'a [(&'a str, &'a str)],
+    expected_external_symbols: &'a [&'a str],
+    expected_test_entities: &'a [&'a str],
+    expected_non_test_entities: &'a [&'a str],
+    expected_verifies_edges: &'a [(&'a str, &'a str)],
+    parse_error_surviving_siblings: &'a [(&'a str, &'a str)],
+}
+
+fn assert_golden_corpus_expectations(repo: &WorktreeHandle, exp: &GoldenExpectations<'_>) {
+    let sparql_ask_triple = |s: &str, pred: &str, o: &str| -> bool {
+        let q = format!(
+            "PREFIX gr: <https://grafr.dev/ontology/core#> ASK {{ GRAPH <urn:grafr:graph:actual> {{ ?s {pred} ?o . FILTER(STR(?s) = \"{s}\" && STR(?o) = \"{o}\") }} }}"
+        );
+        let res = repo
+            .run_grafr(&["query", "--json", &q])
+            .assert_success()
+            .stdout_json();
+        res["boolean"] == true
+    };
+    // 1. Modules
+    let mod_rows = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?path WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?m a gr:Module ;
+                   gr:repoPath ?path .
+            }
+        }
+        "#,
+    );
+    let mod_paths: BTreeSet<String> = mod_rows.into_iter().map(|r| r["path"].clone()).collect();
+    for m in exp.expected_modules {
+        assert!(
+            mod_paths.contains(*m),
+            "missing expected module '{m}' in {mod_paths:?}"
+        );
+    }
+
+    // 2. StructuralRelations (Resolved / Heuristic / Inheritance)
+    let rel_rows = sparql_rows(
+        repo,
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        SELECT ?src ?kind ?dst ?conf WHERE {
+            GRAPH <urn:grafr:graph:actual> {
+                ?rel a gr:StructuralRelation ;
+                     gr:relationSource ?src ;
+                     gr:relationKind ?kind ;
+                     gr:relationTarget ?dst ;
+                     gr:resolutionConfidence ?conf .
+            }
+        }
+        "#,
+    );
+    let find_conf = |src: &str, kind: &str, dst: &str| -> Option<String> {
+        rel_rows
+            .iter()
+            .find(|r| r["src"] == src && r["kind"] == kind && r["dst"] == dst)
+            .map(|r| r["conf"].clone())
+    };
+    for (src, kind, dst) in exp.expected_resolved_edges {
+        assert_eq!(
+            find_conf(src, kind, dst).as_deref(),
+            Some("resolved"),
+            "expected resolved edge ({src} -{kind}-> {dst}); rels={rel_rows:?}"
+        );
+    }
+    for (src, kind, dst) in exp.expected_heuristic_edges {
+        assert_eq!(
+            find_conf(src, kind, dst).as_deref(),
+            Some("heuristic"),
+            "expected heuristic edge ({src} -{kind}-> {dst})"
+        );
+    }
+    for (src, kind, dst) in exp.expected_inheritance_edges {
+        assert_eq!(
+            find_conf(src, kind, dst).as_deref(),
+            Some("resolved"),
+            "expected resolved inheritance ({src} -{kind}-> {dst})"
+        );
+        assert!(
+            sparql_ask_triple(src, &format!("gr:{kind}"), dst),
+            "expected direct triple <{src}> gr:{kind} <{dst}>"
+        );
+    }
+
+    // 3. Directional Contracts + Backward-Compatible gr:communicatesVia
+    for (src, pred_local, dst) in exp.expected_directional_contracts {
+        if !sparql_ask_triple(src, &format!("gr:{pred_local}"), dst) {
+            let actual_contracts = sparql_rows(
+                repo,
+                "PREFIX gr: <https://grafr.dev/ontology/core#> SELECT ?s ?k ?o WHERE { GRAPH <urn:grafr:graph:actual> { { ?s gr:callsEndpoint ?o . BIND(\"callsEndpoint\" AS ?k) } UNION { ?s gr:contractKey ?o . BIND(\"contractKey\" AS ?k) } } }",
+            );
+            panic!(
+                "expected directional contract <{src}> gr:{pred_local} <{dst}>; actual={actual_contracts:?}"
+            );
+        }
+
+        let (comm_src, comm_dst) = if *pred_local == "subscribesTo" {
+            (*dst, *src)
+        } else {
+            (*src, *dst)
+        };
+        assert!(
+            sparql_ask_triple(comm_src, "gr:communicatesVia", comm_dst),
+            "expected backward-compatible <{comm_src}> gr:communicatesVia <{comm_dst}>"
+        );
+    }
+    for (src, dst) in exp.forbidden_contract_links {
+        assert!(
+            !sparql_ask_triple(src, "(gr:communicatesVia|gr:callsEndpoint)", dst),
+            "forbidden contract link existed between <{src}> and <{dst}>"
+        );
+    }
+
+    // 4. ExternalSymbols
+    if !exp.expected_external_symbols.is_empty() {
+        let ext_rows = sparql_rows(
+            repo,
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            SELECT ?ext WHERE {
+                GRAPH <urn:grafr:graph:actual> {
+                    ?ext a gr:ExternalSymbol .
+                }
+            }
+            "#,
+        );
+        let ext_set: BTreeSet<String> = ext_rows.into_iter().map(|r| r["ext"].clone()).collect();
+        for ext in exp.expected_external_symbols {
+            assert!(
+                ext_set.contains(*ext),
+                "missing expected ExternalSymbol '{ext}' in {ext_set:?}"
+            );
+        }
+    }
+
+    // 5. Test Entity Tagging & gr:verifies Traceability
+    for ent in exp.expected_test_entities {
+        let q = format!(
+            "PREFIX gr: <https://grafr.dev/ontology/core#> ASK {{ GRAPH <urn:grafr:graph:actual> {{ ?s gr:isTestEntity true . FILTER(STR(?s) = \"{ent}\") }} }}"
+        );
+        let ask = repo
+            .run_grafr(&["query", "--json", &q])
+            .assert_success()
+            .stdout_json();
+        assert_eq!(
+            ask["boolean"], true,
+            "expected <{ent}> to carry gr:isTestEntity true"
+        );
+    }
+    for ent in exp.expected_non_test_entities {
+        let q = format!(
+            "PREFIX gr: <https://grafr.dev/ontology/core#> ASK {{ GRAPH <urn:grafr:graph:actual> {{ ?s gr:isTestEntity true . FILTER(STR(?s) = \"{ent}\") }} }}"
+        );
+        let ask = repo
+            .run_grafr(&["query", "--json", &q])
+            .assert_success()
+            .stdout_json();
+        assert_eq!(
+            ask["boolean"], false,
+            "production entity <{ent}> must NOT carry gr:isTestEntity true"
+        );
+    }
+    for (test_iri, prod_iri) in exp.expected_verifies_edges {
+        assert!(
+            sparql_ask_triple(test_iri, "gr:verifies", prod_iri),
+            "expected <{test_iri}> gr:verifies <{prod_iri}>"
+        );
+    }
+
+    // 6. Syntax-Error Resilience
+    for (mod_path, sibling_iri) in exp.parse_error_surviving_siblings {
+        let q = format!(
+            "PREFIX gr: <https://grafr.dev/ontology/core#> ASK {{ GRAPH <urn:grafr:graph:actual> {{ ?m gr:hasParseError true . ?sib a gr:CodeEntity . FILTER(STR(?m) = \"urn:grafr:entity:{mod_path}\" && STR(?sib) = \"{sibling_iri}\") }} }}"
+        );
+        let ask = repo
+            .run_grafr(&["query", "--json", &q])
+            .assert_success()
+            .stdout_json();
+        assert_eq!(
+            ask["boolean"], true,
+            "expected parse-error module '{mod_path}' to preserve surviving sibling <{sibling_iri}>"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ticket02_ts_js_tsconfig_exports_barrels_inheritance_nested_routers_and_nextjs() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "pnpm-workspace.yaml",
+        "packages:\n  - \"packages/*\"\n  - \"apps/*\"\n",
+    );
+    repo.write_file(
+        "tsconfig.base.json",
+        r#"{
+  // Base compiler config with comments and trailing commas
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@core/*": ["packages/core/src/*"],
+    },
+  },
+}
+"#,
+    );
+    repo.write_file(
+        "packages/core/package.json",
+        r#"{
+  "name": "@acme/core",
+  "version": "1.0.0",
+  "exports": {
+    ".": {
+      "import": "./src/index.ts"
+    },
+    "./money": "./src/money.ts"
+  }
+}
+"#,
+    );
+    repo.write_file(
+        "packages/core/src/money.ts",
+        r#"export interface CurrencyPort {
+  format(cents: number): string;
+}
+
+export class MoneyFormatter implements CurrencyPort {
+  format(cents: number): string {
+    return `$${cents}`;
+  }
+}
+"#,
+    );
+    repo.write_file("packages/core/src/index.ts", "export * from './money';\n");
+
+    repo.write_file(
+        "apps/web/package.json",
+        r#"{
+  "name": "@acme/web",
+  "version": "1.0.0",
+  "dependencies": {
+    "@acme/core": "workspace:*",
+    "axios": "^1.7.0",
+    "express": "^4.19.0"
+  }
+}
+"#,
+    );
+    repo.write_file(
+        "apps/web/tsconfig.json",
+        r#"{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": "src",
+    "paths": {
+      "@app/*": ["features/*"]
+    }
+  }
+}
+"#,
+    );
+
+    // Cyclic barrel re-exports + named alias re-export
+    repo.write_file(
+        "apps/web/src/barrel_a.ts",
+        "export * from './barrel_b';\nexport { MoneyFormatter as SharedFormatter } from '@acme/core/money';\n",
+    );
+    repo.write_file(
+        "apps/web/src/barrel_b.ts",
+        "export * from './barrel_a';\nexport * from './features/pricing';\n",
+    );
+    repo.write_file(
+        "apps/web/src/features/pricing.ts",
+        r#"import { CurrencyPort } from '@core/money';
+
+export interface ExtendedCurrencyPort extends CurrencyPort {
+  currencyCode(): string;
+}
+
+export class BaseCalculator {
+  compute(): number {
+    return 42;
+  }
+}
+
+export class DiscountCalculator extends BaseCalculator implements ExtendedCurrencyPort {
+  format(cents: number): string {
+    return `${cents}`;
+  }
+  currencyCode(): string {
+    return 'USD';
+  }
+}
+"#,
+    );
+    repo.write_file(
+        "apps/web/src/client.ts",
+        r#"import axios from 'axios';
+import { SharedFormatter } from './barrel_a';
+import { DiscountCalculator } from '@app/pricing';
+
+export function formatInvoice(): string {
+  const fmt = new SharedFormatter();
+  const calc = new DiscountCalculator();
+  return fmt.format(calc.compute());
+}
+
+export async function getOrderViaGet(id: string): Promise<unknown> {
+  return axios.get(`/api/v1/orders/${id}`);
+}
+
+export async function getOrderViaFetch(id: string): Promise<Response> {
+  return fetch(`/api/v1/orders/${id}`);
+}
+
+export async function deleteOrderViaDelete(id: string): Promise<unknown> {
+  return axios.delete(`/api/v1/orders/${id}`);
+}
+
+export async function createNextOrder(id: string): Promise<unknown> {
+  return axios.post(`/api/next/orders/${id}`, {});
+}
+"#,
+    );
+
+    // Express nested router + method-aware routes
+    repo.write_file(
+        "apps/web/src/ordersRouter.ts",
+        r#"import { Router } from 'express';
+
+export const ordersRouter = Router();
+
+export function listOrderHandler(req: any, res: any): void {
+  res.json({});
+}
+
+export function deleteOrderHandler(req: any, res: any): void {
+  res.json({ deleted: true });
+}
+
+ordersRouter.get('/orders/:id', listOrderHandler);
+ordersRouter.delete('/orders/:id', deleteOrderHandler);
+"#,
+    );
+    repo.write_file(
+        "apps/web/src/server.ts",
+        r#"import express from 'express';
+import { ordersRouter } from './ordersRouter';
+
+const app = express();
+app.use('/api/v1', ordersRouter);
+"#,
+    );
+
+    // Next.js App Router endpoint
+    repo.write_file(
+        "apps/web/src/app/(shop)/api/next/orders/[id]/route.ts",
+        r#"export async function POST(): Promise<Response> {
+  return new Response('ok');
+}
+"#,
+    );
+
+    // Test file with Vitest `it(...)` block + named test callable
+    repo.write_file(
+        "apps/web/src/client.test.ts",
+        r#"import { formatInvoice } from './client';
+
+export function verifyInvoiceFormat(): void {
+  formatInvoice();
+}
+
+describe('invoice', () => {
+  it('formats invoice', () => {
+    formatInvoice();
+  });
+});
+"#,
+    );
+
+    // Syntax-error resilience
+    repo.write_file(
+        "apps/web/src/broken.ts",
+        "export function brokenFn(x: { return 1;\nexport function survivingTsSibling(): number { return 2; }\n",
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    assert_golden_corpus_expectations(
+        repo,
+        &GoldenExpectations {
+            expected_modules: &[
+                "pnpm-workspace.yaml",
+                "tsconfig.base.json",
+                "packages/core/package.json",
+                "packages/core/src/money.ts",
+                "apps/web/tsconfig.json",
+                "apps/web/src/barrel_a.ts",
+                "apps/web/src/client.ts",
+                "apps/web/src/app/(shop)/api/next/orders/[id]/route.ts",
+            ],
+            expected_resolved_edges: &[
+                (
+                    "urn:grafr:entity:apps/web/src/client.ts#formatInvoice",
+                    "calls",
+                    "urn:grafr:entity:packages/core/src/money.ts#MoneyFormatter::format",
+                ),
+                (
+                    "urn:grafr:entity:apps/web/src/client.ts#formatInvoice",
+                    "dependsOn",
+                    "urn:grafr:entity:apps/web/src/features/pricing.ts#DiscountCalculator",
+                ),
+            ],
+            expected_heuristic_edges: &[],
+            expected_inheritance_edges: &[
+                (
+                    "urn:grafr:entity:packages/core/src/money.ts#MoneyFormatter",
+                    "implements",
+                    "urn:grafr:entity:packages/core/src/money.ts#CurrencyPort",
+                ),
+                (
+                    "urn:grafr:entity:apps/web/src/features/pricing.ts#ExtendedCurrencyPort",
+                    "extends",
+                    "urn:grafr:entity:packages/core/src/money.ts#CurrencyPort",
+                ),
+                (
+                    "urn:grafr:entity:apps/web/src/features/pricing.ts#DiscountCalculator",
+                    "extends",
+                    "urn:grafr:entity:apps/web/src/features/pricing.ts#BaseCalculator",
+                ),
+                (
+                    "urn:grafr:entity:apps/web/src/features/pricing.ts#DiscountCalculator",
+                    "implements",
+                    "urn:grafr:entity:apps/web/src/features/pricing.ts#ExtendedCurrencyPort",
+                ),
+            ],
+            expected_directional_contracts: &[
+                (
+                    "urn:grafr:entity:apps/web/src/client.ts#getOrderViaGet",
+                    "callsEndpoint",
+                    "urn:grafr:entity:apps/web/src/ordersRouter.ts#listOrderHandler",
+                ),
+                (
+                    "urn:grafr:entity:apps/web/src/client.ts#getOrderViaFetch",
+                    "callsEndpoint",
+                    "urn:grafr:entity:apps/web/src/ordersRouter.ts#listOrderHandler",
+                ),
+                (
+                    "urn:grafr:entity:apps/web/src/client.ts#deleteOrderViaDelete",
+                    "callsEndpoint",
+                    "urn:grafr:entity:apps/web/src/ordersRouter.ts#deleteOrderHandler",
+                ),
+                (
+                    "urn:grafr:entity:apps/web/src/client.ts#createNextOrder",
+                    "callsEndpoint",
+                    "urn:grafr:entity:apps/web/src/app/%28shop%29/api/next/orders/%5Bid%5D/route.ts#POST",
+                ),
+            ],
+            forbidden_contract_links: &[
+                (
+                    "urn:grafr:entity:apps/web/src/client.ts#getOrderViaGet",
+                    "urn:grafr:entity:apps/web/src/ordersRouter.ts#deleteOrderHandler",
+                ),
+                (
+                    "urn:grafr:entity:apps/web/src/client.ts#deleteOrderViaDelete",
+                    "urn:grafr:entity:apps/web/src/ordersRouter.ts#listOrderHandler",
+                ),
+            ],
+            expected_external_symbols: &[
+                "urn:grafr:ext:npm:axios#get",
+                "urn:grafr:ext:npm:express#Router",
+            ],
+            expected_test_entities: &[
+                "urn:grafr:entity:apps/web/src/client.test.ts",
+                "urn:grafr:entity:apps/web/src/client.test.ts#verifyInvoiceFormat",
+            ],
+            expected_non_test_entities: &[
+                "urn:grafr:entity:apps/web/src/client.ts",
+                "urn:grafr:entity:apps/web/src/client.ts#formatInvoice",
+            ],
+            expected_verifies_edges: &[
+                (
+                    "urn:grafr:entity:apps/web/src/client.test.ts#verifyInvoiceFormat",
+                    "urn:grafr:entity:apps/web/src/client.ts#formatInvoice",
+                ),
+                (
+                    "urn:grafr:entity:apps/web/src/client.test.ts",
+                    "urn:grafr:entity:apps/web/src/client.ts#formatInvoice",
+                ),
+            ],
+            parse_error_surviving_siblings: &[(
+                "apps/web/src/broken.ts",
+                "urn:grafr:entity:apps/web/src/broken.ts#survivingTsSibling",
+            )],
+        },
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ticket02_rust_and_python_reexports_inheritance_nested_routers_directional_contracts_and_verifies()
+ {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        r#"[package]
+name = "ticket02-rust"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = "0.8"
+actix-web = "4"
+sqlx = "0.8"
+reqwest = "0.12"
+rdkafka = "0.37"
+"#,
+    );
+    repo.write_file(
+        "src/traits.rs",
+        r#"pub trait LedgerPort {
+    fn post_entry(&self, amount: i64) -> bool;
+}
+
+pub trait AuditablePort: LedgerPort {
+    fn audit_tag(&self) -> &'static str;
+}
+"#,
+    );
+    repo.write_file(
+        "src/ledger.rs",
+        r#"use crate::traits::{AuditablePort, LedgerPort};
+
+pub struct LedgerEngine;
+
+impl LedgerPort for LedgerEngine {
+    fn post_entry(&self, _amount: i64) -> bool {
+        true
+    }
+}
+
+impl AuditablePort for LedgerEngine {
+    fn audit_tag(&self) -> &'static str {
+        "ledger"
+    }
+}
+
+pub fn publish_settlement(producer: &rdkafka::FutureProducer, id: &str) {
+    let _ = (producer, id);
+    let _sql = "INSERT INTO settlements (id) VALUES ($1)";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ledger_post() {
+        let eng = LedgerEngine;
+        assert!(eng.post_entry(10));
+    }
+}
+"#,
+    );
+    // Cyclic `pub use` re-exports
+    repo.write_file(
+        "src/facade_a.rs",
+        "pub use crate::facade_b::*;\npub use crate::ledger::LedgerEngine as EngineAlias;\n",
+    );
+    repo.write_file("src/facade_b.rs", "pub use crate::facade_a::*;\n");
+    repo.write_file(
+        "src/api.rs",
+        r#"use axum::{Router, routing::{get, delete}};
+use actix_web::web;
+use crate::facade_a::EngineAlias;
+use crate::traits::LedgerPort;
+
+pub async fn get_settlement() -> &'static str {
+    let eng = EngineAlias;
+    let _ = eng.post_entry(1);
+    "ok"
+}
+
+pub async fn delete_settlement() -> &'static str {
+    "deleted"
+}
+
+#[actix_web::get("/invoices/{id}")]
+pub async fn get_invoice() -> &'static str {
+    "inv"
+}
+
+pub fn build_app_router() -> Router {
+    let nested = Router::new()
+        .route("/settlements/{id}", get(get_settlement).delete(delete_settlement));
+    Router::new().nest("/api/v1", nested)
+}
+
+pub fn configure_actix(cfg: &mut web::ServiceConfig) {
+    cfg.service(web::scope("/api/v2").service(get_invoice));
+}
+"#,
+    );
+    repo.write_file(
+        "src/lib.rs",
+        "pub mod api;\npub mod facade_a;\npub mod facade_b;\npub mod ledger;\npub mod traits;\npub mod wip_broken;\n",
+    );
+    repo.write_file(
+        "src/wip_broken.rs",
+        "pub fn broken_rust(x: {\npub fn surviving_rust_fn() -> bool { true }\n",
+    );
+
+    // SQL DDL
+    repo.write_file(
+        "db/schema.sql",
+        "CREATE TABLE settlements (id TEXT PRIMARY KEY);\n",
+    );
+
+    // Python package with __init__.py & __all__, Protocol/ABC inheritance, FastAPI & Flask nested routers
+    repo.write_file(
+        "worker/pyproject.toml",
+        "[project]\nname = \"py-worker\"\nversion = \"0.1.0\"\ndependencies = [\"fastapi\", \"flask\", \"httpx\", \"celery\"]\n",
+    );
+    repo.write_file("worker/pkg/__init__.py", "from .sub import PublicService, ConcreteService\n__all__ = [\"PublicService\", \"ConcreteService\"]\n");
+    repo.write_file(
+        "worker/pkg/sub/__init__.py",
+        "from .impl import ServiceProto as PublicService, ConcreteService\n",
+    );
+    repo.write_file(
+        "worker/pkg/sub/impl.py",
+        r#"from typing import Protocol
+
+class ServiceProto(Protocol):
+    def execute(self) -> int: ...
+
+class ConcreteService(ServiceProto):
+    def execute(self) -> int:
+        return 1
+
+class ExtendedService(ConcreteService):
+    def execute(self) -> int:
+        return 2
+"#,
+    );
+    repo.write_file(
+        "worker/routes.py",
+        r#"from fastapi import APIRouter, FastAPI
+from flask import Blueprint
+import httpx
+from celery import shared_task
+from pkg import PublicService, ConcreteService
+
+app = FastAPI()
+v1_router = APIRouter(prefix="/v1")
+bp = Blueprint("health", __name__, url_prefix="/bp")
+
+@v1_router.get("/settlements/{sid}")
+def proxy_get_settlement(sid: str):
+    svc = ConcreteService()
+    svc.execute()
+    return httpx.get(f"/api/v1/settlements/{sid}")
+
+@v1_router.get("/invoices/{iid}")
+def proxy_get_invoice(iid: str):
+    return httpx.get(f"/api/v2/invoices/{iid}")
+
+@bp.route("/ping", methods=["GET"])
+def flask_ping():
+    return "pong"
+
+app.include_router(v1_router, prefix="/api")
+
+def read_settlements(cursor, proto: PublicService):
+    proto.execute()
+    cursor.execute("SELECT id FROM settlements")
+
+@shared_task(name="events.settlement.done")
+def on_settlement_done(evt: dict):
+    pass
+"#,
+    );
+    repo.write_file(
+        "worker/test_ledger.py",
+        r#"from routes import read_settlements
+from pkg import ConcreteService
+
+def test_settlement_flow():
+    read_settlements(None, ConcreteService())
+"#,
+    );
+    // Rust publisher on same topic `events.settlement.done`
+    repo.write_file(
+        "src/events.rs",
+        r#"pub fn emit_settlement_done(producer: &rdkafka::FutureProducer) {
+    producer.publish("events.settlement.done", "{}");
+}
+"#,
+    );
+
+    repo.run_grafr(&["init"]).assert_success();
+
+    assert_golden_corpus_expectations(
+        repo,
+        &GoldenExpectations {
+            expected_modules: &[
+                "src/traits.rs",
+                "src/ledger.rs",
+                "src/api.rs",
+                "src/events.rs",
+                "worker/pkg/__init__.py",
+                "worker/pkg/sub/impl.py",
+                "worker/routes.py",
+                "worker/test_ledger.py",
+                "db/schema.sql",
+            ],
+            expected_resolved_edges: &[
+                // Rust `pub use` transitive alias resolution
+                (
+                    "urn:grafr:entity:src/api.rs#get_settlement",
+                    "dependsOn",
+                    "urn:grafr:entity:src/ledger.rs#LedgerEngine",
+                ),
+                // Python `__init__.py` transitive re-export resolution
+                (
+                    "urn:grafr:entity:worker/routes.py#proxy_get_settlement",
+                    "calls",
+                    "urn:grafr:entity:worker/pkg/sub/impl.py#ConcreteService::execute",
+                ),
+            ],
+            expected_heuristic_edges: &[],
+            expected_inheritance_edges: &[
+                // Rust `impl Trait for Type` & trait supertrait
+                (
+                    "urn:grafr:entity:src/ledger.rs#LedgerEngine",
+                    "implements",
+                    "urn:grafr:entity:src/traits.rs#LedgerPort",
+                ),
+                (
+                    "urn:grafr:entity:src/traits.rs#AuditablePort",
+                    "extends",
+                    "urn:grafr:entity:src/traits.rs#LedgerPort",
+                ),
+                // Python `Protocol` -> `implements`, concrete base -> `extends`
+                (
+                    "urn:grafr:entity:worker/pkg/sub/impl.py#ConcreteService",
+                    "implements",
+                    "urn:grafr:entity:worker/pkg/sub/impl.py#ServiceProto",
+                ),
+                (
+                    "urn:grafr:entity:worker/pkg/sub/impl.py#ExtendedService",
+                    "extends",
+                    "urn:grafr:entity:worker/pkg/sub/impl.py#ConcreteService",
+                ),
+            ],
+            expected_directional_contracts: &[
+                // Python httpx.get -> Rust Axum .nest("/api/v1") & Actix web::scope("/api/v2")
+                (
+                    "urn:grafr:entity:worker/routes.py#proxy_get_settlement",
+                    "callsEndpoint",
+                    "urn:grafr:entity:src/api.rs#get_settlement",
+                ),
+                (
+                    "urn:grafr:entity:worker/routes.py#proxy_get_invoice",
+                    "callsEndpoint",
+                    "urn:grafr:entity:src/api.rs#get_invoice",
+                ),
+                // SQL directional readsFrom / writesTo
+                (
+                    "urn:grafr:entity:worker/routes.py#read_settlements",
+                    "readsFrom",
+                    "urn:grafr:entity:db/schema.sql#settlements",
+                ),
+                (
+                    "urn:grafr:entity:src/ledger.rs#publish_settlement",
+                    "writesTo",
+                    "urn:grafr:entity:db/schema.sql#settlements",
+                ),
+                // Event directional publishesTo / subscribesTo
+                (
+                    "urn:grafr:entity:src/events.rs#emit_settlement_done",
+                    "publishesTo",
+                    "urn:grafr:entity:worker/routes.py#on_settlement_done",
+                ),
+                (
+                    "urn:grafr:entity:worker/routes.py#on_settlement_done",
+                    "subscribesTo",
+                    "urn:grafr:entity:src/events.rs#emit_settlement_done",
+                ),
+            ],
+            forbidden_contract_links: &[(
+                "urn:grafr:entity:worker/routes.py#proxy_get_settlement",
+                "urn:grafr:entity:src/api.rs#delete_settlement",
+            )],
+            expected_external_symbols: &[],
+            expected_test_entities: &[
+                "urn:grafr:entity:src/ledger.rs#tests::test_ledger_post",
+                "urn:grafr:entity:worker/test_ledger.py",
+                "urn:grafr:entity:worker/test_ledger.py#test_settlement_flow",
+            ],
+            expected_non_test_entities: &[
+                "urn:grafr:entity:src/ledger.rs#LedgerEngine",
+                "urn:grafr:entity:src/ledger.rs#LedgerEngine::post_entry",
+                "urn:grafr:entity:worker/routes.py#read_settlements",
+            ],
+            expected_verifies_edges: &[
+                (
+                    "urn:grafr:entity:src/ledger.rs#tests::test_ledger_post",
+                    "urn:grafr:entity:src/ledger.rs#LedgerEngine::post_entry",
+                ),
+                (
+                    "urn:grafr:entity:worker/test_ledger.py#test_settlement_flow",
+                    "urn:grafr:entity:worker/routes.py#read_settlements",
+                ),
+            ],
+            parse_error_surviving_siblings: &[(
+                "src/wip_broken.rs",
+                "urn:grafr:entity:src/wip_broken.rs#surviving_rust_fn",
+            )],
+        },
+    );
+
+    // Also verify Flask Blueprint `url_prefix="/bp"` + `@bp.route("/ping")` emitted `http:GET:/bp/ping`
+    let bp_ask = repo
+        .run_grafr(&[
+            "query",
+            "--json",
+            r#"
+            PREFIX gr: <https://grafr.dev/ontology/core#>
+            ASK {
+                GRAPH <urn:grafr:graph:actual> {
+                    <urn:grafr:entity:worker/routes.py#flask_ping> a gr:Endpoint ;
+                        gr:contractKey "http:GET:/bp/ping" .
+                }
+            }
+            "#,
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(
+        bp_ask["boolean"], true,
+        "expected Flask Blueprint prefix on flask_ping"
+    );
+}

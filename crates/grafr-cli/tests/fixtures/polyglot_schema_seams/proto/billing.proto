@@ -1,0 +1,31 @@
+// Billing gRPC service contract connecting the Go gateway to the Java billing service.
+syntax = "proto3";
+
+package billing.v1;
+
+import "common.proto";
+
+// BillingService exposes payment charge operations over gRPC.
+service BillingService {
+  // Charges a customer payment method for an order.
+  rpc Charge(ChargeRequest) returns (ChargeResponse);
+}
+
+// Input payload for BillingService.Charge.
+message ChargeRequest {
+  string order_id = 1;
+  common.v1.Money amount = 2;
+}
+
+// Result payload for BillingService.Charge.
+message ChargeResponse {
+  ChargeStatus status = 1;
+  string transaction_id = 2;
+}
+
+// Charge execution status.
+enum ChargeStatus {
+  CHARGE_STATUS_UNSPECIFIED = 0;
+  CHARGE_STATUS_CHARGED = 1;
+  CHARGE_STATUS_FAILED = 2;
+}

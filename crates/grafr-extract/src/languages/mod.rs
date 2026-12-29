@@ -1,12 +1,44 @@
+pub mod c_cpp;
+pub mod csharp;
+pub mod go;
+pub mod java;
+pub mod kotlin;
+pub mod openapi;
+pub mod php;
+pub mod protobuf;
 pub mod python;
 pub mod queries;
+pub mod ruby;
 pub mod rust;
 pub mod sql;
 pub mod typescript;
 
-use tree_sitter::Node;
+use tree_sitter::{Language, Node};
 
 use crate::model::{FileKind, RoleSignal};
+
+/// Returns the bundled `tree-sitter` [`Language`] for source/schema [`FileKind`]s that use a
+/// `tree-sitter` grammar, returning `None` for non-AST formats (OpenAPI and manifests/configs).
+pub fn tree_sitter_language_for(kind: FileKind) -> Option<Language> {
+    match kind {
+        FileKind::Rust => Some(tree_sitter_rust::LANGUAGE.into()),
+        FileKind::TypeScript => Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
+        FileKind::Tsx => Some(tree_sitter_typescript::LANGUAGE_TSX.into()),
+        FileKind::JavaScript => Some(tree_sitter_javascript::LANGUAGE.into()),
+        FileKind::Python => Some(tree_sitter_python::LANGUAGE.into()),
+        FileKind::Sql => Some(tree_sitter_sequel::LANGUAGE.into()),
+        FileKind::Go => Some(tree_sitter_go::LANGUAGE.into()),
+        FileKind::Java => Some(tree_sitter_java::LANGUAGE.into()),
+        FileKind::Kotlin => Some(tree_sitter_kotlin_ng::LANGUAGE.into()),
+        FileKind::CSharp => Some(tree_sitter_c_sharp::LANGUAGE.into()),
+        FileKind::Php => Some(tree_sitter_php::LANGUAGE_PHP.into()),
+        FileKind::Ruby => Some(tree_sitter_ruby::LANGUAGE.into()),
+        FileKind::C => Some(tree_sitter_c::LANGUAGE.into()),
+        FileKind::Cpp => Some(tree_sitter_cpp::LANGUAGE.into()),
+        FileKind::Protobuf => Some(tree_sitter_proto::LANGUAGE.into()),
+        _ => None,
+    }
+}
 
 pub fn record_messaging_method_signal(member: &str, signals: &mut Vec<RoleSignal>) {
     let signal = match member {
@@ -367,7 +399,7 @@ pub(crate) fn extract_leading_doc_comment(
             collected.reverse();
             clean_doc_summary(&collected.join("\n"))
         }
-        FileKind::CargoToml | FileKind::PackageJson | FileKind::PyprojectToml => None,
+        _ => None,
     }
 }
 
@@ -489,7 +521,7 @@ pub(crate) fn extract_module_doc_comment(source: &str, kind: FileKind) -> Option
                 clean_doc_summary(&collected.join("\n"))
             }
         }
-        FileKind::CargoToml | FileKind::PackageJson | FileKind::PyprojectToml => None,
+        _ => None,
     }
 }
 
@@ -637,11 +669,28 @@ pub fn normalize_code_fragment(raw: &str, kind: FileKind) -> String {
 fn strip_comments(raw: &str, kind: FileKind) -> String {
     let hash_comments = matches!(
         kind,
-        FileKind::Python | FileKind::CargoToml | FileKind::PyprojectToml
+        FileKind::Python
+            | FileKind::Ruby
+            | FileKind::Php
+            | FileKind::CargoToml
+            | FileKind::PyprojectToml
+            | FileKind::PnpmWorkspace
+            | FileKind::CMakeLists
     );
     let slash_comments = matches!(
         kind,
-        FileKind::Rust | FileKind::TypeScript | FileKind::Tsx | FileKind::JavaScript
+        FileKind::Rust
+            | FileKind::TypeScript
+            | FileKind::Tsx
+            | FileKind::JavaScript
+            | FileKind::Go
+            | FileKind::Java
+            | FileKind::Kotlin
+            | FileKind::CSharp
+            | FileKind::Php
+            | FileKind::C
+            | FileKind::Cpp
+            | FileKind::Protobuf
     );
     let sql_comments = matches!(kind, FileKind::Sql);
 
@@ -819,4 +868,38 @@ fn is_rust_char_literal(raw: &str, bytes: &[u8], quote_idx: usize) -> bool {
     let mut chars = raw[quote_idx + 1..].chars();
     let _first = chars.next();
     chars.next() == Some('\'')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tree_sitter::Parser;
+
+    #[test]
+    fn wave3_tree_sitter_grammars_load_with_tree_sitter_027() {
+        let samples = [
+            (FileKind::Go, "package main\nfunc main() {}\n"),
+            (FileKind::Java, "package acme; public class App {}\n"),
+            (FileKind::Kotlin, "package acme\nclass App\n"),
+            (FileKind::CSharp, "namespace Acme { public class App {} }\n"),
+            (FileKind::Php, "<?php\nclass App {}\n"),
+            (FileKind::Ruby, "class App\nend\n"),
+            (FileKind::C, "int main(void) { return 0; }\n"),
+            (FileKind::Cpp, "namespace acme { class App {}; }\n"),
+            (FileKind::Protobuf, "syntax = \"proto3\"; message Ping {}\n"),
+        ];
+
+        for (kind, src) in samples {
+            let lang = tree_sitter_language_for(kind).expect("grammar language");
+            let mut parser = Parser::new();
+            parser
+                .set_language(&lang)
+                .expect("set tree-sitter language");
+            let tree = parser.parse(src, None).expect("parse snippet");
+            assert!(
+                !tree.root_node().has_error(),
+                "unexpected parse error for {kind:?}"
+            );
+        }
+    }
 }

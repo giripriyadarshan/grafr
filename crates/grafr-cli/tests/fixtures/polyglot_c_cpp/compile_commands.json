@@ -1,0 +1,12 @@
+[
+  {
+    "directory": ".",
+    "command": "c++ -std=c++20 -Iinclude -isystem /usr/include -c src/ledger.cpp -o build/ledger.o",
+    "file": "src/ledger.cpp"
+  },
+  {
+    "directory": ".",
+    "command": "c++ -std=c++20 -Iinclude -isystem /usr/include -c src/stripe_gateway.cpp -o build/stripe_gateway.o",
+    "file": "src/stripe_gateway.cpp"
+  }
+]

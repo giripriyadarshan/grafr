@@ -56,6 +56,7 @@ pub fn emit_actual_quads(files: &[ExtractedFile], pass2: &Pass2Output) -> EmitAc
     let p_interface_fp = gr_node("interfaceFingerprint");
     let p_contract_key = gr_node("contractKey");
     let p_has_parse_error = gr_node("hasParseError");
+    let p_is_test_entity = gr_node("isTestEntity");
     let p_ecosystem = gr_node("ecosystem");
     let p_package_name = gr_node("packageName");
     let p_rel_source = gr_node("relationSource");
@@ -64,6 +65,9 @@ pub fn emit_actual_quads(files: &[ExtractedFile], pass2: &Pass2Output) -> EmitAc
     let p_res_conf = gr_node("resolutionConfidence");
     let p_calls = gr_node("calls");
     let p_depends_on = gr_node("dependsOn");
+    let p_implements = gr_node("implements");
+    let p_extends = gr_node("extends");
+    let p_verifies = gr_node("verifies");
 
     let mut quads = Vec::new();
     let mut entities_count = 0usize;
@@ -163,6 +167,9 @@ pub fn emit_actual_quads(files: &[ExtractedFile], pass2: &Pass2Output) -> EmitAc
             &p_interface_fp,
             Literal::new_simple_literal(&mod_fp),
         );
+        if file.is_test_file {
+            push_lit(&mut quads, &mod_iri, &p_is_test_entity, Literal::from(true));
+        }
         entity_digests.push(EmittedEntityDigest {
             entity_iri: mod_iri.as_str().to_string(),
             repo_path: file.repo_rel_path.clone(),
@@ -269,6 +276,9 @@ pub fn emit_actual_quads(files: &[ExtractedFile], pass2: &Pass2Output) -> EmitAc
                     Literal::new_simple_literal(doc),
                 );
             }
+            if entity.is_test_entity || file.is_test_file {
+                push_lit(&mut quads, &ent_iri, &p_is_test_entity, Literal::from(true));
+            }
             let ent_resolved = outbound_resolved_by_source
                 .get(ent_iri.as_str())
                 .cloned()
@@ -372,6 +382,9 @@ pub fn emit_actual_quads(files: &[ExtractedFile], pass2: &Pass2Output) -> EmitAc
             match rel.kind {
                 "calls" => push_node(&mut quads, &src_node, &p_calls, dst_node),
                 "dependsOn" => push_node(&mut quads, &src_node, &p_depends_on, dst_node),
+                "implements" => push_node(&mut quads, &src_node, &p_implements, dst_node),
+                "extends" => push_node(&mut quads, &src_node, &p_extends, dst_node),
+                "verifies" => push_node(&mut quads, &src_node, &p_verifies, dst_node),
                 _ => {}
             }
         }

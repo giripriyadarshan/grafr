@@ -24,8 +24,17 @@ use oxrdf::{GraphNameRef, NamedNodeRef, Quad};
 use rayon::prelude::*;
 use thiserror::Error;
 
+use crate::languages::c_cpp::extract_c_cpp_with_queries;
+use crate::languages::csharp::extract_csharp_with_queries;
+use crate::languages::go::extract_go_with_queries;
+use crate::languages::java::extract_java_with_queries;
+use crate::languages::kotlin::extract_kotlin_with_queries;
+use crate::languages::openapi::extract_openapi_file;
+use crate::languages::php::extract_php_with_queries;
+use crate::languages::protobuf::extract_protobuf_file_with_queries;
 use crate::languages::python::extract_python_with_queries;
 use crate::languages::queries::{CustomScmQueries, load_custom_scm_queries};
+use crate::languages::ruby::extract_ruby_with_queries;
 use crate::languages::rust::extract_rust_with_queries;
 use crate::languages::sql::extract_sql_with_queries;
 use crate::languages::typescript::extract_ts_or_js_with_queries;
@@ -165,6 +174,7 @@ impl PolyglotIndexer {
         }
         *self.file_cache.lock().unwrap_or_else(|p| p.into_inner()) = next_cache;
         extracted_files.sort_by(|a, b| a.repo_rel_path.cmp(&b.repo_rel_path));
+        compose_cross_file_router_prefixes(&mut extracted_files);
 
         let files_indexed = extracted_files.len();
 
@@ -305,6 +315,126 @@ fn compute_quads_slice_digest(quads: &[Quad]) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
+fn compose_cross_file_router_prefixes(files: &mut [ExtractedFile]) {
+    use crate::contracts::{compose_http_route, make_http_contract, parse_http_contract_key};
+    use crate::model::{ContractPolarity, EntityKind};
+    use crate::resolve::language_pack::{LanguagePack, ModuleTarget, WorkspaceRegistries};
+    use crate::resolve::python::PythonPack;
+    use crate::resolve::rust::RustPack;
+    use crate::resolve::ts_js::TsJsPack;
+
+    let has_any_mounts = files.iter().any(|f| !f.router_mounts.is_empty());
+    if !has_any_mounts {
+        return;
+    }
+
+    let mut prefix_by_target_file: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    {
+        let mut reg = WorkspaceRegistries::new(files);
+        let mut btree_ext_dummy = std::collections::BTreeSet::new();
+        let mut noop_rel = |_, _, _, _| {};
+        for f in files.iter() {
+            if f.kind.is_config_or_manifest() {
+                crate::resolve::pack_for_kind(f.kind).register_manifest_or_config(
+                    f,
+                    &mut reg,
+                    &mut btree_ext_dummy,
+                    &mut noop_rel,
+                );
+            }
+        }
+        RustPack.finalize_workspace(&mut reg, &mut btree_ext_dummy, &mut noop_rel);
+        TsJsPack.finalize_workspace(&mut reg, &mut btree_ext_dummy, &mut noop_rel);
+        PythonPack.finalize_workspace(&mut reg, &mut btree_ext_dummy, &mut noop_rel);
+
+        for f in files.iter() {
+            if f.router_mounts.is_empty() {
+                continue;
+            }
+            let pack = crate::resolve::pack_for_kind(f.kind);
+            for mount in &f.router_mounts {
+                if mount.prefix.is_empty() || mount.prefix == "/" {
+                    continue;
+                }
+                let ident_leaf = mount
+                    .router_ident
+                    .rsplit("::")
+                    .next()
+                    .and_then(|s| s.split('.').next())
+                    .unwrap_or(&mount.router_ident);
+                for imp in &f.imports {
+                    if imp.local_alias != mount.router_ident && imp.local_alias != ident_leaf {
+                        continue;
+                    }
+                    if let ModuleTarget::InRepo {
+                        file_path: target_file,
+                        ..
+                    } = pack.resolve_import(
+                        &f.repo_rel_path,
+                        imp.relative_level,
+                        &imp.module_spec,
+                        imp.imported_symbol.as_deref(),
+                        &reg,
+                    ) && target_file != f.repo_rel_path
+                    {
+                        let entry = prefix_by_target_file.entry(target_file).or_default();
+                        if !entry.contains(&mount.prefix) {
+                            entry.push(mount.prefix.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if prefix_by_target_file.is_empty() {
+        return;
+    }
+
+    for f in files.iter_mut() {
+        let Some(prefixes) = prefix_by_target_file.get(&f.repo_rel_path) else {
+            continue;
+        };
+        for ent in &mut f.entities {
+            if ent.kind != EntityKind::Endpoint || ent.contracts.is_empty() {
+                continue;
+            }
+            let existing = std::mem::take(&mut ent.contracts);
+            for c in existing {
+                if c.polarity == ContractPolarity::Provider
+                    && let Some((method, path)) = parse_http_contract_key(&c.key)
+                {
+                    let mut composed_any = false;
+                    for prefix in prefixes {
+                        let norm_prefix = prefix.trim_end_matches('/');
+                        let norm_prefix_lower = norm_prefix.to_ascii_lowercase();
+                        if !norm_prefix_lower.is_empty()
+                            && (path == norm_prefix_lower
+                                || path.starts_with(&format!("{norm_prefix_lower}/")))
+                        {
+                            continue;
+                        }
+                        let full = compose_http_route(prefix, path);
+                        if let Some(rec) = make_http_contract(method, &full, c.polarity)
+                            && !ent.contracts.contains(&rec)
+                        {
+                            ent.contracts.push(rec);
+                            composed_any = true;
+                        }
+                    }
+                    if !composed_any && !ent.contracts.contains(&c) {
+                        ent.contracts.push(c);
+                    }
+                } else if !ent.contracts.contains(&c) {
+                    ent.contracts.push(c);
+                }
+            }
+            ent.contracts.sort();
+            ent.contracts.dedup();
+        }
+    }
+}
+
 fn extract_source_file(
     file: &DiscoveredFile,
     source: &str,
@@ -318,9 +448,37 @@ fn extract_source_file(
         }
         FileKind::Python => extract_python_with_queries(&file.repo_rel_path, source, custom),
         FileKind::Sql => extract_sql_with_queries(&file.repo_rel_path, source, custom),
-        FileKind::CargoToml | FileKind::PackageJson | FileKind::PyprojectToml => {
-            extract_manifest(&file.repo_rel_path, file.kind, source)
+        FileKind::Go => extract_go_with_queries(&file.repo_rel_path, source, custom),
+        FileKind::Java => extract_java_with_queries(&file.repo_rel_path, source, custom),
+        FileKind::Kotlin => extract_kotlin_with_queries(&file.repo_rel_path, source, custom),
+        FileKind::CSharp => extract_csharp_with_queries(&file.repo_rel_path, source, custom),
+        FileKind::Php => extract_php_with_queries(&file.repo_rel_path, source, custom),
+        FileKind::Ruby => extract_ruby_with_queries(&file.repo_rel_path, source, custom),
+        FileKind::C | FileKind::Cpp => {
+            extract_c_cpp_with_queries(&file.repo_rel_path, file.kind, source, custom)
         }
+        FileKind::Protobuf => {
+            extract_protobuf_file_with_queries(&file.repo_rel_path, source, custom)
+        }
+        FileKind::OpenApi => extract_openapi_file(&file.repo_rel_path, source),
+        FileKind::CargoToml
+        | FileKind::PackageJson
+        | FileKind::PyprojectToml
+        | FileKind::TsConfig
+        | FileKind::JsConfig
+        | FileKind::PnpmWorkspace
+        | FileKind::GoMod
+        | FileKind::GoWork
+        | FileKind::PomXml
+        | FileKind::Gradle
+        | FileKind::Csproj
+        | FileKind::Sln
+        | FileKind::DirectoryPackagesProps
+        | FileKind::ComposerJson
+        | FileKind::Gemfile
+        | FileKind::Gemspec
+        | FileKind::CMakeLists
+        | FileKind::CompileCommands => extract_manifest(&file.repo_rel_path, file.kind, source),
     }
 }
 
@@ -541,5 +699,281 @@ mod tests {
         );
         assert!(large_raw.iter().any(|q| q.contains("#replaced_10>")));
         assert!(!large_raw.iter().any(|q| q.contains("#fn_b_10>")));
+    }
+
+    fn copy_fixture_into(src_root: &Path, current: &Path, dst_root: &Path) {
+        let mut entries: Vec<PathBuf> = fs::read_dir(current)
+            .expect("read fixture dir")
+            .map(|e| e.expect("dir entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                copy_fixture_into(src_root, &path, dst_root);
+            } else {
+                let rel = path.strip_prefix(src_root).expect("relative fixture path");
+                let target = dst_root.join(rel);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).expect("create target parent");
+                }
+                fs::copy(&path, &target).expect("copy fixture file");
+            }
+        }
+    }
+
+    fn store_ask_actual(store: &GrafrStore, where_clause: &str) -> bool {
+        let query = format!(
+            "PREFIX gr: <https://grafr.dev/ontology/core#>\nASK {{ GRAPH <urn:grafr:graph:actual> {{ {where_clause} }} }}"
+        );
+        let json_str = store
+            .execute_query(&query, grafr_core::store::SparqlOutputFormat::Json)
+            .expect("execute ASK");
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).expect("parse ASK JSON");
+        parsed["boolean"].as_bool().expect("boolean field")
+    }
+
+    #[test]
+    fn custom_scm_queries_load_and_apply_across_wave3_languages() {
+        let wt = TempWorktree::new("wave3-scm");
+        let queries_dir = wt.path.join(".grafr/queries");
+        fs::create_dir_all(&queries_dir).expect("create queries dir");
+
+        fs::write(
+            queries_dir.join("go.scm"),
+            "(function_declaration name: (identifier) @role.http_handler)\n",
+        )
+        .unwrap();
+        fs::write(
+            queries_dir.join("c_sharp.scm"),
+            "(method_declaration name: (identifier) @role.repository)\n",
+        )
+        .unwrap();
+        fs::write(
+            queries_dir.join("proto.scm"),
+            "(rpc (rpc_name) @entity.endpoint)\n",
+        )
+        .unwrap();
+
+        let scm = load_custom_scm_queries(&wt.path).expect("load custom scm");
+        assert_eq!(scm.queries_for(FileKind::Go).len(), 1);
+        assert_eq!(scm.queries_for(FileKind::CSharp).len(), 1);
+        assert_eq!(scm.queries_for(FileKind::Protobuf).len(), 1);
+
+        fs::write(
+            wt.path.join("main.go"),
+            "package main\nfunc CustomEntry() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            wt.path.join("Repo.cs"),
+            "namespace Demo;\npublic class Repo { public void Save() {} }\n",
+        )
+        .unwrap();
+
+        let store = GrafrStore::open_worktree(&wt.path).expect("open store");
+        let summary = PolyglotIndexer::new()
+            .index_into_store(&wt.path, &store)
+            .expect("index with custom scm");
+        assert_eq!(summary.parse_error_modules, 0);
+
+        let go_ent = grafr_core::iri::code_entity_iri("main.go", "CustomEntry");
+        assert!(store_ask_actual(
+            &store,
+            &format!("{} gr:hasRole gr:HttpHandler .", go_ent)
+        ));
+        let cs_ent = grafr_core::iri::code_entity_iri("Repo.cs", "Demo.Repo::Save")
+            .as_str()
+            .to_string();
+        assert!(store_ask_actual(
+            &store,
+            &format!("<{cs_ent}> gr:hasRole gr:Repository .")
+        ));
+    }
+
+    #[test]
+    fn polyglot_indexer_end_to_end_verification_on_all_wave3_fixtures() {
+        let fixtures_root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../grafr-cli/tests/fixtures");
+
+        // 1. polyglot_go_jvm
+        {
+            let wt = TempWorktree::new("go-jvm-e2e");
+            let src = fixtures_root.join("polyglot_go_jvm");
+            copy_fixture_into(&src, &src, &wt.path);
+            let store = GrafrStore::open_worktree(&wt.path).expect("open store");
+            let summary = PolyglotIndexer::new()
+                .index_into_store(&wt.path, &store)
+                .expect("index go_jvm");
+            assert_eq!(summary.parse_error_modules, 0);
+
+            let kotlin_impl = grafr_core::iri::code_entity_iri(
+                "jvm_service/src/main/kotlin/com/acme/billing/DefaultLedgerService.kt",
+                "DefaultLedgerService",
+            )
+            .as_str()
+            .to_string();
+            let java_iface = grafr_core::iri::code_entity_iri(
+                "jvm_service/src/main/java/com/acme/billing/LedgerService.java",
+                "LedgerService",
+            )
+            .as_str()
+            .to_string();
+            assert!(store_ask_actual(
+                &store,
+                &format!(
+                    "?r gr:relationSource <{kotlin_impl}> ; gr:relationKind \"implements\" ; gr:relationTarget <{java_iface}> ; gr:resolutionConfidence \"resolved\" ."
+                ),
+            ));
+        }
+
+        // 2. polyglot_dotnet_php_ruby
+        {
+            let wt = TempWorktree::new("dotnet-php-ruby-e2e");
+            let src = fixtures_root.join("polyglot_dotnet_php_ruby");
+            copy_fixture_into(&src, &src, &wt.path);
+            let store = GrafrStore::open_worktree(&wt.path).expect("open store");
+            let summary = PolyglotIndexer::new()
+                .index_into_store(&wt.path, &store)
+                .expect("index dotnet_php_ruby");
+            assert_eq!(summary.parse_error_modules, 0);
+
+            let cs_test = grafr_core::iri::code_entity_iri(
+                "dotnet/Acme.Tests/OrdersControllerTests.cs",
+                "Acme.Tests.GatewayTests::StripeGatewayChargesPositiveAmount",
+            )
+            .as_str()
+            .to_string();
+            let cs_stripe_charge = grafr_core::iri::code_entity_iri(
+                "dotnet/Acme.Billing/StripeGateway.cs",
+                "Acme.Billing.StripeGateway::Charge((string orderId, decimal amount))",
+            )
+            .as_str()
+            .to_string();
+            assert!(store_ask_actual(
+                &store,
+                &format!("<{cs_test}> gr:isTestEntity true ; gr:verifies <{cs_stripe_charge}> ."),
+            ));
+
+            let php_test = grafr_core::iri::code_entity_iri(
+                "php/tests/OrderControllerTest.php",
+                r"Tests\OrderControllerTest::testFinalizesInvoice",
+            )
+            .as_str()
+            .to_string();
+            let php_finalize = grafr_core::iri::code_entity_iri(
+                "php/app/Billing/InvoiceService.php",
+                r"App\Billing\InvoiceService::finalize",
+            )
+            .as_str()
+            .to_string();
+            assert!(store_ask_actual(
+                &store,
+                &format!("<{php_test}> gr:isTestEntity true ; gr:verifies <{php_finalize}> ."),
+            ));
+
+            let rb_spec =
+                grafr_core::iri::module_iri("ruby/spec/services/billing/refund_service_spec.rb")
+                    .as_str()
+                    .to_string();
+            let rb_refund = grafr_core::iri::code_entity_iri(
+                "ruby/app/services/billing/refund_service.rb",
+                "Billing::RefundService",
+            )
+            .as_str()
+            .to_string();
+            assert!(store_ask_actual(
+                &store,
+                &format!("<{rb_spec}> gr:isTestEntity true ; gr:verifies <{rb_refund}> ."),
+            ));
+        }
+
+        // 3. polyglot_c_cpp
+        {
+            let wt = TempWorktree::new("c-cpp-e2e");
+            let src = fixtures_root.join("polyglot_c_cpp");
+            copy_fixture_into(&src, &src, &wt.path);
+            let store = GrafrStore::open_worktree(&wt.path).expect("open store");
+            let summary = PolyglotIndexer::new()
+                .index_into_store(&wt.path, &store)
+                .expect("index c_cpp");
+            assert_eq!(summary.parse_error_modules, 0);
+
+            let gtest_record = grafr_core::iri::code_entity_iri(
+                "tests/ledger_test.cpp",
+                "LedgerServiceTest::RecordsValidCharge",
+            )
+            .as_str()
+            .to_string();
+            let cpp_record = grafr_core::iri::code_entity_iri(
+                "src/ledger.cpp",
+                "billing::LedgerService::record_charge",
+            )
+            .as_str()
+            .to_string();
+            assert!(store_ask_actual(
+                &store,
+                &format!("<{gtest_record}> gr:isTestEntity true ; gr:verifies <{cpp_record}> ."),
+            ));
+        }
+
+        // 4. polyglot_schema_seams
+        {
+            let wt = TempWorktree::new("schema-seams-e2e");
+            let src = fixtures_root.join("polyglot_schema_seams");
+            copy_fixture_into(&src, &src, &wt.path);
+            let store = GrafrStore::open_worktree(&wt.path).expect("open store");
+            let summary = PolyglotIndexer::new()
+                .index_into_store(&wt.path, &store)
+                .expect("index schema_seams");
+            assert_eq!(summary.parse_error_modules, 0);
+
+            let ts_submit =
+                grafr_core::iri::code_entity_iri("frontend/src/ordersClient.ts", "submitOrder")
+                    .as_str()
+                    .to_string();
+            let openapi_create =
+                grafr_core::iri::code_entity_iri("specs/orders.openapi.yaml", "createOrder")
+                    .as_str()
+                    .to_string();
+            let go_create =
+                grafr_core::iri::code_entity_iri("gateway/main.go", "OrderHandler::CreateOrder")
+                    .as_str()
+                    .to_string();
+            let proto_charge = grafr_core::iri::code_entity_iri(
+                "proto/billing.proto",
+                "billing.v1.BillingService::Charge",
+            )
+            .as_str()
+            .to_string();
+            let java_charge = grafr_core::iri::code_entity_iri(
+                "billing-service/src/main/java/com/acme/billing/BillingServiceImpl.java",
+                "BillingServiceImpl::charge",
+            )
+            .as_str()
+            .to_string();
+            let java_repo_record = grafr_core::iri::code_entity_iri(
+                "billing-service/src/main/java/com/acme/billing/OrderRepository.java",
+                "OrderRepository::recordCharge",
+            )
+            .as_str()
+            .to_string();
+            let sql_orders =
+                grafr_core::iri::code_entity_iri("migrations/001_orders.sql", "orders")
+                    .as_str()
+                    .to_string();
+
+            for (s, p, o) in [
+                (&ts_submit, "callsEndpoint", &openapi_create),
+                (&openapi_create, "callsEndpoint", &go_create),
+                (&go_create, "callsEndpoint", &proto_charge),
+                (&proto_charge, "callsEndpoint", &java_charge),
+                (&java_repo_record, "writesTo", &sql_orders),
+            ] {
+                assert!(
+                    store_ask_actual(&store, &format!("<{s}> gr:{p} <{o}> .")),
+                    "expected ({s} gr:{p} {o})"
+                );
+            }
+        }
     }
 }

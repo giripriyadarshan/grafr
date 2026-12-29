@@ -1,16 +1,45 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum FileKind {
+    // Source & Schema languages
     Rust,
     TypeScript,
     Tsx,
     JavaScript,
     Python,
     Sql,
+    Go,
+    Java,
+    Kotlin,
+    CSharp,
+    Php,
+    Ruby,
+    C,
+    Cpp,
+    OpenApi,
+    Protobuf,
+    // Manifest & Pass-2 config files
     CargoToml,
     PackageJson,
     PyprojectToml,
+    TsConfig,
+    JsConfig,
+    PnpmWorkspace,
+    GoMod,
+    GoWork,
+    PomXml,
+    Gradle,
+    Csproj,
+    Sln,
+    DirectoryPackagesProps,
+    ComposerJson,
+    Gemfile,
+    Gemspec,
+    CMakeLists,
+    CompileCommands,
 }
 
 impl FileKind {
@@ -22,19 +51,77 @@ impl FileKind {
             Self::JavaScript => "javascript",
             Self::Python => "python",
             Self::Sql => "sql",
-            Self::CargoToml => "toml",
-            Self::PackageJson => "json",
-            Self::PyprojectToml => "toml",
+            Self::Go => "go",
+            Self::Java => "java",
+            Self::Kotlin => "kotlin",
+            Self::CSharp => "csharp",
+            Self::Php => "php",
+            Self::Ruby => "ruby",
+            Self::C => "c",
+            Self::Cpp => "cpp",
+            Self::OpenApi => "openapi",
+            Self::Protobuf => "protobuf",
+            Self::CargoToml | Self::PyprojectToml => "toml",
+            Self::PackageJson
+            | Self::TsConfig
+            | Self::JsConfig
+            | Self::ComposerJson
+            | Self::CompileCommands => "json",
+            Self::PnpmWorkspace => "yaml",
+            Self::GoMod | Self::GoWork => "gomod",
+            Self::PomXml | Self::Csproj | Self::DirectoryPackagesProps => "xml",
+            Self::Gradle => "gradle",
+            Self::Sln => "sln",
+            Self::Gemfile | Self::Gemspec => "ruby",
+            Self::CMakeLists => "cmake",
         }
     }
 
     pub const fn language_family(self) -> &'static str {
         match self {
             Self::Rust | Self::CargoToml => "rust",
-            Self::TypeScript | Self::Tsx | Self::JavaScript | Self::PackageJson => "ts_js",
+            Self::TypeScript
+            | Self::Tsx
+            | Self::JavaScript
+            | Self::PackageJson
+            | Self::TsConfig
+            | Self::JsConfig
+            | Self::PnpmWorkspace => "ts_js",
             Self::Python | Self::PyprojectToml => "python",
             Self::Sql => "sql",
+            Self::Go | Self::GoMod | Self::GoWork => "go",
+            Self::Java | Self::Kotlin | Self::PomXml | Self::Gradle => "jvm",
+            Self::CSharp | Self::Csproj | Self::Sln | Self::DirectoryPackagesProps => "csharp",
+            Self::Php | Self::ComposerJson => "php",
+            Self::Ruby | Self::Gemfile | Self::Gemspec => "ruby",
+            Self::C | Self::Cpp | Self::CMakeLists | Self::CompileCommands => "c_cpp",
+            Self::OpenApi => "openapi",
+            Self::Protobuf => "protobuf",
         }
+    }
+
+    pub const fn is_config_or_manifest(self) -> bool {
+        matches!(
+            self,
+            Self::CargoToml
+                | Self::PackageJson
+                | Self::PyprojectToml
+                | Self::TsConfig
+                | Self::JsConfig
+                | Self::PnpmWorkspace
+                | Self::GoMod
+                | Self::GoWork
+                | Self::PomXml
+                | Self::Gradle
+                | Self::Csproj
+                | Self::Sln
+                | Self::DirectoryPackagesProps
+                | Self::ComposerJson
+                | Self::Gemfile
+                | Self::Gemspec
+                | Self::CMakeLists
+                | Self::CompileCommands
+        )
     }
 }
 
@@ -75,6 +162,37 @@ impl ResolutionConfidence {
             Self::Heuristic => "heuristic",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum InheritanceKind {
+    Implements,
+    Extends,
+}
+
+impl InheritanceKind {
+    pub const fn relation_kind(self) -> &'static str {
+        match self {
+            Self::Implements => "implements",
+            Self::Extends => "extends",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RawInheritance {
+    pub child_qname: String,
+    pub target_name: String,
+    pub kind: InheritanceKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RawReExport {
+    pub source_module_spec: String,
+    pub relative_level: usize,
+    pub exported_symbol: Option<String>,
+    pub alias: Option<String>,
+    pub is_wildcard: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +249,21 @@ pub enum ContractPolarity {
 pub struct ContractRecord {
     pub key: String,
     pub polarity: ContractPolarity,
+    pub http_method: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TsConfigInfo {
+    pub base_url: Option<String>,
+    pub paths: BTreeMap<String, Vec<String>>,
+    pub extends: Option<String>,
+    pub references: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RouterMount {
+    pub router_ident: String,
+    pub prefix: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +282,8 @@ pub struct ExtractedEntity {
     pub local_var_types: Vec<(String, String)>,
     pub role_signals: Vec<RoleSignal>,
     pub contracts: Vec<ContractRecord>,
+    pub inheritances: Vec<RawInheritance>,
+    pub is_test_entity: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -156,6 +291,15 @@ pub struct ManifestInfo {
     pub ecosystem: String,
     pub package_name: Option<String>,
     pub external_packages: Vec<String>,
+    pub exports: BTreeMap<String, Vec<String>>,
+    pub workspace_globs: Vec<String>,
+    pub workspace_dirs: Vec<String>,
+    pub replace_directives: BTreeMap<String, String>,
+    pub root_namespace: Option<String>,
+    pub project_refs: Vec<String>,
+    pub psr4_autoload: BTreeMap<String, Vec<String>>,
+    pub include_paths: Vec<String>,
+    pub source_roots: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,13 +307,20 @@ pub struct ExtractedFile {
     pub repo_rel_path: String,
     pub kind: FileKind,
     pub has_parse_error: bool,
+    pub is_test_file: bool,
     pub module_signature: String,
     pub module_body_digest: String,
     pub module_doc_summary: Option<String>,
     pub line_count: u32,
     pub imports: Vec<RawImport>,
+    pub re_exports: Vec<RawReExport>,
+    pub inheritances: Vec<RawInheritance>,
+    pub top_level_references: Vec<RawReference>,
     pub entities: Vec<ExtractedEntity>,
     pub manifest: Option<ManifestInfo>,
+    pub ts_config: Option<TsConfigInfo>,
+    pub python_all: Option<Vec<String>>,
+    pub router_mounts: Vec<RouterMount>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

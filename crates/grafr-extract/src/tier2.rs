@@ -7,10 +7,14 @@ use grafr_core::store::GrafrStore;
 use oxrdf::{NamedNode, Quad};
 
 use crate::ExtractError;
-use crate::model::{ContractPolarity, EntityKind, ExtractedFile, ResolutionConfidence, RoleSignal};
+use crate::contracts::{http_contract_parts_match, parse_http_contract_key};
+use crate::model::{
+    ContractPolarity, EntityKind, ExtractedFile, FileKind, ResolutionConfidence, RoleSignal,
+};
 use crate::resolve::Pass2Output;
 
 const DB_PACKAGES: &[&str] = &[
+    // Rust
     "sqlx",
     "diesel",
     "sea-orm",
@@ -19,6 +23,7 @@ const DB_PACKAGES: &[&str] = &[
     "tokio_postgres",
     "rusqlite",
     "mongodb",
+    // TypeScript / JavaScript
     "@prisma/client",
     "prisma",
     "typeorm",
@@ -29,6 +34,7 @@ const DB_PACKAGES: &[&str] = &[
     "mongoose",
     "kysely",
     "better-sqlite3",
+    // Python
     "sqlalchemy",
     "psycopg",
     "psycopg2",
@@ -38,9 +44,37 @@ const DB_PACKAGES: &[&str] = &[
     "peewee",
     "tortoise-orm",
     "pymongo",
+    // Go
+    "gorm.io/gorm",
+    "github.com/jackc/pgx",
+    "github.com/jackc/pgx/v5",
+    "github.com/jmoiron/sqlx",
+    "github.com/uptrace/bun",
+    "entgo.io/ent",
+    // Java / Kotlin
+    "org.springframework.boot:spring-boot-starter-data-jpa",
+    "org.springframework.data:spring-data-jpa",
+    "org.jetbrains.exposed:exposed-core",
+    "org.hibernate.orm:hibernate-core",
+    "org.jooq:jooq",
+    // C# / .NET
+    "Microsoft.EntityFrameworkCore",
+    "Npgsql.EntityFrameworkCore.PostgreSQL",
+    "Dapper",
+    // PHP
+    "doctrine/orm",
+    "illuminate/database",
+    // Ruby
+    "activerecord",
+    // C / C++
+    "SQLite3",
+    "sqlite3.h",
+    "libpqxx",
+    "pqxx/pqxx",
 ];
 
 const MESSAGING_PACKAGES: &[&str] = &[
+    // Rust
     "rdkafka",
     "async-nats",
     "async_nats",
@@ -48,6 +82,7 @@ const MESSAGING_PACKAGES: &[&str] = &[
     "aws-sdk-sns",
     "aws-sdk-sqs",
     "aws-sdk-eventbridge",
+    // TypeScript / JavaScript
     "kafkajs",
     "amqplib",
     "bullmq",
@@ -55,6 +90,7 @@ const MESSAGING_PACKAGES: &[&str] = &[
     "@aws-sdk/client-sns",
     "@aws-sdk/client-sqs",
     "@aws-sdk/client-eventbridge",
+    // Python
     "celery",
     "kombu",
     "pika",
@@ -63,9 +99,29 @@ const MESSAGING_PACKAGES: &[&str] = &[
     "kafka-python",
     "confluent-kafka",
     "confluent_kafka",
+    // Go
+    "github.com/segmentio/kafka-go",
+    "github.com/nats-io/nats.go",
+    "github.com/confluentinc/confluent-kafka-go",
+    "github.com/rabbitmq/amqp091-go",
+    "github.com/IBM/sarama",
+    // Java / Kotlin
+    "org.springframework.kafka:spring-kafka",
+    "org.springframework.amqp:spring-rabbit",
+    // C# / .NET
+    "MassTransit",
+    "Azure.Messaging.ServiceBus",
+    "RabbitMQ.Client",
+    // PHP
+    "symfony/messenger",
+    "enqueue/rdkafka",
+    // Ruby
+    "sidekiq",
+    "bunny",
 ];
 
 const HTTP_SERVER_PACKAGES: &[&str] = &[
+    // Rust
     "axum",
     "actix-web",
     "actix_web",
@@ -73,16 +129,51 @@ const HTTP_SERVER_PACKAGES: &[&str] = &[
     "warp",
     "poem",
     "salvo",
+    // TypeScript / JavaScript
     "express",
     "fastify",
     "hono",
     "koa",
     "@nestjs/common",
+    // Python
     "fastapi",
     "flask",
     "starlette",
     "django",
     "aiohttp",
+    // Go
+    "github.com/gin-gonic/gin",
+    "github.com/go-chi/chi",
+    "github.com/go-chi/chi/v5",
+    "github.com/labstack/echo",
+    "github.com/labstack/echo/v4",
+    "github.com/gofiber/fiber",
+    "github.com/gofiber/fiber/v2",
+    "github.com/gorilla/mux",
+    "google.golang.org/grpc",
+    // Java / Kotlin
+    "org.springframework.boot:spring-boot-starter-web",
+    "io.ktor:ktor-server-core",
+    "io.grpc:grpc-stub",
+    // C# / .NET
+    "Microsoft.AspNetCore.App",
+    "Microsoft.AspNetCore.Mvc",
+    // PHP
+    "laravel/framework",
+    "symfony/framework-bundle",
+    // Ruby
+    "rails",
+    "sinatra",
+    "actionpack",
+    // C / C++
+    "cpp-httplib",
+    "httplib.h",
+    "crow",
+    "crow.h",
+    "drogon",
+    "drogon/drogon.h",
+    "gRPC",
+    "grpcpp/grpcpp.h",
 ];
 
 const BUILTIN_TIER2_SPARQL_UPDATES: &[&str] = &[
@@ -128,7 +219,6 @@ pub fn compute_tier2_role_quads(files: &[ExtractedFile], pass2: &Pass2Output) ->
     let role_pub = gr_node("EventPublisher");
     let role_sub = gr_node("EventConsumer");
 
-    // Map each entity IRI -> set of resolved outbound ExternalSymbol `(package, symbol)` tuples.
     let mut outbound_ext_by_entity: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for rel in &pass2.relations {
         if rel.confidence != ResolutionConfidence::Resolved {
@@ -169,7 +259,6 @@ pub fn compute_tier2_role_quads(files: &[ExtractedFile], pass2: &Pass2Output) ->
                     .any(|h| pkg.eq_ignore_ascii_case(h))
             });
 
-            // HttpHandler
             if ent.kind == EntityKind::Endpoint
                 || ent.role_signals.contains(&RoleSignal::HttpEndpoint)
                 || (ent.kind == EntityKind::Callable
@@ -191,7 +280,6 @@ pub fn compute_tier2_role_quads(files: &[ExtractedFile], pass2: &Pass2Output) ->
                 roles_to_emit.insert((ent_iri.clone(), "HttpHandler"));
             }
 
-            // Repository
             if uses_db_pkg
                 || ent.role_signals.contains(&RoleSignal::EmbeddedSqlQuery)
                 || ent.role_signals.contains(&RoleSignal::CustomRepository)
@@ -204,7 +292,7 @@ pub fn compute_tier2_role_quads(files: &[ExtractedFile], pass2: &Pass2Output) ->
                 }
             }
 
-            // EventPublisher
+            let short_lower = ent.short_name.to_ascii_lowercase();
             let has_producer_ext = exts.iter().any(|(_, sym)| {
                 let lower = sym.to_ascii_lowercase();
                 lower.contains("producer") || lower.contains("publisher")
@@ -213,15 +301,14 @@ pub fn compute_tier2_role_quads(files: &[ExtractedFile], pass2: &Pass2Output) ->
                 || (uses_msg_pkg
                     && (ent.role_signals.contains(&RoleSignal::MessagingPublishCall)
                         || has_producer_ext
-                        || ent.short_name.starts_with("publish")
-                        || ent.short_name.starts_with("emit")
+                        || short_lower.starts_with("publish")
+                        || short_lower.starts_with("emit")
                         || ent.short_name.ends_with("Publisher")
                         || ent.short_name.ends_with("Producer")))
             {
                 roles_to_emit.insert((ent_iri.clone(), "EventPublisher"));
             }
 
-            // EventConsumer
             let has_consumer_ext = exts.iter().any(|(_, sym)| {
                 let lower = sym.to_ascii_lowercase();
                 lower.contains("consumer")
@@ -234,7 +321,7 @@ pub fn compute_tier2_role_quads(files: &[ExtractedFile], pass2: &Pass2Output) ->
                 || (uses_msg_pkg
                     && (ent.role_signals.contains(&RoleSignal::MessagingConsumeCall)
                         || has_consumer_ext
-                        || ent.short_name.starts_with("consume")
+                        || short_lower.starts_with("consume")
                         || ent.short_name.ends_with("Consumer")
                         || ent.short_name.ends_with("Subscriber")))
             {
@@ -243,7 +330,6 @@ pub fn compute_tier2_role_quads(files: &[ExtractedFile], pass2: &Pass2Output) ->
         }
     }
 
-    // Methods defined on a `Repository` TypeDefinition inherit `gr:Repository`.
     for file in files {
         for ent in &file.entities {
             if matches!(ent.kind, EntityKind::Callable | EntityKind::Endpoint)
@@ -284,19 +370,28 @@ pub fn compute_tier2_role_quads(files: &[ExtractedFile], pass2: &Pass2Output) ->
 struct ContractParticipant {
     entity_iri: String,
     language_family: &'static str,
+    is_schema: bool,
     polarity: ContractPolarity,
+    http_method: Option<String>,
 }
 
-/// Materializes cross-boundary `ContractLink` (`gr:communicatesVia`) quads across languages and
-/// runtimes when `CodeEntity` nodes share normalized HTTP route templates, RPC/schema/event names,
-/// or SQL table identifiers.
+/// Materializes cross-boundary `ContractLink` (`gr:communicatesVia` AND directional predicates
+/// `gr:callsEndpoint`, `gr:readsFrom`, `gr:writesTo`, `gr:publishesTo`, `gr:subscribesTo`) across
+/// languages and runtimes when `CodeEntity` nodes share normalized HTTP route templates (with
+/// method-aware matching), RPC/event names, or SQL table identifiers.
 pub fn compute_tier2_contract_link_quads(files: &[ExtractedFile]) -> Vec<Quad> {
     let actual_graph = GraphKind::Actual.named_node();
     let p_communicates_via = gr_node("communicatesVia");
+    let p_calls_endpoint = gr_node("callsEndpoint");
+    let p_reads_from = gr_node("readsFrom");
+    let p_writes_to = gr_node("writesTo");
+    let p_publishes_to = gr_node("publishesTo");
+    let p_subscribes_to = gr_node("subscribesTo");
 
-    let mut by_key: BTreeMap<String, Vec<ContractParticipant>> = BTreeMap::new();
+    let mut by_group_key: BTreeMap<String, Vec<ContractParticipant>> = BTreeMap::new();
     for file in files {
         let lang_family = file.kind.language_family();
+        let is_schema = matches!(file.kind, FileKind::OpenApi | FileKind::Protobuf);
         for ent in &file.entities {
             if ent.contracts.is_empty() {
                 continue;
@@ -305,56 +400,122 @@ pub fn compute_tier2_contract_link_quads(files: &[ExtractedFile]) -> Vec<Quad> {
                 .as_str()
                 .to_string();
             for c in &ent.contracts {
-                by_key
-                    .entry(c.key.clone())
+                let (group_key, method) = if let Some((m, path)) = parse_http_contract_key(&c.key) {
+                    (
+                        format!("http:{path}"),
+                        c.http_method.clone().or_else(|| m.map(ToOwned::to_owned)),
+                    )
+                } else {
+                    (c.key.clone(), c.http_method.clone())
+                };
+                by_group_key
+                    .entry(group_key)
                     .or_default()
                     .push(ContractParticipant {
                         entity_iri: ent_iri.clone(),
                         language_family: lang_family,
+                        is_schema,
                         polarity: c.polarity,
+                        http_method: method,
                     });
             }
         }
     }
 
-    let mut pairs: BTreeSet<(String, String)> = BTreeSet::new();
-    for (key, participants) in &by_key {
+    // `(pred_local_name, src_iri, dst_iri)`
+    let mut emitted_edges: BTreeSet<(&'static str, String, String)> = BTreeSet::new();
+
+    for (group_key, participants) in &by_group_key {
         if participants.len() < 2 {
             continue;
         }
-        if key.starts_with("http:") {
+        if group_key.starts_with("http:") {
             for a in participants {
-                if a.polarity != ContractPolarity::Consumer {
+                let is_consumer = a.polarity == ContractPolarity::Consumer;
+                let is_schema_bridge = a.is_schema && a.polarity == ContractPolarity::Provider;
+                if !is_consumer && !is_schema_bridge {
                     continue;
                 }
                 for b in participants {
-                    if b.polarity == ContractPolarity::Provider && a.entity_iri != b.entity_iri {
-                        pairs.insert((a.entity_iri.clone(), b.entity_iri.clone()));
+                    if b.polarity == ContractPolarity::Provider
+                        && a.entity_iri != b.entity_iri
+                        && (!is_schema_bridge || !b.is_schema)
+                        && http_contract_parts_match(
+                            a.http_method.as_deref(),
+                            b.http_method.as_deref(),
+                        )
+                    {
+                        emitted_edges.insert((
+                            "communicatesVia",
+                            a.entity_iri.clone(),
+                            b.entity_iri.clone(),
+                        ));
+                        emitted_edges.insert((
+                            "callsEndpoint",
+                            a.entity_iri.clone(),
+                            b.entity_iri.clone(),
+                        ));
                     }
                 }
             }
-        } else if key.starts_with("rpc:") {
+        } else if group_key.starts_with("rpc:") {
             for a in participants {
                 for b in participants {
                     if a.entity_iri == b.entity_iri {
                         continue;
                     }
-                    let should_link = match (a.polarity, b.polarity) {
-                        // RPC client -> RPC server handler
-                        (ContractPolarity::Consumer, ContractPolarity::Provider) => true,
-                        // Event publisher -> Event subscriber / handler
+                    match (a.polarity, b.polarity) {
+                        (ContractPolarity::Consumer, ContractPolarity::Provider) => {
+                            emitted_edges.insert((
+                                "communicatesVia",
+                                a.entity_iri.clone(),
+                                b.entity_iri.clone(),
+                            ));
+                            emitted_edges.insert((
+                                "callsEndpoint",
+                                a.entity_iri.clone(),
+                                b.entity_iri.clone(),
+                            ));
+                        }
+                        (ContractPolarity::Provider, ContractPolarity::Provider)
+                            if a.is_schema && !b.is_schema =>
+                        {
+                            emitted_edges.insert((
+                                "communicatesVia",
+                                a.entity_iri.clone(),
+                                b.entity_iri.clone(),
+                            ));
+                            emitted_edges.insert((
+                                "callsEndpoint",
+                                a.entity_iri.clone(),
+                                b.entity_iri.clone(),
+                            ));
+                        }
                         (
                             ContractPolarity::Producer,
                             ContractPolarity::Consumer | ContractPolarity::Provider,
-                        ) => true,
-                        _ => false,
-                    };
-                    if should_link {
-                        pairs.insert((a.entity_iri.clone(), b.entity_iri.clone()));
+                        ) => {
+                            emitted_edges.insert((
+                                "communicatesVia",
+                                a.entity_iri.clone(),
+                                b.entity_iri.clone(),
+                            ));
+                            emitted_edges.insert((
+                                "publishesTo",
+                                a.entity_iri.clone(),
+                                b.entity_iri.clone(),
+                            ));
+                            emitted_edges.insert((
+                                "subscribesTo",
+                                b.entity_iri.clone(),
+                                a.entity_iri.clone(),
+                            ));
+                        }
+                        _ => {}
                     }
                 }
             }
-        } else if key.starts_with("sql:") {
+        } else if group_key.starts_with("sql:") {
             let has_datastore_provider = participants
                 .iter()
                 .any(|p| p.polarity == ContractPolarity::Provider);
@@ -367,42 +528,71 @@ pub fn compute_tier2_contract_link_quads(files: &[ExtractedFile]) -> Vec<Quad> {
                     if a.entity_iri == b.entity_iri {
                         continue;
                     }
-                    // 1. Application query/mutation -> SQL DDL DataStore
-                    if matches!(
-                        a.polarity,
-                        ContractPolarity::Producer | ContractPolarity::Consumer
-                    ) && b.polarity == ContractPolarity::Provider
+                    if a.polarity == ContractPolarity::Consumer
+                        && b.polarity == ContractPolarity::Provider
                     {
-                        pairs.insert((a.entity_iri.clone(), b.entity_iri.clone()));
+                        emitted_edges.insert((
+                            "communicatesVia",
+                            a.entity_iri.clone(),
+                            b.entity_iri.clone(),
+                        ));
+                        emitted_edges.insert((
+                            "readsFrom",
+                            a.entity_iri.clone(),
+                            b.entity_iri.clone(),
+                        ));
+                    } else if a.polarity == ContractPolarity::Producer
+                        && b.polarity == ContractPolarity::Provider
+                    {
+                        emitted_edges.insert((
+                            "communicatesVia",
+                            a.entity_iri.clone(),
+                            b.entity_iri.clone(),
+                        ));
+                        emitted_edges.insert((
+                            "writesTo",
+                            a.entity_iri.clone(),
+                            b.entity_iri.clone(),
+                        ));
                     }
-                    // 2. Cross-language SQL writer -> SQL reader
                     if a.polarity == ContractPolarity::Producer
                         && b.polarity == ContractPolarity::Consumer
                         && a.language_family != b.language_family
                     {
-                        pairs.insert((a.entity_iri.clone(), b.entity_iri.clone()));
+                        emitted_edges.insert((
+                            "communicatesVia",
+                            a.entity_iri.clone(),
+                            b.entity_iri.clone(),
+                        ));
                     }
-                    // 3. Shared SQL table across languages when no DDL DataStore or writer is present
                     if !has_datastore_provider
                         && !has_producer
                         && a.language_family != b.language_family
                     {
-                        pairs.insert((a.entity_iri.clone(), b.entity_iri.clone()));
+                        emitted_edges.insert((
+                            "communicatesVia",
+                            a.entity_iri.clone(),
+                            b.entity_iri.clone(),
+                        ));
                     }
                 }
             }
         }
     }
 
-    let mut quads = Vec::with_capacity(pairs.len());
-    for (src, dst) in pairs {
+    let mut quads = Vec::with_capacity(emitted_edges.len());
+    for (pred_local, src, dst) in emitted_edges {
         if let (Ok(s), Ok(o)) = (NamedNode::new(src), NamedNode::new(dst)) {
-            quads.push(Quad::new(
-                s,
-                p_communicates_via.clone(),
-                o,
-                actual_graph.clone(),
-            ));
+            let pred = match pred_local {
+                "communicatesVia" => p_communicates_via.clone(),
+                "callsEndpoint" => p_calls_endpoint.clone(),
+                "readsFrom" => p_reads_from.clone(),
+                "writesTo" => p_writes_to.clone(),
+                "publishesTo" => p_publishes_to.clone(),
+                "subscribesTo" => p_subscribes_to.clone(),
+                _ => gr_node(pred_local),
+            };
+            quads.push(Quad::new(s, pred, o, actual_graph.clone()));
         }
     }
     quads
@@ -489,6 +679,9 @@ fn parse_external_iri(iri: &str) -> Option<(String, String)> {
         Some((p, s)) => (p, s),
         None => (pkg_and_sym, ""),
     };
-    let decoded_pkg = pkg.replace("%40", "@").replace("%2F", "/");
+    let decoded_pkg = pkg
+        .replace("%40", "@")
+        .replace("%2F", "/")
+        .replace("%3A", ":");
     Some((decoded_pkg, sym.to_string()))
 }
