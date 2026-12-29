@@ -15,7 +15,7 @@
 		gr:boundConcept <urn:grafr:concept:build-and-packaging> ;
 		gr:curationState "curated" ;
 		gr:driftState "verified" ;
-		gr:interfaceFingerprint "blake3:affa2fe57bb04f74722c283d268f3bea" ;
+		gr:interfaceFingerprint "blake3:355ea6dce4feda491239640ef72be803" ;
 		gr:subjectEntity <urn:grafr:entity:Cargo.toml> .
 	<urn:grafr:entity:Cargo.toml> gr:implementsConcept <urn:grafr:concept:build-and-packaging> .
 }

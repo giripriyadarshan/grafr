@@ -37,10 +37,10 @@ Coding agents navigate repositories by grep and heuristics — drifting across l
 
 > **Grafr never edits your source code.** External coding agents own code edits; Grafr owns the architectural specification, semantic context, and tamper-proof verification oracle.
 
-- **Deterministic polyglot graph** — Statically bundled two-pass `tree-sitter` extraction (`Rust`, `TypeScript`/`TSX`/`JavaScript`, `Python`, package manifests, and `SQL`) tags every edge as **Resolved** or **Heuristic**, materializes Architectural Roles, and links cross-language boundaries with **Contract Links**. Zero LLM tokens required.
-- **Tamper-proof agent control plane (MCP)** — Express pending work as typed **Change Plans** and standing rules as **SHACL Architectural Invariants**. Agents inspect context and run `verify_changes` over `stdio` or Streamable HTTP while Stage 1 Governance checks fail closed on unauthorized edits to rules or config.
+- **Deterministic polyglot graph (12+ languages & schema seams)** — Statically bundled two-pass `tree-sitter` extraction (`Rust`, `TypeScript`/`TSX`/`JavaScript`, `Python`, `Go`, `Java`, `Kotlin`, `C#`, `PHP`, `Ruby`, `C`/`C++`, `SQL`) plus `OpenAPI` and `Protobuf` Rosetta Stone schema seams. Tags every edge as **Resolved** or **Heuristic**, materializes `gr:implements`/`gr:extends` and directional contract predicates (`gr:readsFrom`, `gr:writesTo`, `gr:callsEndpoint`, `gr:publishesTo`, `gr:subscribesTo`), and tracks `gr:verifies` test traceability with zero LLM tokens.
+- **13-tool MCP Control Plane v2, Plan Drafting & Scope Fences** — Agents search architecture, analyze blast radius, and stage **Plan Drafts** (`.grafr/plan-draft.trig`) with pre-flight SHACL simulation (`simulate_change_plan`) before explicit human approval (`grafr plan approve`). Stage 1 Governance enforces Kani-verified **Scope Fences**, standing **SHACL Architectural Invariants**, `--pr-report` Markdown summaries, and deterministic JSON **Verification Receipts** (`grafr verify --receipt`).
 - **Git-native shared domain memory** — Five W3C RDF 1.1 Named Graphs persist as canonical, blank-node-free Turtle/TriG files, merged semantically across branches with `grafr merge-driver`. BLAKE3 **Interface Fingerprints** protect human-curated concepts from overwrite and flag drift automatically.
-- **Embedded Visual Graph Studio** — Compiled straight into the single Rust binary (`grafr serve`). Opens in plain-English **Explorer Mode** (capabilities, search, flow trace, blast-radius impact, change briefs) and switches to **Architect Mode** (SPARQL workbench, SHACL shapes, Change Plan authoring, live WebSocket updates).
+- **Embedded Visual Graph Studio & Shareable Manager Portal** — Compiled straight into the single Rust binary (`grafr serve`). Opens in plain-English **Explorer Mode** (System Overview, Path Finder, Vendor Footprint, Data Access Matrix, Flow Trace, Blast-Radius Impact, Plan Draft Review Card, Visual Review Diff vs. `HEAD`), switches to **Architect Mode** (SPARQL workbench, SHACL shapes, Change Plan authoring, live WebSocket updates), and exports zero-server offline bundles (`grafr export html --single-file --redact-source --offline`, Mermaid, SVG, Architecture Dossiers).
 
 ## Visual Graph Studio
 
@@ -126,14 +126,15 @@ Any other MCP client works by registering a `stdio` server with command `grafr` 
 
 ```mermaid
 flowchart LR
-    Plan["Human commits<br/>Change Plan & SHACL"] --> Read["Agent calls<br/>get_reconciliation_plan<br/>& get_semantic_context"]
-    Read --> Edit["Agent edits code &<br/>bind_change_operation"]
+    Draft["Agent stages Plan Draft<br/>propose_change_plan + simulate"] --> Approve["Human approves<br/>grafr plan approve"]
+    Approve --> Read["Agent calls<br/>get_reconciliation_plan<br/>& get_semantic_context"]
+    Read --> Edit["Agent edits within ScopeFence<br/>& bind_change_operation"]
     Edit --> Gate{"verify_changes<br/>3-Stage Gate"}
     Gate -- "Diagnostics" --> Edit
-    Gate -- "Pass" --> Done["Human reviews &<br/>grafr plan complete"]
+    Gate -- "Pass & Receipt" --> Done["Human reviews diff &<br/>grafr plan complete"]
 ```
 
-See [Connecting Coding Agents](https://grafr.giripriyadarshan.com/latest/guides/agents.html) and the [MCP Tools & Resources reference](https://grafr.giripriyadarshan.com/latest/reference/mcp.html) for all 7 tools, 3 resources, and `AGENTS.md` prompt instructions.
+See [Connecting Coding Agents](https://grafr.giripriyadarshan.com/latest/guides/agents.html) and the [MCP Tools & Resources reference](https://grafr.giripriyadarshan.com/latest/reference/mcp.html) for all 13 tools, 4 resources, and `AGENTS.md` prompt instructions.
 
 ## How It Works
 
@@ -164,9 +165,9 @@ flowchart LR
 
 ### Security, Formal Verification & Dogfooding
 
-- **Formally verified policy kernel:** Pure HTTP/auth guards, SPARQL write isolation, path containment, governance integrity, curation protection, and 3-way RDF merge algebra live in the `#![forbid(unsafe_code)]`, zero-FFI [`crates/grafr-kernel`](crates/grafr-kernel/src/lib.rs) crate — verified by **31 Kani bounded model checking proofs** (blocking in CI) and **Stateright** explicit-state protocol models ([ADR-0008](docs/adr/0008-verified-zero-ffi-policy-kernel.md)).
+- **Formally verified policy kernel:** Pure HTTP/auth guards, SPARQL write isolation, path containment, governance integrity, curation protection, and 3-way RDF merge algebra live in the `#![forbid(unsafe_code)]`, zero-FFI [`crates/grafr-kernel`](crates/grafr-kernel/src/lib.rs) crate — verified by **40 Kani bounded model checking proofs** (blocking in CI) and **Stateright** explicit-state protocol models ([ADR-0008](docs/adr/0008-verified-zero-ffi-policy-kernel.md)).
 - **Defense in depth:** Loopback-only daemon with anti-DNS-rebinding checks and `0600` session tokens; external Behavioral Gate trust ledger (`grafr trust --yes`); OS-native keyring (`grafr secret`); and optional enrichment via local `ollama`, BYOK HTTP providers, or CLI-isolated local agents. See [SECURITY.md](SECURITY.md).
-- **Grafr dogfoods itself:** Inspect [`.grafr/`](.grafr/) in this repository — **24 curated SKOS Domain Concepts** across 7 top-level capabilities, **1,814 curated Semantic Bindings** across Rust/TypeScript/Python, and **54 SHACL `NodeShape` invariants** (including [`kernel-purity.shacl.ttl`](.grafr/shapes/kernel-purity.shacl.ttl)), gated on every PR via `grafr verify --ci` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+- **Grafr dogfoods itself:** Inspect [`.grafr/`](.grafr/) in this repository — **24 curated SKOS Domain Concepts** across 7 top-level capabilities, **2,939 curated Semantic Bindings** across Rust/TypeScript/Python, and **54 SHACL `NodeShape` invariants** (including [`kernel-purity.shacl.ttl`](.grafr/shapes/kernel-purity.shacl.ttl)), gated on every PR via `grafr verify --ci` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ## Documentation
 

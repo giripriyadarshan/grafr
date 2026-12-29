@@ -31,8 +31,9 @@ Most commands also accept these two options, which are omitted from the tables b
 | [`shapes`](#grafr-shapes) | List or install SHACL invariants |
 | [`enrich`](#grafr-enrich) | Estimate or run LLM enrichment |
 | [`curate`](#grafr-curate) | Promote, reject, or merge concepts and bindings |
-| [`plan`](#grafr-plan) | Author and inspect Change Plans |
+| [`plan`](#grafr-plan) | Author, simulate, approve, and complete Change Plans |
 | [`serve`](#grafr-serve) | Launch the Visual Graph Studio and API server |
+| [`export`](#grafr-export) | Export offline Manager Portals, C4 diagrams, and Architecture Dossiers |
 | [`mcp`](#grafr-mcp) | MCP `stdio` proxy for coding agents |
 
 ---
@@ -118,19 +119,24 @@ Run [Governance, Semantic, and Behavioral gates](../concepts/verification.md). E
 fails.
 
 ```sh
-grafr verify [--ci] [--baseline <REV_OR_DIGEST>] [--print-baseline-hash]
+grafr verify [--ci] [--mode <fast|affected|full>] [--require-bindings]
+             [--baseline <REV_OR_DIGEST>] [--print-baseline-hash]
              [--allow-governance-edits] [--include-heuristic] [--actual-ttl <FILE>]
-             [--json] [--path <PATH>]
+             [--pr-report <PATH>] [--receipt <PATH>] [--json] [--path <PATH>]
 ```
 
 | Option | Default | Meaning |
 | :--- | :--- | :--- |
-| `--ci` | | Headless mode: non-interactive, and shuts down any daemon it started |
+| `--ci` | | Headless mode: non-interactive, and shuts down any daemon it started (incompatible with `--mode fast` and `--allow-governance-edits`) |
+| `--mode <MODE>` | `full` | Verification mode: `fast` (Stages 1–2 only), `affected` (runs `[verification.scoped]` commands for changed files), or `full` (all `[verification]` commands) |
+| `--require-bindings` | | Enforce Zero Undocumented Additions (every newly added public entity must have a documented `SemanticBinding`) |
 | `--baseline <BASELINE>` | `HEAD` | Git revision or pinned `blake3:<64-hex>` digest Governance Artifacts are compared against |
 | `--print-baseline-hash` | | Compute and print the deterministic `blake3:<64-hex>` Governance Artifact baseline digest and exit |
 | `--allow-governance-edits` | | Permit uncommitted edits to Governance Artifacts (incompatible with `--ci`) |
 | `--include-heuristic` | | Include heuristic relations in SHACL and plan evaluation |
 | `--actual-ttl <FILE>` | | Extra Turtle file merged into `graph:actual` for validation |
+| `--pr-report <PATH>` | | Write an executive-readable Markdown PR Architectural Review report to `<PATH>` (or `-` for stdout) |
+| `--receipt <PATH>` | | Write a deterministic JSON `VerificationReceipt` to `<PATH>` (or `-` for stdout) |
 
 ## `grafr trust`
 
@@ -192,8 +198,8 @@ Estimate or run LLM enrichment. See [Semantic Enrichment & Curation](../guides/e
 
 ```sh
 grafr enrich [--dry-run] [-y|--yes] [--provider <P>] [--model <M>] [--endpoint <URL>]
-             [--command <CMD>] [--module <PREFIX>] [--drifted-only] [--unmapped-only]
-             [--include-tests] [--two-pass] [--batch-size <N>] [--json] [--path <PATH>]
+             [--command <CMD>] [--module <PREFIX>] [--drifted-only] [--refresh-curated]
+             [--unmapped-only] [--include-tests] [--two-pass] [--batch-size <N>] [--json] [--path <PATH>]
 ```
 
 | Option | Meaning |
@@ -205,7 +211,8 @@ grafr enrich [--dry-run] [-y|--yes] [--provider <P>] [--model <M>] [--endpoint <
 | `--endpoint <ENDPOINT>` | Provider base URL (HTTP providers only; rejected for CLI agents) |
 | `--command <CMD>` | Direct-argv custom local CLI command without a shell (implies `--provider custom-cli`; CLI-only, rejected in `config.toml` and over HTTP) |
 | `--module <MODULE>` (alias `--scope`) | Limit to a repo-relative directory prefix |
-| `--drifted-only` | Only entities whose bindings are `drifted` |
+| `--drifted-only` | Only entities whose bindings are `drifted` (skips protected `curated` bindings before calling the LLM and reports `skipped_curated_entities`) |
+| `--refresh-curated` | Opt in (with `--drifted-only`) to replace drifted `curated` bindings with fresh `inferred` proposals for human re-curation |
 | `--unmapped-only` | Enrich only Code Entities that do not yet have any Semantic Binding |
 | `--include-tests` | Include test suites, fixtures, mocks, benchmarks, and example files (excluded by default) |
 | `--two-pass` | Force two-pass enrichment (Pass 1 induces a locked global capability tree before classifying entity batches) |
@@ -247,6 +254,7 @@ subcommands accept `--json` and `--path`.
 | `--concept <CONCEPT>` | `--bound-concept` | Domain Concept slug or IRI |
 | `--role <ROLE>` | `--has-role` | `HttpHandler`, `Repository`, `EventPublisher`, `EventConsumer` |
 | `--intent <TEXT>` | `--prompt` | Behavioral summary attached to the operation |
+| `--require-bindings` | | Enforce Zero Undocumented Additions (`gr:requireSemanticBinding true`) |
 | `--iri <IRI>` | | Explicit operation IRI |
 
 ### `grafr plan add require-relation`
@@ -273,12 +281,91 @@ such as `cargo:sqlx`, or a module path prefix.
 ### `grafr plan add intent-spec`
 
 ```sh
-grafr plan add intent-spec --prompt <TEXT> [--target <TARGET>] [--concept <CONCEPT>] [--iri <IRI>]
+grafr plan add intent-spec --prompt <TEXT> [--target <TARGET>] [--concept <CONCEPT>]
+                           [--test-target <TARGET>] [--test-command <CMD>] [--iri <IRI>]
 ```
 
 `--prompt` (aliases `--intent`, `--intent-prompt`) is required. `--target` (aliases `--entity`,
 `--subject`, `--target-entity`, `--subject-entity`) is an entity/module IRI, `RequireEntity`
 operation IRI, or repo path. `--concept` (alias `--bound-concept`) is a Domain Concept.
+`--test-target` requires `gr:verifies` test coverage for the target, and `--test-command` binds an
+explicitly trusted verification command.
+
+### `grafr plan add-scope-fence` *(alias `grafr plan add scope-fence`)*
+
+Declare allowed and/or frozen repository-relative path prefixes (`gr:ScopeFence`). Frozen
+prefixes always override allowed prefixes.
+
+```sh
+grafr plan add-scope-fence [--allow <PREFIX>]... [--freeze <PREFIX>]... [--intent <TEXT>] [--iri <IRI>]
+```
+
+### `grafr plan add-require-contract` *(alias `grafr plan add require-contract`)*
+
+Require a normalized HTTP, RPC, or SQL contract (`gr:RequireContract`).
+
+```sh
+grafr plan add-require-contract --key <CONTRACT_KEY> [--target <TARGET>] [--polarity <provider|consumer|producer>] [--intent <TEXT>] [--iri <IRI>]
+```
+
+### `grafr plan add-forbid-entity` *(alias `grafr plan add forbid-entity`)*
+
+Assert a deprecated or removed Code Entity or Module no longer exists (`gr:ForbidEntity`).
+
+```sh
+grafr plan add-forbid-entity --target <TARGET> [--intent <TEXT>] [--iri <IRI>]
+```
+
+### `grafr plan add-freeze-interface` *(alias `grafr plan add freeze-interface`)*
+
+Freeze an entity's `gr:interfaceFingerprint` (`gr:FreezeInterface`, auto-populated from
+`graph:actual` when `--fingerprint` is omitted).
+
+```sh
+grafr plan add-freeze-interface --target <TARGET> [--fingerprint <BLAKE3>] [--intent <TEXT>] [--iri <IRI>]
+```
+
+### `grafr plan add-require-test` *(alias `grafr plan add require-test`)*
+
+Require `gr:verifies` test coverage and/or a trusted test command (`gr:RequireTest`).
+
+```sh
+grafr plan add-require-test [--target <TARGET>] [--command <CMD>] [--linked-intent <OP_IRI>] [--intent <TEXT>] [--iri <IRI>]
+```
+
+### `grafr plan add-acceptance-criterion` *(alias `grafr plan add acceptance-criterion`)*
+
+Add a verifiable acceptance criterion (`gr:AcceptanceCriterion`).
+
+```sh
+grafr plan add-acceptance-criterion --prompt <TEXT> [--target <TARGET>] [--command <CMD>] [--linked-intent <OP_IRI>] [--iri <IRI>]
+```
+
+### `grafr plan simulate`
+
+Simulate the active Change Plan (or `--draft` for `.grafr/plan-draft.trig`) against SHACL
+Architectural Invariants without mutating disk state.
+
+```sh
+grafr plan simulate [--draft] [--include-heuristic]
+```
+
+### `grafr plan draft`
+
+Inspect or discard a staged Change Plan draft in `.grafr/plan-draft.trig`.
+
+```sh
+grafr plan draft show [--include-heuristic]
+grafr plan draft discard
+```
+
+### `grafr plan approve`
+
+Human-only promotion of `.grafr/plan-draft.trig` into `.grafr/desired.trig` (clears the draft).
+
+```sh
+grafr plan approve [--replace-active]
+```
 
 ### `grafr plan bind`
 
@@ -345,6 +432,26 @@ grafr serve [--port <PORT>] [--no-open] [--foreground] [--json] [--path <PATH>]
 | `--no-open` | Do not open a browser |
 | `--foreground` | Run the server in this process until interrupted |
 | `--json` | Print `{ url, base_url, ws_url, mcp_url, port, pid, worktree }` |
+
+## `grafr export`
+
+Export zero-server offline Manager Portals, deterministic Mermaid/SVG C4 diagrams, or
+plain-English Markdown Architecture Dossiers. Pass `--offline` in CI or read-only environments
+to read `.grafr/` via a lock-free ephemeral store without spawning a daemon or touching `.grafr/db/`.
+
+```sh
+grafr export html    --out <PATH> [--single-file] [--redact-source] [--offline] [--path <PATH>]
+grafr export mermaid --out <PATH_OR_DASH> [--level <1|2|3>] [--lens <domain|role|contract>] [--parent <IRI>] [--offline] [--path <PATH>]
+grafr export svg     --out <PATH_OR_DASH> [--level <1|2|3>] [--lens <domain|role|contract>] [--parent <IRI>] [--offline] [--path <PATH>]
+grafr export dossier --out <PATH_OR_DASH> [--redact-source] [--offline] [--path <PATH>]
+```
+
+| Subcommand | Meaning |
+| :--- | :--- |
+| `html` | Export a read-only Explorer bundle (`index.html`, `grafr-snapshot.json`, `assets/`), or a self-contained `.html` file with `--single-file`. `--redact-source` strips source snippets, signatures, host paths, and daemon metadata. |
+| `mermaid` | Export a deterministic Mermaid `flowchart TD` diagram (`-` for stdout). |
+| `svg` | Export a deterministic self-contained vector SVG C4 diagram (`-` for stdout). |
+| `dossier` | Export a plain-English Markdown Architecture Dossier (`-` for stdout); supports `--redact-source`. |
 
 ## `grafr mcp`
 

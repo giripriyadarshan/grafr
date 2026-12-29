@@ -57,21 +57,44 @@ A short instruction in your `AGENTS.md` / `CLAUDE.md` is enough:
 ```markdown
 ## Architecture (Grafr)
 
-- Before editing, read the `grafr://shapes` resource and call `get_semantic_context` for the
-  files you will touch.
-- If a Change Plan is active (`get_reconciliation_plan`), implement it. Call
-  `bind_change_operation` for every new entity a `RequireEntity` asked for.
-- Run `verify_changes` before reporting the work as done, and fix every diagnostic.
+- Before editing, read the `grafr://shapes` resource and call `search_architecture`,
+  `analyze_impact`, or token-budgeted `get_semantic_context` (`detail_level: "summary"` for
+  broad exploration, `"full"` for target modules) for the files you will touch.
+- If proposing a structural change, stage it via `propose_change_plan` (including a `ScopeFence`,
+  `RequireTest`, and `IntentSpec`s) and iterate with `simulate_change_plan` until 0 SHACL
+  violations are predicted. Wait for human approval (`grafr plan approve` or Studio UI).
+- If a Change Plan is active (`get_reconciliation_plan`), implement it within the active
+  `ScopeFence`. Call `bind_change_operation` for every new entity a `RequireEntity` asked for.
+- Run `verify_changes` (`mode: "fast"` or `"affected"` while iterating, `"full"` before finishing)
+  and fix every diagnostic.
 - Never edit `.grafr/config.toml`, `.grafr/ontology.ttl`, `.grafr/shapes/`, or the
   requirements in `.grafr/desired.trig`. If one of them blocks you, stop and ask.
 - Before proposing a new domain term, call `list_domain_concepts` and reuse an existing one.
 ```
 
+## MCP v2 workflow: draft, simulate, fence, verify
+
+Grafr's 13-tool MCP v2 control plane supports two key safeguards for autonomous coding agents:
+
+1. **Token-budgeted context (`get_semantic_context`):** Pass `detail_level: "summary"` and
+   `max_entities` (default `60`, max `250`) to receive an importance-ranked neighborhood
+   (prioritizing seed entities, public endpoints/types, and active plan targets) with explicit
+   `truncated` and `omitted_entity_count` metadata.
+2. **Plan Draft staging & simulation (`propose_change_plan` → `simulate_change_plan`):** Agents
+   stage proposals into `.grafr/plan-draft.trig` (exposed via `grafr://plan-draft`) with W3C
+   PROV-O attribution and iterate against `simulate_change_plan` until SHACL simulation predicts
+   zero new violations. Only a human can promote the draft to `.grafr/desired.trig`.
+3. **Scope Fences (`gr:ScopeFence`):** Once approved, any working-tree edit outside
+   `allowedPathPrefix` or inside `frozenPathPrefix` fails Stage 1 Governance immediately during
+   `verify_changes` (`fast`, `affected`, or `full`).
+
 ## What agents can and cannot change
 
 | Agents may | Agents may not |
 | :--- | :--- |
-| Edit source code | Edit Governance Artifacts (verification fails at Stage 1) |
+| Search, trace flows, analyze impact, and diff vs `HEAD` | Edit Governance Artifacts (verification fails at Stage 1) |
+| Stage and simulate Plan Drafts in `.grafr/plan-draft.trig` | Self-approve drafts or rewrite `.grafr/desired.trig` |
+| Edit source code within active `ScopeFence` boundaries | Touch frozen or out-of-scope paths |
 | Record `gr:realizedBy` through `bind_change_operation` | Rewrite or delete Change Plan requirements |
 | Propose **Inferred** Domain Concepts and bindings through `propose_semantic_annotations` | Overwrite **Curated** concepts or bindings |
 | Run read-only SPARQL through `query_sparql` | Run SPARQL Update through MCP |

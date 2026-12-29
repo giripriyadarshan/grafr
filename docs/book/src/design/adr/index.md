@@ -13,3 +13,6 @@ Architectural Decision Records (ADRs) capture the decisions that shape Grafr and
 | [0007](0007.md) | Use a Single Hierarchical Drill-Down Canvas Instead of a Dual WebGL Overview |
 | [0008](0008.md) | Isolate Pure Policies in a Verified Zero-FFI Kernel Crate |
 | [0009](0009.md) | Dual-Audience Explorer Mode and Plain-English Narrative Layer |
+| [0010](0010.md) | Unified LanguagePack Two-Pass Architecture and Schema Seams |
+| [0011](0011.md) | MCP Plan Draft Staging and Kani-Verified Scope Fences |
+| [0012](0012.md) | Zero-Server Shareable Manager Portal and Source Redaction |

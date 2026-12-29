@@ -67,13 +67,48 @@ Multi-token global search across Domain Concepts, Modules, and symbols with C4 n
 | Query parameter | Values | Default |
 | :--- | :--- | :--- |
 | `q` | Search query text (required non-empty) | — |
-| `scope` | `all`, `concept`, `module`, `symbol` | `all` |
+| `scope` | `all`, `concept`, `module`, `symbol`, `contract` | `all` |
 | `limit` | Maximum results (`1`–`100`) | `25` |
 | `include_tests` | Include test and fixture files | `false` |
 
 Returns `{ query, scope, total_matches, results[] }`, where each result includes
 `navigation_level`, `parent_concept_iri`, `parent_module_iri`, `display_name`, `summary`,
-`summary_source`, `badges`, and `match_reason`.
+`summary_source`, `badges`, `match_reason`, and `linked_test_count`.
+
+### `GET /api/v1/graph/diff`
+
+Compares current working-tree `graph:actual` and `graph:semantic` against the `HEAD` baseline
+without mutating `.grafr/db/`.
+
+| Query parameter | Values | Default |
+| :--- | :--- | :--- |
+| `baseline` | Locked to `"HEAD"` | `"HEAD"` |
+| `include_heuristic` | `true` / `false` | `false` |
+
+Returns added/removed/interface-changed entities, added/removed edges, `out_of_scope_paths` from
+any active `gr:ScopeFence`, `undocumented_public_entities`, `newly_drifted_bindings`, and
+`affected_capabilities`.
+
+### `GET /api/v1/graph/paths`
+
+Bounded shortest-path finder across structural and directional contract links (`gr:calls`,
+`gr:callsEndpoint`, `gr:readsFrom`, `gr:writesTo`, `gr:publishesTo`, `gr:subscribesTo`,
+`gr:communicatesVia`, `gr:implements`, `gr:extends`).
+
+| Query parameter | Values | Default |
+| :--- | :--- | :--- |
+| `from` | Source Domain Concept, Module, Code Entity, or External Package IRI | required |
+| `to` | Target Domain Concept, Module, Code Entity, or External Package IRI | required |
+| `max_depth` | Maximum hop depth (`1`–`10`) | `6` |
+| `include_heuristic` | Include heuristic edges | `false` |
+
+Returns `{ from_iri, to_iri, max_depth, found, paths[], highlight_iris[] }`.
+
+### `GET /api/v1/graph/overview`
+
+Returns the executive system briefing: `executive_summary` (repo name, commit SHA, language
+breakdown, curation coverage, entity/endpoint/datastore counts), `capabilities[]`,
+`data_access_matrix[]`, `vendor_footprint[]`, and `guardrails[]`.
 
 ### `GET /api/v1/graph/flow`
 
@@ -160,20 +195,32 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 
 The response is `{ "outcome": …, "plan": <re-evaluated plan> }`.
 
+### Plan drafts & simulation
+
+| Method & path | Body / Query | Purpose |
+| :--- | :--- | :--- |
+| `GET /api/v1/plan/draft` | `?include_heuristic=false&sync=false` | Inspect `.grafr/plan-draft.trig` (`has_draft`, `agent_id`, `draft_quad_count`, `plan`, `simulation`, `friendly_violations`) |
+| `POST /api/v1/plan/draft/approve` | `{ "replace_active": false }` | Human approval promoting `.grafr/plan-draft.trig` into `.grafr/desired.trig` |
+| `POST /api/v1/plan/draft/discard` | — | Discard `.grafr/plan-draft.trig` |
+| `POST /api/v1/plan/simulate` | `{ "source": "draft" \| "active", "include_heuristic": false }` | Run non-mutating SHACL simulation against the draft or active Change Plan |
+
 ## Semantics
 
 ### `POST /api/v1/semantic/enrich`
 
 ```json
 { "dry_run": true, "module_prefix": "src/billing", "drifted_only": false,
-  "unmapped_only": false, "include_tests": false, "batch_size": 60, "async_job": false,
+  "refresh_curated": false, "unmapped_only": false, "include_tests": false,
+  "batch_size": 60, "async_job": false,
   "provider": "anthropic", "model": "…", "endpoint": null }
 ```
 
 With `dry_run: true`, returns a token and cost estimate without calling the provider (permitted
 for built-in CLI-agent providers `claude-cli`, `codex-cli`, `agy`, and `opencode-cli` with
 `cli_only: true` and `estimated_cost_usd: 0.0`, spawning zero subprocesses). All fields are
-optional; unset values fall back to `[enrichment]` in `config.toml`.
+optional; unset values fall back to `[enrichment]` in `config.toml`. Protected curated entities
+excluded before batching are reported in `skipped_curated_entities`; `refresh_curated: true`
+requires `drifted_only: true`.
 
 Setting `async_job: true` (when `dry_run` is `false`) launches enrichment in the background and
 returns `202 Accepted` with the initial `EnrichJobStatus`, streaming updates via
@@ -199,13 +246,17 @@ Tagged by `action`:
 | `reject` | `iri` or `targets[]`, or `all_inferred: true`; `force` to reject curated records |
 | `merge` | `source_concept_iri`, `target_concept_iri` |
 
-## Invariants & verification
+## Invariants, export & verification
 
 | Method & path | Purpose |
 | :--- | :--- |
 | `GET /api/v1/shapes` | List installed SHACL shapes files and their invariants. |
 | `POST /api/v1/shapes/template` | Install a built-in template: `{ "template": "…", "from": "…", "to": "…", "to_external": "…", "file": "…" }`. See [Architectural Invariants](../guides/invariants.md). |
-| `POST /api/v1/verify/run` | Run all [verification gates](../concepts/verification.md): `{ "baseline": "HEAD", "allow_governance_edits": false, "include_heuristic": false }`. |
+| `POST /api/v1/verify/run` | Run all [verification gates](../concepts/verification.md): `{ "baseline": "HEAD", "allow_governance_edits": false, "include_heuristic": false, "mode": "full" \| "affected" \| "fast", "require_bindings": false }`. |
+| `GET /api/v1/export/snapshot` | Return the `StaticPortalSnapshot` JSON (`?redact_source=true\|false`). |
+| `GET /api/v1/export/mermaid` | Return a deterministic Mermaid C4 diagram (`?level=1&lens=domain&parent=…`). |
+| `GET /api/v1/export/svg` | Return a self-contained SVG C4 diagram (`?level=1&lens=domain&parent=…`). |
+| `GET /api/v1/export/dossier` | Return a Markdown Architecture Dossier (`?redact_source=true\|false`). |
 
 ## SPARQL
 
@@ -237,6 +288,7 @@ Upgrade to a WebSocket (same authentication) to receive a stream of JSON message
 | `bindings_relocated` | Moved symbols had their Semantic Bindings rewritten |
 | `drift_detected` | Bindings became drifted or were restored |
 | `plan_updated` | The Change Plan changed |
+| `plan_draft_updated` | An MCP agent staged a Change Plan draft or a human approved/discarded it |
 | `semantic_updated` | Enrichment, curation, or agent proposals changed semantics |
 | `enrichment_progress` | A background `async_job` enrichment batch progressed |
 | `enrichment_failed` | A background `async_job` enrichment run failed |

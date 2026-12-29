@@ -143,11 +143,13 @@ The same actions are available in the studio's curation drawer and through
 ## Drift
 
 When an entity's public interface changes, its binding is marked `drifted`. Internal body edits
-do not cause drift. To refresh:
+do not cause drift. By default, `--drifted-only` refreshes drifted `inferred` bindings and skips
+protected `curated` bindings before invoking the LLM (reporting `skipped_curated_entities`):
 
 ```sh
-grafr enrich --drifted-only      # propose updated bindings
-grafr curate promote --all       # or re-verify as-is if the binding is still right
+grafr enrich --drifted-only                    # refresh drifted inferred bindings only
+grafr enrich --drifted-only --refresh-curated  # opt in to replacing drifted curated bindings with fresh inferred proposals
+grafr curate promote --all                     # re-verify curated bindings as-is (or promote refreshed proposals)
 ```
 
 If the entity merely moved to another file, there is nothing to do: Grafr relocates the binding
