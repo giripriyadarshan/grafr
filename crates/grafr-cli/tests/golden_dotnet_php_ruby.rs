@@ -73,11 +73,11 @@ fn golden_dotnet_php_ruby_corpus_resolves_end_to_end() {
     let cs_api_proj = module_iri("dotnet/Acme.Api/Acme.Api.csproj")
         .as_str()
         .to_string();
-    let cs_billing_proj = module_iri("dotnet/Acme.Billing/Acme.Billing.csproj")
+    let cs_domain_proj = module_iri("dotnet/Acme.Billing/Acme.Billing.csproj")
         .as_str()
         .to_string();
     assert_resolved_relation(repo, &cs_sln, "dependsOn", &cs_api_proj);
-    assert_resolved_relation(repo, &cs_api_proj, "dependsOn", &cs_billing_proj);
+    assert_resolved_relation(repo, &cs_api_proj, "dependsOn", &cs_domain_proj);
 
     for pkg in ["MassTransit", "Microsoft.EntityFrameworkCore", "xunit"] {
         let ext = external_symbol_iri("nuget", pkg, None).as_str().to_string();
@@ -87,13 +87,13 @@ fn golden_dotnet_php_ruby_corpus_resolves_end_to_end() {
         );
     }
 
-    let cs_ipayment = code_entity_iri(
+    let cs_gateway_iface = code_entity_iri(
         "dotnet/Acme.Billing/IPaymentGateway.cs",
         "Acme.Billing.IPaymentGateway",
     )
     .as_str()
     .to_string();
-    let cs_ipayment_charge = code_entity_iri(
+    let cs_gateway_charge = code_entity_iri(
         "dotnet/Acme.Billing/IPaymentGateway.cs",
         "Acme.Billing.IPaymentGateway::Charge((string orderId, decimal amount))",
     )
@@ -133,9 +133,9 @@ fn golden_dotnet_php_ruby_corpus_resolves_end_to_end() {
     .as_str()
     .to_string();
 
-    assert_resolved_relation(repo, &cs_stripe, "implements", &cs_ipayment);
+    assert_resolved_relation(repo, &cs_stripe, "implements", &cs_gateway_iface);
     assert_resolved_relation(repo, &cs_ctrl_settle, "calls", &cs_settle);
-    assert_resolved_relation(repo, &cs_settle, "calls", &cs_ipayment_charge);
+    assert_resolved_relation(repo, &cs_settle, "calls", &cs_gateway_charge);
     assert!(ask_actual(
         repo,
         &format!(
