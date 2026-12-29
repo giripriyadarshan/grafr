@@ -3986,4 +3986,47 @@ def test_settlement_flow():
         bp_ask["boolean"], true,
         "expected Flask Blueprint prefix on flask_ping"
     );
+
+    // Verify inline #[cfg(test)] entity is excluded from default enrichment (`!include_tests`)
+    // while production LedgerEngine remains included!
+    let secrets = InMemorySecretStore::new();
+    let client = DaemonClient::for_worktree(repo.path());
+    let backend = SemanticBackend::Daemon {
+        client: &client,
+        daemon_exe: ws.grafr_bin(),
+    };
+    let dry_no_tests = run_enrichment(
+        repo.path(),
+        &backend,
+        &EnrichOptions {
+            dry_run: true,
+            include_tests: false,
+            ..EnrichOptions::default()
+        },
+        &secrets,
+        None,
+    )
+    .await
+    .expect("dry-run enrich without tests");
+    let dry_with_tests = run_enrichment(
+        repo.path(),
+        &backend,
+        &EnrichOptions {
+            dry_run: true,
+            include_tests: true,
+            ..EnrichOptions::default()
+        },
+        &secrets,
+        None,
+    )
+    .await
+    .expect("dry-run enrich with tests");
+    assert!(
+        dry_no_tests.skipped_test_entities >= 2,
+        "expected inline #[cfg(test)] and test_ledger.py entities skipped when include_tests=false: {dry_no_tests:?}"
+    );
+    assert!(
+        dry_with_tests.entities_count > dry_no_tests.entities_count,
+        "expected include_tests=true to expose test entities"
+    );
 }

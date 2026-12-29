@@ -5,10 +5,14 @@ use clap::{Args, Subcommand};
 use grafr_core::daemon::client::DaemonClient;
 use grafr_core::scaffold::find_worktree_root;
 use grafr_verify::plan::{
-    AddedPlanOperationReport, ForbidRelationSpec, IntentSpecInput, PlanBackend, RequireEntitySpec,
-    RequireRelationSpec, add_forbid_relation, add_intent_spec, add_require_entity,
-    add_require_relation, bind_change_operation, complete_change_plan, evaluate_change_plan,
-    remove_change_operation,
+    AcceptanceCriterionSpec, AddedPlanOperationReport, ForbidEntitySpec, ForbidRelationSpec,
+    FreezeInterfaceSpec, IntentSpecInput, PlanActor, PlanBackend, RequireContractSpec,
+    RequireEntitySpec, RequireRelationSpec, RequireTestSpec, ScopeFenceSpec,
+    add_acceptance_criterion, add_forbid_entity, add_forbid_relation, add_freeze_interface,
+    add_intent_spec, add_require_contract, add_require_entity, add_require_relation,
+    add_require_test, add_scope_fence, approve_plan_draft, bind_change_operation,
+    complete_change_plan, discard_plan_draft, evaluate_change_plan, read_plan_draft_with_backend,
+    remove_change_operation, simulate_change_plan_with_backend,
 };
 
 #[derive(Debug, Args)]
@@ -19,11 +23,29 @@ pub struct PlanArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum PlanAction {
-    /// Add a typed ChangeOperation (`require-entity`, `require-relation`, `forbid-relation`, `intent-spec`) to `.grafr/desired.trig`
+    /// Add a typed ChangeOperation (`require-entity`, `require-relation`, `forbid-relation`, `intent-spec`, `scope-fence`, `require-contract`, `forbid-entity`, `freeze-interface`, `require-test`, `acceptance-criterion`) to `.grafr/desired.trig`
     Add {
         #[command(subcommand)]
         operation: AddPlanOperation,
     },
+
+    /// Add a `gr:ScopeFence` edit boundary to `.grafr/desired.trig`
+    AddScopeFence(ScopeFenceArgs),
+
+    /// Add a `gr:RequireContract` endpoint/schema assertion to `.grafr/desired.trig`
+    AddRequireContract(RequireContractArgs),
+
+    /// Add a `gr:ForbidEntity` removal assertion to `.grafr/desired.trig`
+    AddForbidEntity(ForbidEntityArgs),
+
+    /// Add a `gr:FreezeInterface` API fingerprint freeze to `.grafr/desired.trig`
+    AddFreezeInterface(FreezeInterfaceArgs),
+
+    /// Add a `gr:RequireTest` test traceability / trusted command assertion to `.grafr/desired.trig`
+    AddRequireTest(RequireTestArgs),
+
+    /// Add a `gr:AcceptanceCriterion` requirement to `.grafr/desired.trig`
+    AddAcceptanceCriterion(AcceptanceCriterionArgs),
 
     /// Bind a `gr:RequireEntity` operation IRI to its concrete realized `CodeEntity` IRI (`gr:realizedBy`)
     Bind {
@@ -63,6 +85,46 @@ pub enum PlanAction {
         /// Include Heuristic Structural Relations when evaluating relation requirements
         #[arg(long)]
         include_heuristic: bool,
+
+        /// Optional repository/worktree directory (defaults to current working directory)
+        #[arg(long)]
+        path: Option<PathBuf>,
+
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Simulate the active Change Plan (or `--draft`) against SHACL Architectural Invariants without mutating disk state
+    Simulate {
+        /// Simulate the staged `.grafr/plan-draft.trig` instead of `.grafr/desired.trig`
+        #[arg(long)]
+        draft: bool,
+
+        /// Include Heuristic Structural Relations during simulation
+        #[arg(long)]
+        include_heuristic: bool,
+
+        /// Optional repository/worktree directory (defaults to current working directory)
+        #[arg(long)]
+        path: Option<PathBuf>,
+
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Inspect or discard a staged Change Plan draft in `.grafr/plan-draft.trig`
+    Draft {
+        #[command(subcommand)]
+        action: PlanDraftAction,
+    },
+
+    /// Approve `.grafr/plan-draft.trig` and promote it atomically to `.grafr/desired.trig` (human-only)
+    Approve {
+        /// Overwrite an existing non-empty active Change Plan in `.grafr/desired.trig`
+        #[arg(long)]
+        replace_active: bool,
 
         /// Optional repository/worktree directory (defaults to current working directory)
         #[arg(long)]
@@ -113,6 +175,205 @@ pub enum PlanAction {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum PlanDraftAction {
+    /// Show and evaluate the staged Change Plan draft in `.grafr/plan-draft.trig`
+    Show {
+        /// Include Heuristic Structural Relations when evaluating the draft
+        #[arg(long)]
+        include_heuristic: bool,
+
+        /// Optional repository/worktree directory (defaults to current working directory)
+        #[arg(long)]
+        path: Option<PathBuf>,
+
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Discard `.grafr/plan-draft.trig`
+    Discard {
+        /// Optional repository/worktree directory (defaults to current working directory)
+        #[arg(long)]
+        path: Option<PathBuf>,
+
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct ScopeFenceArgs {
+    /// Allowed repository-relative path prefix (repeatable)
+    #[arg(long = "allow", visible_alias = "allowed-prefix")]
+    pub allow: Vec<String>,
+
+    /// Frozen repository-relative path prefix; always overrides `--allow` (repeatable)
+    #[arg(long = "freeze", visible_alias = "frozen-prefix")]
+    pub freeze: Vec<String>,
+
+    /// Optional natural-language intent prompt
+    #[arg(long, visible_alias = "prompt")]
+    pub intent: Option<String>,
+
+    /// Optional explicit operation IRI
+    #[arg(long)]
+    pub iri: Option<String>,
+
+    /// Optional repository/worktree directory (defaults to current working directory)
+    #[arg(long)]
+    pub path: Option<PathBuf>,
+
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct RequireContractArgs {
+    /// Normalized contract key (e.g. `http:POST:/api/v1/refunds`, `rpc:billing.refund`, `sql:refunds`)
+    #[arg(long, visible_alias = "contract-key")]
+    pub key: String,
+
+    /// Optional target CodeEntity/Module/Endpoint IRI or path
+    #[arg(long, visible_aliases = ["target-entity", "entity"])]
+    pub target: Option<String>,
+
+    /// Optional polarity (`provider`, `consumer`, or `producer`)
+    #[arg(long)]
+    pub polarity: Option<String>,
+
+    /// Optional natural-language intent prompt
+    #[arg(long, visible_alias = "prompt")]
+    pub intent: Option<String>,
+
+    /// Optional explicit operation IRI
+    #[arg(long)]
+    pub iri: Option<String>,
+
+    /// Optional repository/worktree directory (defaults to current working directory)
+    #[arg(long)]
+    pub path: Option<PathBuf>,
+
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ForbidEntityArgs {
+    /// Deprecated/removed CodeEntity or Module IRI or path (`src/legacy.rs` or `src/legacy.rs#fn`)
+    #[arg(long, visible_aliases = ["target-entity", "entity"])]
+    pub target: String,
+
+    /// Optional natural-language intent prompt
+    #[arg(long, visible_alias = "prompt")]
+    pub intent: Option<String>,
+
+    /// Optional explicit operation IRI
+    #[arg(long)]
+    pub iri: Option<String>,
+
+    /// Optional repository/worktree directory (defaults to current working directory)
+    #[arg(long)]
+    pub path: Option<PathBuf>,
+
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct FreezeInterfaceArgs {
+    /// Target CodeEntity/Module IRI or `path#symbol` whose interface fingerprint is frozen
+    #[arg(long, visible_aliases = ["target-entity", "entity"])]
+    pub target: String,
+
+    /// Optional explicit `blake3:...` expected fingerprint (auto-populated from graph:actual when omitted)
+    #[arg(long, visible_alias = "expected-fingerprint")]
+    pub fingerprint: Option<String>,
+
+    /// Optional natural-language intent prompt
+    #[arg(long, visible_alias = "prompt")]
+    pub intent: Option<String>,
+
+    /// Optional explicit operation IRI
+    #[arg(long)]
+    pub iri: Option<String>,
+
+    /// Optional repository/worktree directory (defaults to current working directory)
+    #[arg(long)]
+    pub path: Option<PathBuf>,
+
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct RequireTestArgs {
+    /// Target CodeEntity/Module IRI, `RequireEntity` op IRI, or path requiring `gr:verifies` test coverage
+    #[arg(long, visible_aliases = ["target-entity", "entity"])]
+    pub target: Option<String>,
+
+    /// Optional explicitly trusted command from `[verification]` / `[verification.scoped]`
+    #[arg(long)]
+    pub command: Option<String>,
+
+    /// Optional `IntentSpec` operation IRI linked to this test requirement
+    #[arg(long)]
+    pub linked_intent: Option<String>,
+
+    /// Optional natural-language intent prompt
+    #[arg(long, visible_alias = "prompt")]
+    pub intent: Option<String>,
+
+    /// Optional explicit operation IRI
+    #[arg(long)]
+    pub iri: Option<String>,
+
+    /// Optional repository/worktree directory (defaults to current working directory)
+    #[arg(long)]
+    pub path: Option<PathBuf>,
+
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct AcceptanceCriterionArgs {
+    /// Natural-language acceptance requirement
+    #[arg(long, visible_aliases = ["intent", "intent-prompt"])]
+    pub prompt: String,
+
+    /// Optional target CodeEntity/Module IRI or path
+    #[arg(long, visible_aliases = ["target-entity", "entity"])]
+    pub target: Option<String>,
+
+    /// Optional explicitly trusted command from `[verification]` / `[verification.scoped]`
+    #[arg(long)]
+    pub command: Option<String>,
+
+    /// Optional `IntentSpec` operation IRI linked to this criterion
+    #[arg(long)]
+    pub linked_intent: Option<String>,
+
+    /// Optional explicit operation IRI
+    #[arg(long)]
+    pub iri: Option<String>,
+
+    /// Optional repository/worktree directory (defaults to current working directory)
+    #[arg(long)]
+    pub path: Option<PathBuf>,
+
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Subcommand)]
 pub enum AddPlanOperation {
     /// Require a new or specific CodeEntity (`Module`, `Callable`, `TypeDefinition`, `Endpoint`, `DataStore`)
     RequireEntity {
@@ -144,6 +405,10 @@ pub enum AddPlanOperation {
         #[arg(long, visible_alias = "prompt")]
         intent: Option<String>,
 
+        /// Enforce Zero Undocumented Additions (`gr:requireSemanticBinding true`)
+        #[arg(long)]
+        require_bindings: bool,
+
         /// Optional explicit operation IRI (defaults to deterministic zero-blank-node `change_operation_iri`)
         #[arg(long)]
         iri: Option<String>,
@@ -167,7 +432,7 @@ pub enum AddPlanOperation {
         #[arg(long, visible_aliases = ["target", "relation-target"])]
         to: String,
 
-        /// Optional relation kind (`calls`, `depends_on`, `communicates_via`)
+        /// Optional relation kind (`calls`, `depends_on`, `communicates_via`, `implements`, `extends`, ...)
         #[arg(long, visible_alias = "relation-kind")]
         kind: Option<String>,
 
@@ -198,7 +463,7 @@ pub enum AddPlanOperation {
         #[arg(long, visible_aliases = ["target", "relation-target", "to-external"])]
         to: String,
 
-        /// Optional relation kind (`calls`, `depends_on`, `communicates_via`)
+        /// Optional relation kind (`calls`, `depends_on`, `communicates_via`, `implements`, `extends`, ...)
         #[arg(long, visible_alias = "relation-kind")]
         kind: Option<String>,
 
@@ -233,6 +498,14 @@ pub enum AddPlanOperation {
         #[arg(long, visible_alias = "bound-concept")]
         concept: Option<String>,
 
+        /// Optional target entity/path requiring `gr:verifies` test coverage
+        #[arg(long)]
+        test_target: Option<String>,
+
+        /// Optional trusted test command from `[verification]` / `[verification.scoped]`
+        #[arg(long)]
+        test_command: Option<String>,
+
         /// Optional explicit operation IRI
         #[arg(long)]
         iri: Option<String>,
@@ -245,6 +518,24 @@ pub enum AddPlanOperation {
         #[arg(long)]
         json: bool,
     },
+
+    /// Declare allowed and/or frozen edit boundaries (`gr:ScopeFence`)
+    ScopeFence(ScopeFenceArgs),
+
+    /// Require a normalized HTTP/RPC/SQL contract (`gr:RequireContract`)
+    RequireContract(RequireContractArgs),
+
+    /// Assert a deprecated/removed entity no longer exists (`gr:ForbidEntity`)
+    ForbidEntity(ForbidEntityArgs),
+
+    /// Freeze an entity's `gr:interfaceFingerprint` (`gr:FreezeInterface`)
+    FreezeInterface(FreezeInterfaceArgs),
+
+    /// Require `gr:verifies` test coverage and/or a trusted test command (`gr:RequireTest`)
+    RequireTest(RequireTestArgs),
+
+    /// Add an acceptance criterion (`gr:AcceptanceCriterion`)
+    AcceptanceCriterion(AcceptanceCriterionArgs),
 }
 
 pub fn run(args: PlanArgs) -> anyhow::Result<()> {
@@ -260,6 +551,7 @@ pub fn run(args: PlanArgs) -> anyhow::Result<()> {
                 concept,
                 roles,
                 intent,
+                require_bindings,
                 iri,
                 path,
                 json,
@@ -282,6 +574,7 @@ pub fn run(args: PlanArgs) -> anyhow::Result<()> {
                         bound_concept: concept,
                         required_roles: roles,
                         intent_prompt: intent,
+                        require_semantic_binding: require_bindings.then_some(true),
                     },
                 )?;
                 print_added(&report, json)
@@ -346,6 +639,8 @@ pub fn run(args: PlanArgs) -> anyhow::Result<()> {
                 prompt,
                 target,
                 concept,
+                test_target,
+                test_command,
                 iri,
                 path,
                 json,
@@ -364,11 +659,25 @@ pub fn run(args: PlanArgs) -> anyhow::Result<()> {
                         target_entity: target,
                         bound_concept: concept,
                         intent_prompt: prompt,
+                        required_test_target: test_target,
+                        required_test_command: test_command,
                     },
                 )?;
                 print_added(&report, json)
             }
+            AddPlanOperation::ScopeFence(a) => run_add_scope_fence(&exe, a),
+            AddPlanOperation::RequireContract(a) => run_add_require_contract(&exe, a),
+            AddPlanOperation::ForbidEntity(a) => run_add_forbid_entity(&exe, a),
+            AddPlanOperation::FreezeInterface(a) => run_add_freeze_interface(&exe, a),
+            AddPlanOperation::RequireTest(a) => run_add_require_test(&exe, a),
+            AddPlanOperation::AcceptanceCriterion(a) => run_add_acceptance_criterion(&exe, a),
         },
+        PlanAction::AddScopeFence(a) => run_add_scope_fence(&exe, a),
+        PlanAction::AddRequireContract(a) => run_add_require_contract(&exe, a),
+        PlanAction::AddForbidEntity(a) => run_add_forbid_entity(&exe, a),
+        PlanAction::AddFreezeInterface(a) => run_add_freeze_interface(&exe, a),
+        PlanAction::AddRequireTest(a) => run_add_require_test(&exe, a),
+        PlanAction::AddAcceptanceCriterion(a) => run_add_acceptance_criterion(&exe, a),
         PlanAction::Bind {
             operation,
             entity,
@@ -450,6 +759,142 @@ pub fn run(args: PlanArgs) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        PlanAction::Simulate {
+            draft,
+            include_heuristic,
+            path,
+            json,
+        } => {
+            let worktree_root = resolve_worktree(path)?;
+            let client = DaemonClient::for_worktree(&worktree_root);
+            let backend = PlanBackend::Daemon {
+                client: &client,
+                daemon_exe: &exe,
+            };
+            let sim = simulate_change_plan_with_backend(
+                &worktree_root,
+                &backend,
+                draft,
+                include_heuristic,
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&sim)?);
+            } else {
+                println!(
+                    "Pre-flight simulation: predicted_passed={} risk_level={} new_violations={} preexisting_violations={}",
+                    sim.predicted_passed,
+                    sim.risk_level,
+                    sim.new_violations.len(),
+                    sim.preexisting_violation_count
+                );
+                if !sim.affected_capabilities.is_empty() {
+                    println!(
+                        "  Affected capabilities: {}",
+                        sim.affected_capabilities.join(", ")
+                    );
+                }
+                if !sim.affected_endpoints.is_empty() {
+                    println!(
+                        "  Affected endpoints: {}",
+                        sim.affected_endpoints.join(", ")
+                    );
+                }
+                for w in &sim.breaking_contract_warnings {
+                    println!("  [WARN] {w}");
+                }
+                for v in &sim.new_violations {
+                    println!("  [VIOLATION] focus={} message={}", v.focus_node, v.message);
+                }
+                println!(
+                    "  Edge confidence: {}% resolved ({} resolved, {} heuristic)",
+                    sim.edge_confidence_summary.resolved_percentage,
+                    sim.edge_confidence_summary.resolved_edges_in_slice,
+                    sim.edge_confidence_summary.heuristic_edges_in_slice
+                );
+            }
+            Ok(())
+        }
+        PlanAction::Draft { action } => match action {
+            PlanDraftAction::Show {
+                include_heuristic,
+                path,
+                json,
+            } => {
+                let worktree_root = resolve_worktree(path)?;
+                let client = DaemonClient::for_worktree(&worktree_root);
+                let backend = PlanBackend::Daemon {
+                    client: &client,
+                    daemon_exe: &exe,
+                };
+                let status =
+                    read_plan_draft_with_backend(&worktree_root, &backend, include_heuristic)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&status)?);
+                } else if !status.has_draft {
+                    println!("No active Change Plan draft in .grafr/plan-draft.trig");
+                } else {
+                    println!(
+                        "Draft Change Plan ({} quads, agent={}): {}/{} satisfied",
+                        status.draft_quad_count,
+                        status.agent_id.as_deref().unwrap_or("unknown"),
+                        status.plan.satisfied_count,
+                        status.plan.total_operations
+                    );
+                    for op in &status.plan.operations {
+                        let badge = if op.satisfied { "PASS" } else { "PEND" };
+                        println!(
+                            "  [{badge}] {} ({:?}): {}",
+                            op.operation_iri, op.kind, op.message
+                        );
+                    }
+                }
+                Ok(())
+            }
+            PlanDraftAction::Discard { path, json } => {
+                let worktree_root = resolve_worktree(path)?;
+                let discarded = discard_plan_draft(&worktree_root, PlanActor::HumanLocal)?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "discarded": discarded,
+                        }))?
+                    );
+                } else if discarded {
+                    println!("Discarded .grafr/plan-draft.trig");
+                } else {
+                    println!("No .grafr/plan-draft.trig existed");
+                }
+                Ok(())
+            }
+        },
+        PlanAction::Approve {
+            replace_active,
+            path,
+            json,
+        } => {
+            let worktree_root = resolve_worktree(path)?;
+            let client = DaemonClient::for_worktree(&worktree_root);
+            let backend = PlanBackend::Daemon {
+                client: &client,
+                daemon_exe: &exe,
+            };
+            let report = approve_plan_draft(
+                &worktree_root,
+                &backend,
+                PlanActor::HumanLocal,
+                replace_active,
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Approved draft into .grafr/desired.trig ({} operation(s); {}/{} satisfied)",
+                    report.total_operations, report.satisfied_count, report.total_operations
+                );
+            }
+            Ok(())
+        }
         PlanAction::Complete {
             force,
             include_heuristic,
@@ -505,6 +950,131 @@ pub fn run(args: PlanArgs) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+fn run_add_scope_fence(exe: &std::path::Path, a: ScopeFenceArgs) -> anyhow::Result<()> {
+    let worktree_root = resolve_worktree(a.path)?;
+    let client = DaemonClient::for_worktree(&worktree_root);
+    let backend = PlanBackend::Daemon {
+        client: &client,
+        daemon_exe: exe,
+    };
+    let report = add_scope_fence(
+        &worktree_root,
+        &backend,
+        &ScopeFenceSpec {
+            operation_iri: a.iri,
+            allowed_prefixes: a.allow,
+            frozen_prefixes: a.freeze,
+            intent_prompt: a.intent,
+        },
+    )?;
+    print_added(&report, a.json)
+}
+
+fn run_add_require_contract(exe: &std::path::Path, a: RequireContractArgs) -> anyhow::Result<()> {
+    let worktree_root = resolve_worktree(a.path)?;
+    let client = DaemonClient::for_worktree(&worktree_root);
+    let backend = PlanBackend::Daemon {
+        client: &client,
+        daemon_exe: exe,
+    };
+    let report = add_require_contract(
+        &worktree_root,
+        &backend,
+        &RequireContractSpec {
+            operation_iri: a.iri,
+            target_entity: a.target,
+            contract_key: a.key,
+            polarity: a.polarity,
+            intent_prompt: a.intent,
+        },
+    )?;
+    print_added(&report, a.json)
+}
+
+fn run_add_forbid_entity(exe: &std::path::Path, a: ForbidEntityArgs) -> anyhow::Result<()> {
+    let worktree_root = resolve_worktree(a.path)?;
+    let client = DaemonClient::for_worktree(&worktree_root);
+    let backend = PlanBackend::Daemon {
+        client: &client,
+        daemon_exe: exe,
+    };
+    let report = add_forbid_entity(
+        &worktree_root,
+        &backend,
+        &ForbidEntitySpec {
+            operation_iri: a.iri,
+            target: a.target,
+            intent_prompt: a.intent,
+        },
+    )?;
+    print_added(&report, a.json)
+}
+
+fn run_add_freeze_interface(exe: &std::path::Path, a: FreezeInterfaceArgs) -> anyhow::Result<()> {
+    let worktree_root = resolve_worktree(a.path)?;
+    let client = DaemonClient::for_worktree(&worktree_root);
+    let backend = PlanBackend::Daemon {
+        client: &client,
+        daemon_exe: exe,
+    };
+    let report = add_freeze_interface(
+        &worktree_root,
+        &backend,
+        &FreezeInterfaceSpec {
+            operation_iri: a.iri,
+            target_entity: a.target,
+            expected_fingerprint: a.fingerprint,
+            intent_prompt: a.intent,
+        },
+    )?;
+    print_added(&report, a.json)
+}
+
+fn run_add_require_test(exe: &std::path::Path, a: RequireTestArgs) -> anyhow::Result<()> {
+    let worktree_root = resolve_worktree(a.path)?;
+    let client = DaemonClient::for_worktree(&worktree_root);
+    let backend = PlanBackend::Daemon {
+        client: &client,
+        daemon_exe: exe,
+    };
+    let report = add_require_test(
+        &worktree_root,
+        &backend,
+        &RequireTestSpec {
+            operation_iri: a.iri,
+            target: a.target,
+            command: a.command,
+            linked_intent: a.linked_intent,
+            intent_prompt: a.intent,
+        },
+    )?;
+    print_added(&report, a.json)
+}
+
+fn run_add_acceptance_criterion(
+    exe: &std::path::Path,
+    a: AcceptanceCriterionArgs,
+) -> anyhow::Result<()> {
+    let worktree_root = resolve_worktree(a.path)?;
+    let client = DaemonClient::for_worktree(&worktree_root);
+    let backend = PlanBackend::Daemon {
+        client: &client,
+        daemon_exe: exe,
+    };
+    let report = add_acceptance_criterion(
+        &worktree_root,
+        &backend,
+        &AcceptanceCriterionSpec {
+            operation_iri: a.iri,
+            target: a.target,
+            command: a.command,
+            linked_intent: a.linked_intent,
+            intent_prompt: a.prompt,
+        },
+    )?;
+    print_added(&report, a.json)
 }
 
 fn resolve_worktree(path: Option<PathBuf>) -> anyhow::Result<PathBuf> {

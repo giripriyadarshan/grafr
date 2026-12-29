@@ -172,11 +172,28 @@ pub fn compute_verification_digest(cfg: &VerificationConfig) -> String {
             hasher.update(b"\0");
         }
     }
+    if !cfg.scoped.is_empty() {
+        hasher.update(b"scoped\0");
+        hasher.update(&(cfg.scoped.len() as u64).to_le_bytes());
+        for (prefix, cmds) in &cfg.scoped {
+            hasher.update(&(prefix.len() as u64).to_le_bytes());
+            hasher.update(prefix.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(&(cmds.len() as u64).to_le_bytes());
+            for cmd in cmds {
+                hasher.update(&(cmd.len() as u64).to_le_bytes());
+                hasher.update(cmd.as_bytes());
+                hasher.update(b"\0");
+            }
+        }
+    }
     format!("blake3:{}", hasher.finalize().to_hex())
 }
 
 pub fn flatten_verification_commands(cfg: &VerificationConfig) -> Vec<String> {
-    let mut out = Vec::with_capacity(cfg.typecheck.len() + cfg.lint.len() + cfg.test.len());
+    let scoped_count: usize = cfg.scoped.values().map(Vec::len).sum();
+    let mut out =
+        Vec::with_capacity(cfg.typecheck.len() + cfg.lint.len() + cfg.test.len() + scoped_count);
     for cmd in &cfg.typecheck {
         out.push(format!("typecheck: {cmd}"));
     }
@@ -186,7 +203,27 @@ pub fn flatten_verification_commands(cfg: &VerificationConfig) -> Vec<String> {
     for cmd in &cfg.test {
         out.push(format!("test: {cmd}"));
     }
+    for (prefix, cmds) in &cfg.scoped {
+        for cmd in cmds {
+            out.push(format!("scoped[{prefix}]: {cmd}"));
+        }
+    }
     out
+}
+
+/// Returns `true` iff `cmd` exactly matches (after trimming outer whitespace) an explicitly
+/// configured command in `[verification]` (`typecheck`, `lint`, `test`) or `[verification.scoped]`.
+pub fn is_command_explicitly_trusted(cfg: &VerificationConfig, cmd: &str) -> bool {
+    let needle = cmd.trim();
+    if needle.is_empty() {
+        return false;
+    }
+    cfg.typecheck
+        .iter()
+        .chain(cfg.lint.iter())
+        .chain(cfg.test.iter())
+        .chain(cfg.scoped.values().flatten())
+        .any(|configured| configured.trim() == needle)
 }
 
 fn prepare_trust_context(
@@ -461,4 +498,48 @@ fn set_0600_permissions(path: &Path) -> Result<(), std::io::Error> {
 #[cfg(not(unix))]
 fn set_0600_permissions(_path: &Path) -> Result<(), std::io::Error> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v02_verification_digest_is_preserved_when_scoped_is_empty_and_changes_when_non_empty() {
+        let v02 = VerificationConfig {
+            typecheck: vec!["cargo check".to_string()],
+            lint: vec!["cargo clippy".to_string()],
+            test: vec!["cargo test".to_string()],
+            scoped: BTreeMap::new(),
+        };
+        let mut manual = blake3::Hasher::new();
+        manual.update(b"grafr:verification-config:v1\0");
+        for (phase, cmd) in [
+            ("typecheck", "cargo check"),
+            ("lint", "cargo clippy"),
+            ("test", "cargo test"),
+        ] {
+            manual.update(phase.as_bytes());
+            manual.update(b"\0");
+            manual.update(&1u64.to_le_bytes());
+            manual.update(&(cmd.len() as u64).to_le_bytes());
+            manual.update(cmd.as_bytes());
+            manual.update(b"\0");
+        }
+        let expected_v02 = format!("blake3:{}", manual.finalize().to_hex());
+        assert_eq!(compute_verification_digest(&v02), expected_v02);
+
+        let mut v03 = v02.clone();
+        v03.scoped.insert(
+            "src/billing".to_string(),
+            vec!["cargo test -p billing".to_string()],
+        );
+        assert_ne!(compute_verification_digest(&v03), expected_v02);
+
+        let flattened = flatten_verification_commands(&v03);
+        assert!(flattened.contains(&"scoped[src/billing]: cargo test -p billing".to_string()));
+        assert!(is_command_explicitly_trusted(&v03, "cargo test -p billing"));
+        assert!(is_command_explicitly_trusted(&v03, "cargo test"));
+        assert!(!is_command_explicitly_trusted(&v03, "rm -rf /"));
+    }
 }

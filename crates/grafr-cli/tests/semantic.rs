@@ -1865,8 +1865,7 @@ fn drifted_only_enrichment_bulk_curation_and_injected_adapter_seams_work_end_to_
     assert_eq!(surviving_concepts.len(), 1);
     assert_eq!(surviving_concepts[0]["c"], "urn:grafr:concept:accounts");
 
-    // 2. Cause Semantic Drift on `verify_token`, while `search_products` is not drifted ->
-    // `grafr enrich --drifted-only --dry-run --json` selects strictly the 1 drifted entity!
+    // 2. Cause Semantic Drift on `verify_token` (which is `curated`).
     repo.write_file(
         "src/accounts/auth.rs",
         r#"pub fn verify_token(token: &str, audience: &str) -> bool {
@@ -1876,17 +1875,201 @@ fn drifted_only_enrichment_bulk_curation_and_injected_adapter_seams_work_end_to_
     );
     repo.run_grafr(&["index"]).assert_success();
 
+    // (a) Default `--drifted-only` skips protected curated bindings before LLM spend.
     let drifted_dry = repo
         .run_grafr(&["enrich", "--drifted-only", "--dry-run", "--json"])
         .assert_success()
         .stdout_json();
     assert_eq!(
         drifted_dry["entities_count"].as_u64(),
+        Some(0),
+        "--drifted-only without --refresh-curated must skip protected curated entities"
+    );
+    assert_eq!(
+        drifted_dry["skipped_curated_entities"].as_u64(),
         Some(1),
-        "--drifted-only must scope strictly to entities with drifted Semantic Bindings"
+        "--drifted-only must report skipped_curated_entities"
     );
 
-    // `grafr curate promote --all` re-verifies drifted bindings cleanly.
+    let drifted_live_noop = rt
+        .block_on(run_enrichment(
+            repo.path(),
+            &backend,
+            &EnrichOptions {
+                drifted_only: true,
+                ..EnrichOptions::default()
+            },
+            &secrets,
+            Some(&fake_llm),
+        ))
+        .expect("live drifted-only run skips curated entity without spending tokens");
+    assert_eq!(drifted_live_noop.entities_count, 0);
+    assert_eq!(drifted_live_noop.skipped_curated_entities, 1);
+    assert_eq!(drifted_live_noop.proposed_bindings_written, 0);
+    let verify_state_before = sparql_rows(
+        repo,
+        "PREFIX gr: <https://grafr.dev/ontology/core#> SELECT ?c ?d WHERE { GRAPH <urn:grafr:graph:semantic> { ?b gr:subjectEntity <urn:grafr:entity:src/accounts/auth.rs#verify_token> ; gr:curationState ?c ; gr:driftState ?d } }",
+    );
+    assert_eq!(verify_state_before.len(), 1);
+    assert_eq!(verify_state_before[0]["c"], "curated");
+    assert_eq!(verify_state_before[0]["d"], "drifted");
+
+    // (b) `--refresh-curated` without `--drifted-only` is rejected explicitly.
+    let err = rt
+        .block_on(run_enrichment(
+            repo.path(),
+            &backend,
+            &EnrichOptions {
+                refresh_curated: true,
+                ..EnrichOptions::default()
+            },
+            &secrets,
+            Some(&fake_llm),
+        ))
+        .expect_err("--refresh-curated must require --drifted-only");
+    assert!(
+        err.to_string().contains("--drifted-only"),
+        "unexpected error: {err}"
+    );
+
+    // (c) `--drifted-only --refresh-curated` replaces drifted curated binding with fresh
+    // `inferred` + `verified` binding while keeping any verified curated binding protected.
+    let drifted_opt_in_dry = repo
+        .run_grafr(&[
+            "enrich",
+            "--drifted-only",
+            "--refresh-curated",
+            "--dry-run",
+            "--json",
+        ])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(drifted_opt_in_dry["entities_count"].as_u64(), Some(1));
+    assert_eq!(
+        drifted_opt_in_dry["skipped_curated_entities"].as_u64(),
+        Some(0)
+    );
+
+    // Add a separate verified curated binding on `search_products` and verify it stays protected
+    // even if the LLM attempts to overwrite it during `--drifted-only --refresh-curated`.
+    let _ = rt
+        .block_on(run_enrichment(
+            repo.path(),
+            &backend,
+            &EnrichOptions {
+                unmapped_only: true,
+                ..EnrichOptions::default()
+            },
+            &secrets,
+            Some(&fake_llm),
+        ))
+        .expect("enrich search_products");
+    repo.run_grafr(&[
+        "curate",
+        "promote",
+        "urn:grafr:entity:src/catalog/search.rs#search_products",
+    ])
+    .assert_success();
+
+    let refresh_llm = FakeLlmProvider::new("fake-offline", "refresh-curated-test")
+        .with_fixed_response(grafr_core::adapters::EnrichmentResponse {
+            proposed_concepts: vec![],
+            proposed_bindings: vec![
+                grafr_core::adapters::SemanticBindingProposal {
+                    subject_entity_iri: "urn:grafr:entity:src/accounts/auth.rs#verify_token"
+                        .to_string(),
+                    concept_slug: "accounts".to_string(),
+                    rationale: Some("Refreshed after audience parameter was added.".to_string()),
+                },
+                grafr_core::adapters::SemanticBindingProposal {
+                    subject_entity_iri: "urn:grafr:entity:src/catalog/search.rs#search_products"
+                        .to_string(),
+                    concept_slug: "accounts".to_string(),
+                    rationale: Some("Must not overwrite verified curated binding.".to_string()),
+                },
+            ],
+            usage: grafr_core::adapters::TokenUsage {
+                input_tokens: 100,
+                output_tokens: 40,
+            },
+        });
+
+    let refreshed = rt
+        .block_on(run_enrichment(
+            repo.path(),
+            &backend,
+            &EnrichOptions {
+                drifted_only: true,
+                refresh_curated: true,
+                ..EnrichOptions::default()
+            },
+            &secrets,
+            Some(&refresh_llm),
+        ))
+        .expect("refresh drifted curated entity");
+    assert_eq!(refreshed.entities_count, 1);
+    assert_eq!(refreshed.proposed_bindings_written, 1);
+    assert_eq!(refreshed.skipped_curated_bindings, 1);
+
+    let verify_state_after = sparql_rows(
+        repo,
+        "PREFIX gr: <https://grafr.dev/ontology/core#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?c ?d ?cm WHERE { GRAPH <urn:grafr:graph:semantic> { ?b gr:subjectEntity <urn:grafr:entity:src/accounts/auth.rs#verify_token> ; gr:curationState ?c ; gr:driftState ?d ; rdfs:comment ?cm } }",
+    );
+    assert_eq!(verify_state_after.len(), 1);
+    assert_eq!(verify_state_after[0]["c"], "inferred");
+    assert_eq!(verify_state_after[0]["d"], "verified");
+    assert_eq!(
+        verify_state_after[0]["cm"],
+        "Refreshed after audience parameter was added."
+    );
+
+    let search_state_after = sparql_rows(
+        repo,
+        "PREFIX gr: <https://grafr.dev/ontology/core#> SELECT ?c ?d ?concept WHERE { GRAPH <urn:grafr:graph:semantic> { ?b gr:subjectEntity <urn:grafr:entity:src/catalog/search.rs#search_products> ; gr:curationState ?c ; gr:driftState ?d ; gr:boundConcept ?concept } }",
+    );
+    assert_eq!(search_state_after.len(), 1);
+    assert_eq!(search_state_after[0]["c"], "curated");
+    assert_eq!(search_state_after[0]["d"], "verified");
+    assert_eq!(
+        search_state_after[0]["concept"],
+        "urn:grafr:concept:catalog"
+    );
+
+    // (d) Drift the now-`inferred` `verify_token` again -> `--drifted-only` WITHOUT
+    // `--refresh-curated` selects and refreshes it cleanly!
+    repo.write_file(
+        "src/accounts/auth.rs",
+        r#"pub fn verify_token(token: &str, audience: &str, issuer: &str) -> bool {
+    !token.is_empty() && !audience.is_empty() && !issuer.is_empty()
+}
+"#,
+    );
+    repo.run_grafr(&["index"]).assert_success();
+    let drifted_inferred_dry = repo
+        .run_grafr(&["enrich", "--drifted-only", "--dry-run", "--json"])
+        .assert_success()
+        .stdout_json();
+    assert_eq!(drifted_inferred_dry["entities_count"].as_u64(), Some(1));
+    assert_eq!(
+        drifted_inferred_dry["skipped_curated_entities"].as_u64(),
+        Some(0)
+    );
+    let refreshed_inferred = rt
+        .block_on(run_enrichment(
+            repo.path(),
+            &backend,
+            &EnrichOptions {
+                drifted_only: true,
+                ..EnrichOptions::default()
+            },
+            &secrets,
+            Some(&fake_llm),
+        ))
+        .expect("refresh drifted inferred entity without --refresh-curated");
+    assert_eq!(refreshed_inferred.entities_count, 1);
+    assert_eq!(refreshed_inferred.proposed_bindings_written, 1);
+
+    // `grafr curate promote --all` promotes & verifies cleanly.
     repo.run_grafr(&["curate", "promote", "--all"])
         .assert_success();
     let post_drifted_dry = repo
@@ -1894,6 +2077,10 @@ fn drifted_only_enrichment_bulk_curation_and_injected_adapter_seams_work_end_to_
         .assert_success()
         .stdout_json();
     assert_eq!(post_drifted_dry["entities_count"].as_u64(), Some(0));
+    assert_eq!(
+        post_drifted_dry["skipped_curated_entities"].as_u64(),
+        Some(0)
+    );
 }
 
 #[test]

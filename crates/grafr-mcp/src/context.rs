@@ -44,6 +44,7 @@ pub struct ContextBindingSummary {
     pub concept_pref_label: Option<String>,
     pub curation_state: String,
     pub drift_state: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub interface_fingerprint: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attributed_to: Option<String>,
@@ -59,7 +60,9 @@ pub struct ContextEntitySummary {
     pub qualified_name: String,
     pub language: String,
     pub visibility: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub signature: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub interface_fingerprint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_summary: Option<String>,
@@ -113,6 +116,11 @@ pub struct SemanticContextReport {
     pub resolved_target_kind: String,
     pub hops: usize,
     pub include_heuristic: bool,
+    pub detail_level: String,
+    pub max_entities: usize,
+    pub truncated: bool,
+    pub total_matching_entities: usize,
+    pub omitted_entity_count: usize,
     pub seed_entities: Vec<String>,
     pub entities: Vec<ContextEntitySummary>,
     pub external_symbols: Vec<ContextExternalSymbolSummary>,
@@ -195,25 +203,62 @@ pub fn list_domain_concepts_in_store(
     })
 }
 
+pub const DEFAULT_CONTEXT_MAX_ENTITIES: usize = 60;
+pub const MAX_CONTEXT_ENTITIES_CAP: usize = 250;
+
 pub fn get_semantic_context_in_store(
     store: &GrafrStore,
     raw_target: &str,
     requested_hops: usize,
     include_heuristic: bool,
 ) -> Result<SemanticContextReport, String> {
+    get_semantic_context_in_store_with_options(
+        store,
+        raw_target,
+        requested_hops,
+        include_heuristic,
+        None,
+        None,
+    )
+}
+
+pub fn get_semantic_context_in_store_with_options(
+    store: &GrafrStore,
+    raw_target: &str,
+    requested_hops: usize,
+    include_heuristic: bool,
+    detail_level: Option<&str>,
+    max_entities: Option<usize>,
+) -> Result<SemanticContextReport, String> {
     let trimmed_target = raw_target.trim();
     if trimmed_target.is_empty() {
         return Err("`target` must not be empty".to_string());
     }
 
+    let detail_mode = match detail_level.map(str::trim).filter(|s| !s.is_empty()) {
+        None => "full",
+        Some(raw) if raw.eq_ignore_ascii_case("full") => "full",
+        Some(raw) if raw.eq_ignore_ascii_case("summary") => "summary",
+        Some(other) => {
+            return Err(format!(
+                "invalid detail_level '{other}'; expected \"summary\" or \"full\""
+            ));
+        }
+    };
+    let entity_budget = max_entities
+        .unwrap_or(DEFAULT_CONTEXT_MAX_ENTITIES)
+        .clamp(1, MAX_CONTEXT_ENTITIES_CAP);
+
     let hops = requested_hops.min(5);
     let vocab_triples = collect_triples(store, GraphKind::Vocabulary)?;
     let semantic_triples = collect_triples(store, GraphKind::Semantic)?;
     let actual_triples = collect_triples(store, GraphKind::Actual)?;
+    let desired_triples = collect_triples(store, GraphKind::Desired)?;
 
     let concepts_by_iri = build_concept_details(&vocab_triples, &semantic_triples);
     let bindings_by_entity = build_bindings_by_entity(&semantic_triples, &concepts_by_iri);
     let snapshot = GraphNeighborhoodSnapshot::build(&actual_triples, include_heuristic);
+    let plan_targets = collect_active_plan_target_iris(&desired_triples, &snapshot);
 
     // Resolve target into `(resolved_target_kind, seed_entities, extra_concept_iri)`.
     let candidate_concept_iri = if trimmed_target.starts_with("urn:grafr:concept:") {
@@ -303,6 +348,8 @@ pub fn get_semantic_context_in_store(
 
     // Bidirectional k-hop BFS across StructuralRelations and cross-boundary ContractLinks.
     let mut visited: BTreeSet<String> = seed_set.clone();
+    let mut hop_distance: BTreeMap<String, usize> =
+        seed_entities.iter().map(|s| (s.clone(), 0usize)).collect();
     let mut queue: VecDeque<(String, usize)> =
         seed_entities.iter().map(|s| (s.clone(), 0usize)).collect();
 
@@ -313,44 +360,137 @@ pub fn get_semantic_context_in_store(
         if let Some(neighbors) = snapshot.adjacency.get(&curr) {
             for next in neighbors {
                 if visited.insert(next.clone()) {
+                    hop_distance.insert(next.clone(), depth + 1);
                     queue.push_back((next.clone(), depth + 1));
                 }
             }
         }
     }
 
-    let mut entities = Vec::new();
+    let mut contract_link_entities = BTreeSet::new();
+    for link in &snapshot.contract_links {
+        contract_link_entities.insert(link.source_iri.clone());
+        contract_link_entities.insert(link.target_iri.clone());
+    }
+
+    // Rank matching CodeEntities deterministically:
+    // 0: seed entities
+    // 1: public Endpoint / DataStore / exported TypeDefinition facades
+    // 2: active Change Plan targets
+    // 3: entities participating in ContractLinks or declaring contractKeys
+    // 4: remaining k-hop neighbors
+    let mut ranked_iris: Vec<((u8, u8, usize, String), String)> = Vec::new();
+    for iri in &visited {
+        let Some(raw_ent) = snapshot.entities.get(iri) else {
+            continue;
+        };
+        let is_seed = seed_set.contains(iri);
+        let is_public_boundary = raw_ent.entity_kind == "DataStore"
+            || (raw_ent.visibility.eq_ignore_ascii_case("public")
+                && matches!(
+                    raw_ent.entity_kind.as_str(),
+                    "Endpoint" | "DataStore" | "TypeDefinition"
+                ));
+        let is_plan_target = plan_targets.contains(iri);
+        let has_contract =
+            contract_link_entities.contains(iri) || !raw_ent.contract_keys.is_empty();
+
+        let (tier, sub_tier) = if is_seed {
+            (0u8, 0u8)
+        } else if is_public_boundary {
+            let sub = if matches!(raw_ent.entity_kind.as_str(), "Endpoint" | "DataStore") {
+                0
+            } else {
+                1
+            };
+            (1u8, sub)
+        } else if is_plan_target {
+            (2u8, 0u8)
+        } else if has_contract {
+            (3u8, 0u8)
+        } else {
+            (4u8, 0u8)
+        };
+        let dist = hop_distance.get(iri).copied().unwrap_or(hops);
+        ranked_iris.push(((tier, sub_tier, dist, iri.clone()), iri.clone()));
+    }
+    ranked_iris.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let total_matching_entities = ranked_iris.len();
+    let kept_iris: Vec<String> = ranked_iris
+        .into_iter()
+        .take(entity_budget)
+        .map(|(_, iri)| iri)
+        .collect();
+    let omitted_entity_count = total_matching_entities.saturating_sub(kept_iris.len());
+    let truncated = omitted_entity_count > 0;
+    let kept_entity_set: BTreeSet<String> = kept_iris.iter().cloned().collect();
+
+    let is_summary = detail_mode == "summary";
+    let mut entities = Vec::with_capacity(kept_iris.len());
     let mut referenced_concepts = BTreeSet::new();
     if let Some(c_iri) = seed_concept_iri {
         referenced_concepts.insert(c_iri);
     }
 
-    for iri in &visited {
+    for iri in &kept_iris {
         if let Some(raw_ent) = snapshot.entities.get(iri) {
-            let bindings = bindings_by_entity.get(iri).cloned().unwrap_or_default();
+            let mut bindings = bindings_by_entity.get(iri).cloned().unwrap_or_default();
             for b in &bindings {
                 referenced_concepts.insert(b.concept_iri.clone());
             }
-            entities.push(raw_ent.to_summary(bindings));
+            if is_summary {
+                for b in &mut bindings {
+                    b.interface_fingerprint.clear();
+                    b.attributed_to = None;
+                    b.rationale = None;
+                }
+            }
+            let mut summary = raw_ent.to_summary(bindings);
+            if is_summary {
+                summary.signature.clear();
+                summary.interface_fingerprint.clear();
+                summary.doc_summary = None;
+                summary.start_line = None;
+                summary.end_line = None;
+            }
+            entities.push(summary);
         }
     }
 
-    let external_symbols: Vec<ContextExternalSymbolSummary> = visited
+    let kept_external_set: BTreeSet<String> = visited
+        .iter()
+        .filter(|iri| {
+            snapshot.external_symbols.contains_key(*iri)
+                && (seed_set.contains(*iri)
+                    || !truncated
+                    || snapshot.relations.iter().any(|r| {
+                        (r.source_iri == **iri && kept_entity_set.contains(&r.target_iri))
+                            || (r.target_iri == **iri && kept_entity_set.contains(&r.source_iri))
+                    }))
+        })
+        .cloned()
+        .collect();
+
+    let external_symbols: Vec<ContextExternalSymbolSummary> = kept_external_set
         .iter()
         .filter_map(|iri| snapshot.external_symbols.get(iri).cloned())
         .collect();
 
+    let endpoint_allowed =
+        |iri: &str| -> bool { kept_entity_set.contains(iri) || kept_external_set.contains(iri) };
+
     let relations: Vec<ContextRelationSummary> = snapshot
         .relations
         .iter()
-        .filter(|r| visited.contains(&r.source_iri) && visited.contains(&r.target_iri))
+        .filter(|r| endpoint_allowed(&r.source_iri) && endpoint_allowed(&r.target_iri))
         .cloned()
         .collect();
 
     let contract_links: Vec<ContextContractLink> = snapshot
         .contract_links
         .iter()
-        .filter(|c| visited.contains(&c.source_iri) && visited.contains(&c.target_iri))
+        .filter(|c| endpoint_allowed(&c.source_iri) && endpoint_allowed(&c.target_iri))
         .cloned()
         .collect();
 
@@ -367,6 +507,11 @@ pub fn get_semantic_context_in_store(
         resolved_target_kind,
         hops,
         include_heuristic,
+        detail_level: detail_mode.to_string(),
+        max_entities: entity_budget,
+        truncated,
+        total_matching_entities,
+        omitted_entity_count,
         seed_entities,
         entities,
         external_symbols,
@@ -542,7 +687,7 @@ pub fn get_reconciliation_plan_in_store(
     })
 }
 
-fn collect_triples(store: &GrafrStore, kind: GraphKind) -> Result<Vec<Triple>, String> {
+pub(crate) fn collect_triples(store: &GrafrStore, kind: GraphKind) -> Result<Vec<Triple>, String> {
     let mut triples = Vec::new();
     store
         .for_each_graph_quad(kind, |q| {
@@ -553,7 +698,68 @@ fn collect_triples(store: &GrafrStore, kind: GraphKind) -> Result<Vec<Triple>, S
     Ok(triples)
 }
 
-fn build_concept_details(
+pub(crate) fn collect_active_plan_target_iris(
+    desired_triples: &[Triple],
+    snapshot: &GraphNeighborhoodSnapshot,
+) -> BTreeSet<String> {
+    let p_target = format!("{GR_NAMESPACE}targetEntity");
+    let p_realized = format!("{GR_NAMESPACE}realizedBy");
+    let p_src = format!("{GR_NAMESPACE}relationSource");
+    let p_dst = format!("{GR_NAMESPACE}relationTarget");
+    let p_test_target = format!("{GR_NAMESPACE}requiredTestTarget");
+    let p_repo_path = format!("{GR_NAMESPACE}repoPath");
+    let p_qname = format!("{GR_NAMESPACE}qualifiedName");
+
+    let mut patterns = BTreeSet::new();
+    let mut path_by_op: BTreeMap<String, String> = BTreeMap::new();
+    let mut qname_by_op: BTreeMap<String, String> = BTreeMap::new();
+
+    for t in desired_triples {
+        let p = t.predicate.as_str();
+        if (p == p_target || p == p_realized || p == p_src || p == p_dst)
+            && let Term::NamedNode(ref o) = t.object
+            && o.as_str().starts_with("urn:grafr:entity:")
+        {
+            patterns.insert(o.as_str().to_string());
+        } else if p == p_test_target
+            && let Term::Literal(ref lit) = t.object
+            && lit.value().starts_with("urn:grafr:entity:")
+        {
+            patterns.insert(lit.value().to_string());
+        } else if let NamedOrBlankNode::NamedNode(ref s) = t.subject {
+            if p == p_repo_path
+                && let Term::Literal(ref lit) = t.object
+            {
+                path_by_op.insert(s.as_str().to_string(), normalize_repo_path(lit.value()));
+            } else if p == p_qname
+                && let Term::Literal(ref lit) = t.object
+            {
+                qname_by_op.insert(s.as_str().to_string(), lit.value().to_string());
+            }
+        }
+    }
+
+    for (op, rp) in &path_by_op {
+        if let Some(qn) = qname_by_op.get(op) {
+            patterns.insert(code_entity_iri(rp, qn).as_str().to_string());
+        } else {
+            patterns.insert(format!("urn:grafr:entity:{rp}"));
+        }
+    }
+
+    let mut out = BTreeSet::new();
+    for ent_iri in snapshot.entities.keys() {
+        if patterns
+            .iter()
+            .any(|pat| matches_iri_or_module_prefix(ent_iri, pat))
+        {
+            out.insert(ent_iri.clone());
+        }
+    }
+    out
+}
+
+pub(crate) fn build_concept_details(
     vocab_triples: &[Triple],
     semantic_triples: &[Triple],
 ) -> BTreeMap<String, DomainConceptDetail> {
@@ -686,7 +892,7 @@ fn build_concept_details(
     out
 }
 
-fn build_bindings_by_entity(
+pub(crate) fn build_bindings_by_entity(
     semantic_triples: &[Triple],
     concepts_by_iri: &BTreeMap<String, DomainConceptDetail>,
 ) -> BTreeMap<String, Vec<ContextBindingSummary>> {
@@ -785,26 +991,31 @@ fn build_bindings_by_entity(
 }
 
 #[derive(Default)]
-struct RawActualEntity {
-    entity_iri: String,
-    is_code_entity: bool,
-    entity_kind: String,
-    types: BTreeSet<String>,
-    repo_path: String,
-    qualified_name: String,
-    language: String,
-    visibility: String,
-    signature: String,
-    interface_fingerprint: String,
-    doc_summary: Option<String>,
-    start_line: Option<u32>,
-    end_line: Option<u32>,
-    roles: BTreeSet<String>,
-    contract_keys: BTreeSet<String>,
+pub(crate) struct RawActualEntity {
+    pub entity_iri: String,
+    pub is_code_entity: bool,
+    pub is_test_entity: bool,
+    pub entity_kind: String,
+    pub types: BTreeSet<String>,
+    pub repo_path: String,
+    pub qualified_name: String,
+    pub language: String,
+    pub visibility: String,
+    pub signature: String,
+    pub interface_fingerprint: String,
+    pub doc_summary: Option<String>,
+    pub start_line: Option<u32>,
+    pub end_line: Option<u32>,
+    pub roles: BTreeSet<String>,
+    pub contract_keys: BTreeSet<String>,
+    pub enclosing_module: Option<String>,
 }
 
 impl RawActualEntity {
-    fn to_summary(&self, semantic_bindings: Vec<ContextBindingSummary>) -> ContextEntitySummary {
+    pub(crate) fn to_summary(
+        &self,
+        semantic_bindings: Vec<ContextBindingSummary>,
+    ) -> ContextEntitySummary {
         ContextEntitySummary {
             entity_iri: self.entity_iri.clone(),
             entity_kind: self.entity_kind.clone(),
@@ -824,18 +1035,20 @@ impl RawActualEntity {
     }
 }
 
-struct GraphNeighborhoodSnapshot {
-    entities: BTreeMap<String, RawActualEntity>,
-    external_symbols: BTreeMap<String, ContextExternalSymbolSummary>,
-    module_defines: BTreeMap<String, BTreeSet<String>>,
-    relations: BTreeSet<ContextRelationSummary>,
-    contract_links: BTreeSet<ContextContractLink>,
-    adjacency: BTreeMap<String, BTreeSet<String>>,
-    inbound_edges: BTreeMap<String, Vec<(String, String)>>,
+pub(crate) struct GraphNeighborhoodSnapshot {
+    pub entities: BTreeMap<String, RawActualEntity>,
+    pub external_symbols: BTreeMap<String, ContextExternalSymbolSummary>,
+    pub module_defines: BTreeMap<String, BTreeSet<String>>,
+    pub relations: BTreeSet<ContextRelationSummary>,
+    pub contract_links: BTreeSet<ContextContractLink>,
+    pub directional_edges: BTreeSet<ContextRelationSummary>,
+    pub verifies_targets: BTreeMap<String, BTreeSet<String>>,
+    pub adjacency: BTreeMap<String, BTreeSet<String>>,
+    pub inbound_edges: BTreeMap<String, Vec<(String, String)>>,
 }
 
 impl GraphNeighborhoodSnapshot {
-    fn build(actual_triples: &[Triple], include_heuristic: bool) -> Self {
+    pub(crate) fn build(actual_triples: &[Triple], include_heuristic: bool) -> Self {
         let cls_code_entity = format!("{GR_NAMESPACE}CodeEntity");
         let cls_module = format!("{GR_NAMESPACE}Module");
         let cls_type = format!("{GR_NAMESPACE}TypeDefinition");
@@ -857,6 +1070,7 @@ impl GraphNeighborhoodSnapshot {
         let p_fp = format!("{GR_NAMESPACE}interfaceFingerprint");
         let p_role = format!("{GR_NAMESPACE}hasRole");
         let p_contract = format!("{GR_NAMESPACE}contractKey");
+        let p_is_test = format!("{GR_NAMESPACE}isTestEntity");
         let p_eco = format!("{GR_NAMESPACE}ecosystem");
         let p_pkg = format!("{GR_NAMESPACE}packageName");
         let p_rel_src = format!("{GR_NAMESPACE}relationSource");
@@ -864,6 +1078,17 @@ impl GraphNeighborhoodSnapshot {
         let p_rel_kind = format!("{GR_NAMESPACE}relationKind");
         let p_res_conf = format!("{GR_NAMESPACE}resolutionConfidence");
         let p_comm_via = format!("{GR_NAMESPACE}communicatesVia");
+        let p_verifies = format!("{GR_NAMESPACE}verifies");
+
+        let direct_flow_preds: [(&str, &str); 7] = [
+            ("callsEndpoint", "callsEndpoint"),
+            ("readsFrom", "readsFrom"),
+            ("writesTo", "writesTo"),
+            ("publishesTo", "publishesTo"),
+            ("subscribesTo", "subscribesTo"),
+            ("implements", "implements"),
+            ("extends", "extends"),
+        ];
 
         let mut reified_iris = BTreeSet::new();
         let mut ext_iris = BTreeSet::new();
@@ -898,7 +1123,10 @@ impl GraphNeighborhoodSnapshot {
         let mut raw_exts: BTreeMap<String, RawExt> = BTreeMap::new();
         let mut raw_rels: BTreeMap<String, RawRel> = BTreeMap::new();
         let mut module_defines: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut child_to_module: BTreeMap<String, String> = BTreeMap::new();
         let mut raw_comm_pairs: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut raw_direct_flow: BTreeSet<(String, &'static str, String)> = BTreeSet::new();
+        let mut verifies_targets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
         for t in actual_triples {
             let NamedOrBlankNode::NamedNode(ref s) = t.subject else {
@@ -949,10 +1177,12 @@ impl GraphNeighborhoodSnapshot {
 
             if p == p_defines {
                 if let Term::NamedNode(ref o) = t.object {
+                    let obj_str = o.as_str().to_string();
                     module_defines
-                        .entry(subj)
+                        .entry(subj.clone())
                         .or_default()
-                        .insert(o.as_str().to_string());
+                        .insert(obj_str.clone());
+                    child_to_module.insert(obj_str, subj);
                 }
                 continue;
             }
@@ -960,6 +1190,23 @@ impl GraphNeighborhoodSnapshot {
                 if let Term::NamedNode(ref o) = t.object {
                     raw_comm_pairs.insert((subj, o.as_str().to_string()));
                 }
+                continue;
+            }
+            if p == p_verifies {
+                if let Term::NamedNode(ref o) = t.object {
+                    verifies_targets
+                        .entry(o.as_str().to_string())
+                        .or_default()
+                        .insert(subj);
+                }
+                continue;
+            }
+            if let Some(local) = p.strip_prefix(GR_NAMESPACE)
+                && let Some((_, canonical_kind)) =
+                    direct_flow_preds.iter().find(|(k, _)| *k == local)
+                && let Term::NamedNode(ref o) = t.object
+            {
+                raw_direct_flow.insert((subj, *canonical_kind, o.as_str().to_string()));
                 continue;
             }
 
@@ -1016,6 +1263,12 @@ impl GraphNeighborhoodSnapshot {
                 if let Term::Literal(ref lit) = t.object {
                     ent.interface_fingerprint = lit.value().to_string();
                 }
+            } else if p == p_is_test {
+                if let Term::Literal(ref lit) = t.object
+                    && lit.value().trim().eq_ignore_ascii_case("true")
+                {
+                    ent.is_test_entity = true;
+                }
             } else if p == p_role {
                 if let Term::NamedNode(ref o) = t.object {
                     let role_label = o
@@ -1033,7 +1286,7 @@ impl GraphNeighborhoodSnapshot {
         }
 
         entities.retain(|_, e| e.is_code_entity || !e.types.is_empty());
-        for ent in entities.values_mut() {
+        for (iri, ent) in &mut entities {
             ent.entity_kind = if ent.types.contains(&cls_endpoint) {
                 "Endpoint"
             } else if ent.types.contains(&cls_callable) {
@@ -1048,6 +1301,12 @@ impl GraphNeighborhoodSnapshot {
                 "CodeEntity"
             }
             .to_string();
+            if ent.entity_kind != "Module" {
+                ent.enclosing_module = child_to_module
+                    .get(iri)
+                    .cloned()
+                    .or_else(|| iri.split_once('#').map(|(m, _)| m.to_string()));
+            }
         }
 
         let mut external_symbols = BTreeMap::new();
@@ -1065,6 +1324,7 @@ impl GraphNeighborhoodSnapshot {
         }
 
         let mut relations = BTreeSet::new();
+        let mut directional_edges = BTreeSet::new();
         let mut adjacency: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut inbound_edges: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
 
@@ -1077,6 +1337,12 @@ impl GraphNeighborhoodSnapshot {
                 continue;
             }
             let kind = r.kind.unwrap_or_else(|| "dependsOn".to_string());
+            if kind.eq_ignore_ascii_case("verifies") {
+                verifies_targets
+                    .entry(dst.clone())
+                    .or_default()
+                    .insert(src.clone());
+            }
 
             adjacency
                 .entry(src.clone())
@@ -1090,12 +1356,43 @@ impl GraphNeighborhoodSnapshot {
                 .entry(dst.clone())
                 .or_default()
                 .push((src.clone(), kind.clone()));
-            relations.insert(ContextRelationSummary {
+            let summary = ContextRelationSummary {
                 source_iri: src,
                 target_iri: dst,
-                relation_kind: kind,
+                relation_kind: kind.clone(),
                 resolution_confidence: conf,
+            };
+            if !kind.eq_ignore_ascii_case("defines") && !kind.eq_ignore_ascii_case("verifies") {
+                directional_edges.insert(summary.clone());
+            }
+            relations.insert(summary);
+        }
+
+        for (src, kind, dst) in raw_direct_flow {
+            let is_heuristic_pair = relations.iter().any(|r| {
+                r.source_iri == src
+                    && r.target_iri == dst
+                    && r.relation_kind == kind
+                    && r.resolution_confidence.eq_ignore_ascii_case("heuristic")
             });
+            if is_heuristic_pair && !include_heuristic {
+                continue;
+            }
+            let summary = ContextRelationSummary {
+                source_iri: src.clone(),
+                target_iri: dst.clone(),
+                relation_kind: kind.to_string(),
+                resolution_confidence: "resolved".to_string(),
+            };
+            adjacency
+                .entry(src.clone())
+                .or_default()
+                .insert(dst.clone());
+            adjacency
+                .entry(dst.clone())
+                .or_default()
+                .insert(src.clone());
+            directional_edges.insert(summary);
         }
 
         let mut contract_links = BTreeSet::new();
@@ -1138,12 +1435,14 @@ impl GraphNeighborhoodSnapshot {
             module_defines,
             relations,
             contract_links,
+            directional_edges,
+            verifies_targets,
             adjacency,
             inbound_edges,
         }
     }
 
-    fn collect_inbound_callers(
+    pub(crate) fn collect_inbound_callers(
         &self,
         target_entities: &BTreeSet<String>,
     ) -> Vec<AffectedCallerSummary> {
@@ -1173,7 +1472,7 @@ impl GraphNeighborhoodSnapshot {
     }
 }
 
-fn matches_iri_or_module_prefix(actual_iri: &str, pattern_iri: &str) -> bool {
+pub(crate) fn matches_iri_or_module_prefix(actual_iri: &str, pattern_iri: &str) -> bool {
     if actual_iri == pattern_iri {
         return true;
     }
@@ -1212,7 +1511,7 @@ fn collect_ttl_recursive(
     Ok(())
 }
 
-fn load_architectural_invariants(
+pub(crate) fn load_architectural_invariants(
     worktree_root: &Path,
 ) -> Result<Vec<ArchitecturalInvariantSummary>, String> {
     let shapes_dir = worktree_root.join(".grafr/shapes");

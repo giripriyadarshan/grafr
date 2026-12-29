@@ -57,6 +57,34 @@ pub enum VerifyError {
 
     #[error("trust confirmation error: {0}")]
     Trust(String),
+
+    #[error("invalid verification mode: {0}")]
+    InvalidMode(String),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationMode {
+    Fast,
+    Affected,
+    #[default]
+    Full,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestEvidenceSummary {
+    pub verified_with_test: usize,
+    pub verified_with_contract: usize,
+    pub advisory_no_evidence: usize,
+    pub require_test_total: usize,
+    pub require_test_satisfied: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeConfidenceSummary {
+    pub resolved_edges_in_slice: usize,
+    pub heuristic_edges_in_slice: usize,
+    pub resolved_percentage: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +94,10 @@ pub struct VerificationOptions {
     pub include_heuristic: bool,
     pub ci: bool,
     pub extra_actual_ttl: Option<PathBuf>,
+    #[serde(default)]
+    pub mode: VerificationMode,
+    #[serde(default)]
+    pub require_bindings: bool,
 }
 
 impl Default for VerificationOptions {
@@ -76,8 +108,14 @@ impl Default for VerificationOptions {
             include_heuristic: false,
             ci: false,
             extra_actual_ttl: None,
+            mode: VerificationMode::Full,
+            require_bindings: false,
         }
     }
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +124,14 @@ pub struct VerificationReport {
     pub worktree: PathBuf,
     pub baseline: String,
     pub include_heuristic: bool,
+    #[serde(default)]
+    pub mode: VerificationMode,
+    #[serde(default = "default_true")]
+    pub scope_fence_passed: bool,
+    #[serde(default)]
+    pub test_evidence_summary: TestEvidenceSummary,
+    #[serde(default)]
+    pub edge_confidence_summary: EdgeConfidenceSummary,
     pub governance: GovernanceReport,
     pub semantic_gate: SemanticGateReport,
     pub behavioral_gate: BehavioralGateReport,
@@ -98,6 +144,8 @@ pub enum GovernanceViolationKind {
     Added,
     Deleted,
     UnauthorizedPlanEdit,
+    OutOfScopeEdit,
+    FrozenPathModified,
     InvalidBaseline,
     ParseError,
 }
@@ -116,6 +164,36 @@ pub struct GovernanceReport {
     pub allow_governance_edits: bool,
     pub authorized_realized_by_count: usize,
     pub violations: Vec<GovernanceViolation>,
+}
+
+impl GovernanceReport {
+    /// Returns `true` iff no `OutOfScopeEdit` or `FrozenPathModified` violation was emitted
+    /// (or `--allow-governance-edits` was explicitly supplied).
+    pub fn scope_fence_passed(&self) -> bool {
+        self.allow_governance_edits
+            || !self.violations.iter().any(|v| {
+                matches!(
+                    v.kind,
+                    GovernanceViolationKind::OutOfScopeEdit
+                        | GovernanceViolationKind::FrozenPathModified
+                )
+            })
+    }
+}
+
+impl EdgeConfidenceSummary {
+    pub fn from_counts(resolved: usize, heuristic: usize) -> Self {
+        let total = resolved.saturating_add(heuristic);
+        let resolved_percentage = resolved
+            .saturating_mul(100)
+            .checked_div(total)
+            .map_or(100, |pct| pct.min(100) as u8);
+        Self {
+            resolved_edges_in_slice: resolved,
+            heuristic_edges_in_slice: heuristic,
+            resolved_percentage,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +219,10 @@ pub struct SemanticGateReport {
     pub change_plan_operations: usize,
     pub unsatisfied_plan_operations: Vec<EvaluatedPlanOperation>,
     pub violations: Vec<ShaclViolation>,
+    #[serde(default)]
+    pub test_evidence_summary: TestEvidenceSummary,
+    #[serde(default)]
+    pub edge_confidence_summary: EdgeConfidenceSummary,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
