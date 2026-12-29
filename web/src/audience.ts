@@ -1,8 +1,11 @@
 import type {
+  DiffOverlayKind,
+  FriendlyViolation,
   HealthBadge,
   HierarchyNode,
   PlanOperationKind,
   RiskLevel,
+  ShaclViolation,
   SummarySource,
 } from './types';
 
@@ -155,10 +158,68 @@ const PLAN_OP_LABELS: Record<PlanOperationKind, string> = {
   require_entity: 'New Item',
   require_relation: 'Connect Areas',
   forbid_relation: 'Decouple Areas',
+  scope_fence: 'Scope Boundary',
+  require_contract: 'Required Contract',
+  forbid_entity: 'Remove Item',
+  freeze_interface: 'Frozen Interface',
+  acceptance_criterion: 'Acceptance Criterion',
+  require_test: 'Test Requirement',
 };
 
 export function friendlyPlanOpLabel(kind: PlanOperationKind): string {
   return PLAN_OP_LABELS[kind] ?? kind;
+}
+
+const DIFF_STATUS_LABELS: Record<DiffOverlayKind, string> = {
+  added: '+ Added',
+  interface_changed: '~ Interface Changed',
+  removed: '- Removed',
+  out_of_scope: '! Out of Scope',
+};
+
+export function friendlyDiffLabel(status: DiffOverlayKind): string {
+  return DIFF_STATUS_LABELS[status];
+}
+
+export function formatTestTraceabilityLabel(count?: number): string {
+  if (!count || count <= 0) {
+    return 'No linked tests';
+  }
+  return `Verified by ${count} ${count === 1 ? 'test' : 'tests'}`;
+}
+
+export function sanitizeGrafrText(raw: string): string {
+  return raw.replace(/urn:grafr:[a-z]+:([^\s'"<>),;]+)/g, (full) => friendlyEndpointLabel(full));
+}
+
+export function formatViolationFallback(v: ShaclViolation): FriendlyViolation {
+  const displayName = friendlyEndpointLabel(v.focus_node);
+  const rawWithoutScheme = v.focus_node.replace(/^urn:grafr:entity:/, '');
+  const repoPath = v.focus_node.startsWith('urn:grafr:entity:')
+    ? rawWithoutScheme.split('#')[0] || null
+    : null;
+  const plainMessage = sanitizeGrafrText(v.message);
+  let remediationHint = `Review ${displayName} and update the code or guardrail rule.`;
+  if (v.message.toLowerCase().includes('circular')) {
+    remediationHint = `Break the dependency cycle involving ${displayName} by extracting shared code or reversing one link.`;
+  } else if (v.message.toLowerCase().includes('forbidden dependency')) {
+    remediationHint = `Remove the forbidden dependency from ${repoPath ?? displayName} or route through an allowed interface.`;
+  } else if (
+    v.message.toLowerCase().includes('curated') ||
+    v.message.toLowerCase().includes('boundconcept')
+  ) {
+    remediationHint = `Open Capability Map and link ${displayName} to a verified Business Capability.`;
+  }
+  return {
+    focus_node: v.focus_node,
+    display_name: displayName,
+    capability_label: null,
+    repo_path: repoPath,
+    start_line: null,
+    constraint_component: v.constraint_component,
+    plain_message: plainMessage,
+    remediation_hint: remediationHint,
+  };
 }
 
 export function displayNodeName(

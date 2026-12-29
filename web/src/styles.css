@@ -1159,3 +1159,290 @@ textarea {
   flex-direction: column;
   gap: 8px;
 }
+
+/* Review Diff Overlay Pills & Card Accents */
+.c4-diff-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.c4-diff-pill-added {
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+  border-color: #10b981;
+}
+
+.c4-diff-pill-interface_changed {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fbbf24;
+  border-color: #f59e0b;
+}
+
+.c4-diff-pill-removed {
+  background: rgba(225, 29, 72, 0.22);
+  color: #fb7185;
+  border-color: #e11d48;
+}
+
+.c4-diff-pill-out_of_scope {
+  background: rgba(139, 92, 246, 0.22);
+  color: #c4b5fd;
+  border-color: #8b5cf6;
+}
+
+.c4-node-card.c4-diff-added {
+  border-color: #10b981;
+}
+
+.c4-node-card.c4-diff-interface_changed {
+  border-color: #f59e0b;
+}
+
+.c4-node-card.c4-diff-removed {
+  border-color: #e11d48;
+}
+
+.c4-node-card.c4-diff-out_of_scope {
+  border-color: #8b5cf6;
+}
+
+/* Plan Draft Review & Risk Card */
+.draft-review-card {
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 10px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  max-height: 44vh;
+  overflow-y: auto;
+}
+
+.draft-review-card-pending {
+  background: linear-gradient(180deg, rgba(37, 99, 235, 0.14), var(--bg-surface));
+  border-bottom: 1px solid #3b82f6;
+}
+
+.draft-review-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.draft-review-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.preflight-risk-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.draft-scope-fence {
+  background: rgba(139, 92, 246, 0.12);
+  border: 1px solid rgba(139, 92, 246, 0.4);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Review Diff Drawer & Scorecard */
+.diff-summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.scorecard-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scorecard-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid rgba(51, 65, 85, 0.45);
+}
+
+.scorecard-row:last-child {
+  border-bottom: none;
+}
+
+/* Plain-English Diagnostics & Test Traceability */
+.violation-card-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.violation-card {
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.test-traceability-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.test-traceability-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.test-traceability-pill.covered {
+  background: var(--badge-curated-bg);
+  color: var(--badge-curated-fg);
+  border-color: var(--badge-curated-border);
+}
+
+.test-traceability-pill.uncovered {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-muted);
+  border-color: var(--border-subtle);
+}
+
+/* Static Portal Snapshot Pill & Executive Overview / Manager Recipes */
+.snapshot-pill {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(6, 182, 212, 0.16);
+  border: 1px solid var(--badge-inferred-border);
+  color: var(--badge-inferred-fg);
+}
+
+.overview-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.overview-kpi-card {
+  background: #0f172a;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.overview-kpi-value {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.overview-kpi-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.lang-stack-pill {
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #0f172a;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.coverage-meter-bar {
+  display: flex;
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #0f172a;
+  border: 1px solid var(--border-subtle);
+}
+
+.coverage-seg-curated {
+  background: #22c55e;
+  height: 100%;
+}
+
+.coverage-seg-inferred {
+  background: #06b6d4;
+  height: 100%;
+}
+
+.coverage-seg-unmapped {
+  background: #475569;
+  height: 100%;
+}
+
+.coverage-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.recipes-tablist {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  background: #0f172a;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+}
+
+.link-inline-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: #60a5fa;
+  cursor: pointer;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.link-inline-btn:hover {
+  color: #93c5fd;
+}
+
+.vendor-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}

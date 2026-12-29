@@ -27,24 +27,25 @@ use grafr_semantic::enrich::{
     EnrichOptions, EnrichProgressCallback, EnrichReport, run_enrichment,
     run_enrichment_with_progress,
 };
-use grafr_verify::behavioral::evaluate_behavioral_gate;
-use grafr_verify::governance::evaluate_governance_integrity;
 use grafr_verify::plan::{
-    ForbidRelationSpec, IntentSpecInput, PlanBackend, PlanMutation, PlanMutationOutcome,
-    RequireEntitySpec, RequireRelationSpec, apply_plan_mutation,
+    ForbidRelationSpec, IntentSpecInput, PlanActor, PlanBackend, PlanMutation, PlanMutationOutcome,
+    PlanSimulationReport, PlanStatusReport, RequireEntitySpec, RequireRelationSpec,
+    apply_plan_mutation, approve_plan_draft, discard_plan_draft, read_plan_draft_triples,
+    read_plan_draft_with_backend, simulate_change_plan, simulate_change_plan_with_backend,
 };
 use grafr_verify::report::{
-    VerificationOptions, VerificationReport, VerifyError, cache_and_broadcast_verification,
+    VerificationMode, VerificationOptions, VerificationReport, VerifyError,
+    cache_and_broadcast_verification,
 };
-use grafr_verify::shacl_gate::{execute_prepared_semantic_gate, prepare_semantic_gate_inputs};
 use grafr_verify::shapes::{
     ForbiddenDependencyTarget, ShapeTemplate, install_shape_template, list_worktree_shapes,
 };
-use grafr_verify::{VerifyBackend, skipped_report_on_governance_failure};
+use grafr_verify::{VerifyBackend, verify_worktree_with_backend};
 use serde::{Deserialize, Serialize};
 
 use crate::ServerState;
 use crate::brief::build_reconciliation_report_from_snapshot;
+use crate::explore::{FriendlyViolation, translate_shacl_violations};
 use crate::graph::{bad_request, internal_error};
 
 #[derive(Debug, Default, Deserialize)]
@@ -189,9 +190,62 @@ impl From<PlanMutateRequest> for PlanMutation {
 }
 
 #[derive(Debug, Serialize)]
+pub struct PlanHttpResponse {
+    #[serde(flatten)]
+    pub plan: ReconciliationPlanReport,
+    pub friendly_violations: Vec<FriendlyViolation>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct PlanMutateResponse {
     pub outcome: PlanMutationOutcome,
     pub plan: ReconciliationPlanReport,
+    pub friendly_violations: Vec<FriendlyViolation>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlanDraftResponse {
+    pub has_draft: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    pub draft_quad_count: usize,
+    pub plan: PlanStatusReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub simulation: Option<PlanSimulationReport>,
+    pub friendly_violations: Vec<FriendlyViolation>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ApprovePlanDraftRequest {
+    #[serde(default)]
+    pub replace_active: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ApprovePlanDraftResponse {
+    pub approved: bool,
+    pub plan: ReconciliationPlanReport,
+    pub friendly_violations: Vec<FriendlyViolation>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DiscardPlanDraftResponse {
+    pub discarded: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct SimulatePlanRequest {
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub include_heuristic: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlanSimulateResponse {
+    #[serde(flatten)]
+    pub simulation: PlanSimulationReport,
+    pub friendly_violations: Vec<FriendlyViolation>,
 }
 
 pub async fn get_plan(
@@ -212,11 +266,16 @@ pub async fn get_plan(
         }
         let snap = cache.get_or_load(&handle, params.include_heuristic)?;
         let invariants = cache.get_or_load_invariants(&root)?;
-        Ok::<ReconciliationPlanReport, String>(build_reconciliation_report_from_snapshot(
+        let friendly_violations = translate_shacl_violations(&snap, &snap.shacl_violations);
+        let plan = build_reconciliation_report_from_snapshot(
             &snap,
             invariants.as_ref().clone(),
             params.include_heuristic,
-        ))
+        );
+        Ok::<PlanHttpResponse, String>(PlanHttpResponse {
+            plan,
+            friendly_violations,
+        })
     })
     .await;
 
@@ -258,6 +317,7 @@ pub async fn mutate_plan(
         let invariants = cache
             .get_or_load_invariants(&root)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let friendly_violations = translate_shacl_violations(&snap, &snap.shacl_violations);
         let plan =
             build_reconciliation_report_from_snapshot(&snap, invariants.as_ref().clone(), false);
 
@@ -272,13 +332,233 @@ pub async fn mutate_plan(
             }),
         );
 
-        Ok::<PlanMutateResponse, (StatusCode, String)>(PlanMutateResponse { outcome, plan })
+        Ok::<PlanMutateResponse, (StatusCode, String)>(PlanMutateResponse {
+            outcome,
+            plan,
+            friendly_violations,
+        })
     })
     .await;
 
     match res {
         Ok(Ok(payload)) => (StatusCode::OK, Json(payload)).into_response(),
         Ok(Err((code, msg))) => (code, Json(serde_json::json!({ "error": msg }))).into_response(),
+        Err(join_err) => internal_error(&join_err.to_string()),
+    }
+}
+
+pub async fn get_plan_draft(
+    State(state): State<ServerState>,
+    Query(params): Query<GetPlanQueryParams>,
+) -> Response {
+    let handle = state.handle.clone();
+    let cache = Arc::clone(&state.snapshot_cache);
+
+    let res = tokio::task::spawn_blocking(move || {
+        let root = handle.worktree_root().to_path_buf();
+        let indexer = Arc::clone(handle.indexer());
+        let include_heuristic = params.include_heuristic;
+
+        let (draft_status, ontology, vocab, semantic, actual, draft_triples) = handle
+            .with_store_typed(false, VerifyError::Index, |store| {
+                let backend = PlanBackend::Store {
+                    store,
+                    indexer: indexer.as_ref(),
+                };
+                let status = read_plan_draft_with_backend(&root, &backend, include_heuristic)?;
+                if !status.has_draft {
+                    return Ok((
+                        status,
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                    ));
+                }
+                let (_, _, draft_triples) = read_plan_draft_triples(&root)?;
+                let ontology = backend.fetch_graph_triples(grafr_core::iri::GraphKind::Ontology)?;
+                let vocab = backend.fetch_graph_triples(grafr_core::iri::GraphKind::Vocabulary)?;
+                let semantic = backend.fetch_graph_triples(grafr_core::iri::GraphKind::Semantic)?;
+                let actual = backend.fetch_graph_triples(grafr_core::iri::GraphKind::Actual)?;
+                Ok((status, ontology, vocab, semantic, actual, draft_triples))
+            })?;
+
+        let (simulation, friendly_violations) = if draft_status.has_draft {
+            let sim = simulate_change_plan(
+                &root,
+                &ontology,
+                &vocab,
+                &semantic,
+                &actual,
+                &draft_triples,
+                include_heuristic,
+            )?;
+            let snap = cache
+                .get_or_load(&handle, include_heuristic)
+                .map_err(VerifyError::Index)?;
+            let friendly = translate_shacl_violations(&snap, &sim.new_violations);
+            (Some(sim), friendly)
+        } else {
+            (None, Vec::new())
+        };
+
+        Ok::<PlanDraftResponse, VerifyError>(PlanDraftResponse {
+            has_draft: draft_status.has_draft,
+            agent_id: draft_status.agent_id,
+            draft_quad_count: draft_status.draft_quad_count,
+            plan: draft_status.plan,
+            simulation,
+            friendly_violations,
+        })
+    })
+    .await;
+
+    match res {
+        Ok(Ok(payload)) => (StatusCode::OK, Json(payload)).into_response(),
+        Ok(Err(err)) => verify_error_to_response(err),
+        Err(join_err) => internal_error(&join_err.to_string()),
+    }
+}
+
+pub async fn approve_draft(
+    State(state): State<ServerState>,
+    body: Option<Json<ApprovePlanDraftRequest>>,
+) -> Response {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let handle = state.handle.clone();
+    let cache = Arc::clone(&state.snapshot_cache);
+
+    let res = tokio::task::spawn_blocking(move || {
+        let root = handle.worktree_root().to_path_buf();
+        let indexer = Arc::clone(handle.indexer());
+        handle.with_store_typed(true, VerifyError::Index, |store| {
+            let backend = PlanBackend::Store {
+                store,
+                indexer: indexer.as_ref(),
+            };
+            approve_plan_draft(&root, &backend, PlanActor::HumanLocal, req.replace_active)
+        })?;
+
+        let snap = cache
+            .get_or_load(&handle, false)
+            .map_err(VerifyError::Index)?;
+        let invariants = cache
+            .get_or_load_invariants(&root)
+            .map_err(VerifyError::Index)?;
+        let friendly_violations = translate_shacl_violations(&snap, &snap.shacl_violations);
+        let plan =
+            build_reconciliation_report_from_snapshot(&snap, invariants.as_ref().clone(), false);
+
+        handle.broadcast_event(
+            "plan_updated",
+            serde_json::json!({
+                "action": "approve_draft",
+                "active": plan.active,
+                "all_satisfied": plan.all_satisfied,
+                "total_operations": plan.total_operations,
+                "unsatisfied_count": plan.unsatisfied_count,
+            }),
+        );
+        handle.broadcast_event(
+            "plan_draft_updated",
+            serde_json::json!({
+                "has_draft": false,
+                "approved": true,
+            }),
+        );
+
+        Ok::<ApprovePlanDraftResponse, VerifyError>(ApprovePlanDraftResponse {
+            approved: true,
+            plan,
+            friendly_violations,
+        })
+    })
+    .await;
+
+    match res {
+        Ok(Ok(payload)) => (StatusCode::OK, Json(payload)).into_response(),
+        Ok(Err(err)) => verify_error_to_response(err),
+        Err(join_err) => internal_error(&join_err.to_string()),
+    }
+}
+
+pub async fn discard_draft(State(state): State<ServerState>) -> Response {
+    let handle = state.handle.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let root = handle.worktree_root().to_path_buf();
+        let discarded = discard_plan_draft(&root, PlanActor::HumanLocal)?;
+        handle.broadcast_event(
+            "plan_draft_updated",
+            serde_json::json!({
+                "has_draft": false,
+                "discarded": discarded,
+            }),
+        );
+        Ok::<DiscardPlanDraftResponse, VerifyError>(DiscardPlanDraftResponse { discarded })
+    })
+    .await;
+
+    match res {
+        Ok(Ok(payload)) => (StatusCode::OK, Json(payload)).into_response(),
+        Ok(Err(err)) => verify_error_to_response(err),
+        Err(join_err) => internal_error(&join_err.to_string()),
+    }
+}
+
+pub async fn simulate_plan(
+    State(state): State<ServerState>,
+    body: Option<Json<SimulatePlanRequest>>,
+) -> Response {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let handle = state.handle.clone();
+    let cache = Arc::clone(&state.snapshot_cache);
+
+    let res = tokio::task::spawn_blocking(move || {
+        let root = handle.worktree_root().to_path_buf();
+        let indexer = Arc::clone(handle.indexer());
+        let use_draft = match req
+            .source
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            None => {
+                let (has_draft, _, _) = read_plan_draft_triples(&root)?;
+                has_draft
+            }
+            Some(s) if s.eq_ignore_ascii_case("draft") => true,
+            Some(s) if s.eq_ignore_ascii_case("active") => false,
+            Some(other) => {
+                return Err(VerifyError::InvalidPlan(format!(
+                    "invalid simulate source '{other}'; expected \"draft\" or \"active\""
+                )));
+            }
+        };
+
+        let simulation = handle.with_store_typed(false, VerifyError::Index, |store| {
+            let backend = PlanBackend::Store {
+                store,
+                indexer: indexer.as_ref(),
+            };
+            simulate_change_plan_with_backend(&root, &backend, use_draft, req.include_heuristic)
+        })?;
+
+        let snap = cache
+            .get_or_load(&handle, req.include_heuristic)
+            .map_err(VerifyError::Index)?;
+        let friendly_violations = translate_shacl_violations(&snap, &simulation.new_violations);
+
+        Ok::<PlanSimulateResponse, VerifyError>(PlanSimulateResponse {
+            simulation,
+            friendly_violations,
+        })
+    })
+    .await;
+
+    match res {
+        Ok(Ok(payload)) => (StatusCode::OK, Json(payload)).into_response(),
+        Ok(Err(err)) => verify_error_to_response(err),
         Err(join_err) => internal_error(&join_err.to_string()),
     }
 }
@@ -758,7 +1038,7 @@ fn default_baseline() -> String {
     "HEAD".to_string()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct VerifyRunRequest {
     #[serde(default = "default_baseline")]
     pub baseline: String,
@@ -766,15 +1046,30 @@ pub struct VerifyRunRequest {
     pub allow_governance_edits: bool,
     #[serde(default)]
     pub include_heuristic: bool,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub ci: bool,
 }
 
-impl Default for VerifyRunRequest {
-    fn default() -> Self {
-        Self {
-            baseline: default_baseline(),
-            allow_governance_edits: false,
-            include_heuristic: false,
-        }
+#[derive(Debug, Serialize)]
+pub struct VerifyRunHttpResponse {
+    #[serde(flatten)]
+    pub report: VerificationReport,
+    pub friendly_violations: Vec<FriendlyViolation>,
+}
+
+fn parse_verify_mode(raw: Option<&str>) -> Result<VerificationMode, VerifyError> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(VerificationMode::Full);
+    };
+    match s.to_ascii_lowercase().as_str() {
+        "fast" => Ok(VerificationMode::Fast),
+        "affected" => Ok(VerificationMode::Affected),
+        "full" => Ok(VerificationMode::Full),
+        other => Err(VerifyError::InvalidMode(format!(
+            "unknown verification mode '{other}'; expected 'fast', 'affected', or 'full'"
+        ))),
     }
 }
 
@@ -782,8 +1077,25 @@ pub async fn run_verify(
     State(state): State<ServerState>,
     body: Option<Json<VerifyRunRequest>>,
 ) -> Response {
-    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let req = body.map(|Json(b)| b).unwrap_or_else(|| VerifyRunRequest {
+        baseline: default_baseline(),
+        allow_governance_edits: false,
+        include_heuristic: false,
+        mode: None,
+        ci: false,
+    });
+    let mode = match parse_verify_mode(req.mode.as_deref()) {
+        Ok(m) => m,
+        Err(err) => return verify_error_to_response(err),
+    };
+    if req.ci && mode == VerificationMode::Fast {
+        return verify_error_to_response(VerifyError::InvalidMode(
+            "--ci cannot be combined with fast verification mode".to_string(),
+        ));
+    }
+
     let handle = state.handle.clone();
+    let cache = Arc::clone(&state.snapshot_cache);
 
     let res = tokio::task::spawn_blocking(move || {
         let root = handle.worktree_root().to_path_buf();
@@ -800,56 +1112,37 @@ pub async fn run_verify(
             baseline,
             allow_governance_edits: req.allow_governance_edits,
             include_heuristic: req.include_heuristic,
-            ci: false,
+            ci: req.ci,
             extra_actual_ttl: None,
-            mode: grafr_verify::report::VerificationMode::Full,
+            mode,
             require_bindings: false,
         };
 
-        let governance = evaluate_governance_integrity(
-            &root,
-            &options.baseline,
-            options.allow_governance_edits,
-        )?;
-        let report = if !governance.passed {
-            skipped_report_on_governance_failure(root, &options, governance)
-        } else {
-            let indexer = Arc::clone(handle.indexer());
-            let prepared = handle
-                .with_store(false, |store| {
-                    let backend = VerifyBackend::Store {
-                        store,
-                        indexer: indexer.as_ref(),
-                    };
-                    prepare_semantic_gate_inputs(&root, &backend, options.include_heuristic, None)
-                        .map_err(|e| e.to_string())
-                })
-                .map_err(VerifyError::Index)?;
-            let semantic_gate = execute_prepared_semantic_gate(prepared)?;
-            let behavioral_gate = evaluate_behavioral_gate(&root)?;
-            let passed = governance.passed && semantic_gate.passed && behavioral_gate.passed;
-            VerificationReport {
-                passed,
-                worktree: root,
-                baseline: options.baseline,
-                include_heuristic: options.include_heuristic,
-                mode: options.mode,
-                scope_fence_passed: true,
-                test_evidence_summary: Default::default(),
-                edge_confidence_summary: Default::default(),
-                governance,
-                semantic_gate,
-                behavioral_gate,
-            }
-        };
+        let indexer = Arc::clone(handle.indexer());
+        let report = handle.with_store_typed(false, VerifyError::Index, |store| {
+            let backend = VerifyBackend::Store {
+                store,
+                indexer: indexer.as_ref(),
+            };
+            verify_worktree_with_backend(&root, &backend, &options)
+        })?;
 
         cache_and_broadcast_verification(&handle, &report);
-        Ok::<VerificationReport, VerifyError>(report)
+
+        let friendly_violations = match cache.get_or_load(&handle, options.include_heuristic) {
+            Ok(snap) => translate_shacl_violations(&snap, &report.semantic_gate.violations),
+            Err(_) => Vec::new(),
+        };
+
+        Ok::<VerifyRunHttpResponse, VerifyError>(VerifyRunHttpResponse {
+            report,
+            friendly_violations,
+        })
     })
     .await;
 
     match res {
-        Ok(Ok(report)) => (StatusCode::OK, Json(report)).into_response(),
+        Ok(Ok(payload)) => (StatusCode::OK, Json(payload)).into_response(),
         Ok(Err(err)) => verify_error_to_response(err),
         Err(join_err) => internal_error(&join_err.to_string()),
     }
@@ -859,6 +1152,7 @@ fn verify_error_to_response(err: VerifyError) -> Response {
     let status = match &err {
         VerifyError::InvalidTemplate(_)
         | VerifyError::InvalidPlan(_)
+        | VerifyError::InvalidMode(_)
         | VerifyError::PlanUnsatisfied(_)
         | VerifyError::Rdf(_)
         | VerifyError::Config(_) => StatusCode::BAD_REQUEST,

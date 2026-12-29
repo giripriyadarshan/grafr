@@ -1,6 +1,7 @@
 pub mod curate;
 pub mod daemon;
 pub mod enrich;
+pub mod export;
 pub mod index;
 pub mod init;
 pub mod mcp;
@@ -71,6 +72,9 @@ pub enum Commands {
     /// Launch or attach to the localhost-hardened Visual Graph Studio & `/api/v1` control-plane server
     Serve(serve::ServeArgs),
 
+    /// Export offline Manager Portal HTML bundles, Mermaid/SVG C4 diagrams, or Markdown Architecture Dossiers
+    Export(export::ExportArgs),
+
     /// Start an MCP `stdio` proxy session connected to the per-worktree background daemon
     Mcp(mcp::McpArgs),
 }
@@ -91,6 +95,7 @@ pub fn dispatch(cli: Cli) -> anyhow::Result<()> {
         Commands::Curate(args) => curate::run(args),
         Commands::Plan(args) => plan::run(args),
         Commands::Serve(args) => serve::run(args),
+        Commands::Export(args) => export::run(args),
         Commands::Mcp(args) => mcp::run(args),
     }
 }

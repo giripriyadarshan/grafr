@@ -4372,3 +4372,239 @@ async fn snapshot_cache_warm_latencies_on_300_plus_entities() {
     .await;
     let _ = tokio::time::timeout(Duration::from_secs(3), daemon_task).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn graph_paths_and_overview_endpoints_enforce_auth_and_serve_manager_recipes() {
+    let ws = TestWorkspace::new().expect("create test workspace");
+    let repo = ws.repo();
+
+    repo.write_file(
+        "Cargo.toml",
+        "[package]\nname = \"recipes-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naxum = \"0.8\"\nsqlx = \"0.8\"\n",
+    );
+    repo.write_file(
+        "src/lib.rs",
+        "pub mod api;\npub mod billing;\npub mod fulfillment;\n",
+    );
+    repo.write_file(
+        "src/billing.rs",
+        "pub async fn record_order(id: &str) -> bool {\n    let _q = sqlx::query(\"INSERT INTO orders (id) VALUES ($1)\");\n    !id.is_empty()\n}\n",
+    );
+    repo.write_file(
+        "src/fulfillment.rs",
+        "pub async fn mark_shipped(id: &str) -> bool {\n    let _q = sqlx::query(\"UPDATE orders SET status = 'shipped' WHERE id = $1\");\n    !id.is_empty()\n}\n",
+    );
+    repo.write_file(
+        "src/api.rs",
+        "use axum::{Router, routing::post};\nuse crate::billing::record_order;\n\n#[axum::post(\"/api/v1/orders\")]\npub async fn create_order(id: &str) -> bool {\n    record_order(id).await\n}\n\npub fn router() -> Router {\n    Router::new().route(\"/api/v1/orders\", post(create_order))\n}\n",
+    );
+    repo.write_file(
+        "web/checkout.ts",
+        "export async function submitOrder(id: string): Promise<Response> {\n  return fetch(\"/api/v1/orders\", { method: \"POST\", body: id });\n}\n",
+    );
+    repo.write_file(
+        "db/schema.sql",
+        "CREATE TABLE orders (\n    id TEXT PRIMARY KEY,\n    status TEXT\n);\n",
+    );
+    repo.write_file(
+        "tests/orders_test.rs",
+        "use crate::api::create_order;\n\n#[test]\nfn test_create_order() {\n    let _ = create_order(\"o1\");\n}\n",
+    );
+
+    let serve_json = repo
+        .run_grafr(&["serve", "--no-open", "--json"])
+        .assert_success()
+        .stdout_json();
+    let port = serve_json["port"].as_u64().expect("port") as u16;
+    let meta: serde_json::Value =
+        serde_json::from_str(&repo.read_file(".grafr/daemon.json")).expect("daemon.json");
+    let token = meta["token"].as_str().expect("token").to_string();
+    let base = format!("http://127.0.0.1:{port}");
+
+    repo.run_grafr(&["shapes", "add-template", "no-circular-modules"])
+        .assert_success();
+
+    repo.run_grafr(&[
+        "sparql",
+        "update",
+        "--confirm",
+        r#"
+        PREFIX gr: <https://grafr.dev/ontology/core#>
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        INSERT DATA {
+            GRAPH <urn:grafr:graph:vocabulary> {
+                <urn:grafr:concept:checkout> a skos:Concept ;
+                    skos:prefLabel "Web Checkout" ;
+                    gr:curationState "curated" .
+                <urn:grafr:concept:billing> a skos:Concept ;
+                    skos:prefLabel "Billing" ;
+                    gr:curationState "curated" .
+                <urn:grafr:concept:fulfillment> a skos:Concept ;
+                    skos:prefLabel "Fulfillment" ;
+                    gr:curationState "curated" .
+            }
+            GRAPH <urn:grafr:graph:semantic> {
+                <urn:grafr:binding:b_web> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:web/checkout.ts> ;
+                    gr:boundConcept <urn:grafr:concept:checkout> ;
+                    gr:curationState "curated" ;
+                    gr:driftState "verified" .
+                <urn:grafr:binding:b_bill> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:src/billing.rs> ;
+                    gr:boundConcept <urn:grafr:concept:billing> ;
+                    gr:curationState "curated" ;
+                    gr:driftState "verified" .
+                <urn:grafr:binding:b_fulfill> a gr:SemanticBinding ;
+                    gr:subjectEntity <urn:grafr:entity:src/fulfillment.rs> ;
+                    gr:boundConcept <urn:grafr:concept:fulfillment> ;
+                    gr:curationState "curated" ;
+                    gr:driftState "verified" .
+            }
+        }
+        "#,
+    ])
+    .assert_success();
+
+    let client = reqwest::Client::new();
+
+    // 1. Auth & Host/Origin enforcement on `/api/v1/graph/overview` and `/api/v1/graph/paths`.
+    for path in [
+        "/api/v1/graph/overview",
+        "/api/v1/graph/paths?from=urn:grafr:concept:checkout&to=urn:grafr:entity:db/schema.sql%23orders",
+    ] {
+        let unauth = client.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(
+            unauth.status(),
+            reqwest::StatusCode::UNAUTHORIZED,
+            "GET {path} must reject unauthenticated requests with 401"
+        );
+
+        let evil_origin = client
+            .get(format!("{base}{path}"))
+            .header("Origin", "https://evil.example")
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            evil_origin.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "GET {path} must reject evil Origin with 403"
+        );
+
+        let evil_host = send_raw_http_request(
+            port,
+            &format!(
+                "GET {path} HTTP/1.1\r\nHost: evil.rebind.test:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        assert_eq!(
+            parse_raw_http_status(&evil_host),
+            403,
+            "GET {path} must reject non-loopback Host with 403"
+        );
+    }
+
+    // 2. GET /api/v1/graph/overview returns executive_summary, capabilities, data_access_matrix, vendor_footprint, guardrails.
+    let overview_res = client
+        .get(format!("{base}/api/v1/graph/overview"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(overview_res.status(), reqwest::StatusCode::OK);
+    let overview: serde_json::Value = overview_res.json().await.unwrap();
+
+    assert!(
+        overview["executive_summary"]["total_capabilities"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 3
+    );
+    assert!(
+        overview["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["pref_label"] == "Web Checkout")
+    );
+    let matrix = overview["data_access_matrix"]
+        .as_array()
+        .expect("data_access_matrix array");
+    let orders_entry = matrix
+        .iter()
+        .find(|e| {
+            e["data_store_name"] == "orders"
+                || e["data_store_iri"]
+                    .as_str()
+                    .unwrap_or("")
+                    .ends_with("#orders")
+        })
+        .expect("orders table in data_access_matrix");
+    assert_eq!(
+        orders_entry["multi_writer"], true,
+        "orders table written by both billing and fulfillment must flag multi_writer=true: {orders_entry:#}"
+    );
+    assert!(orders_entry["writers"].as_array().unwrap().len() >= 2);
+    assert!(
+        overview["vendor_footprint"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["package_key"].as_str().unwrap_or("").contains("axum")),
+        "expected cargo:axum in vendor_footprint"
+    );
+    assert!(
+        !overview["guardrails"].as_array().unwrap().is_empty(),
+        "expected SHACL guardrail in overview"
+    );
+
+    // 3. GET /api/v1/graph/paths validates empty params (400), missing target (404), and traces cross-language hops.
+    let bad_paths = client
+        .get(format!("{base}/api/v1/graph/paths?from=&to=x"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_paths.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let missing_paths = client
+        .get(format!(
+            "{base}/api/v1/graph/paths?from=urn:grafr:concept:checkout&to=urn:grafr:entity:missing.rs%23nope"
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_paths.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let paths_res = client
+        .get(format!(
+            "{base}/api/v1/graph/paths?from=urn:grafr:concept:checkout&to=urn:grafr:entity:db/schema.sql%23orders&max_depth=6"
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(paths_res.status(), reqwest::StatusCode::OK);
+    let paths_json: serde_json::Value = paths_res.json().await.unwrap();
+    assert_eq!(
+        paths_json["found"], true,
+        "expected cross-language path: {paths_json:#}"
+    );
+    let paths_arr = paths_json["paths"].as_array().unwrap();
+    assert!(!paths_arr.is_empty());
+    let first_steps = paths_arr[0]["steps"].as_array().unwrap();
+    assert!(first_steps.len() >= 2);
+    assert!(!paths_arr[0]["summary"].as_str().unwrap().is_empty());
+    let highlights: Vec<&str> = paths_json["highlight_iris"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(highlights.contains(&"urn:grafr:concept:checkout"));
+    assert!(highlights.contains(&"urn:grafr:entity:db/schema.sql#orders"));
+
+    let _ = repo.run_grafr(&["daemon", "stop"]);
+}
