@@ -4,8 +4,8 @@ use grafr_core::iri::disambiguated_qualified_symbol;
 use tree_sitter::{Language, Node, Parser, Query};
 
 use crate::contracts::{
-    extract_embedded_sql_contracts, first_quoted_literal, normalize_http_route_template,
-    normalize_rpc_or_topic_key,
+    compose_http_route, extract_embedded_sql_contracts, first_quoted_literal, make_http_contract,
+    normalize_http_method, normalize_rpc_or_topic_key,
 };
 use crate::languages::queries::{
     BundledQueryIndex, apply_custom_scm_queries, bundled_python_query, collect_bundled_query_index,
@@ -17,7 +17,8 @@ use crate::languages::{
 };
 use crate::model::{
     ContractPolarity, ContractRecord, EntityKind, ExtractedEntity, ExtractedFile, FileKind,
-    RawImport, RawReference, RoleSignal, Visibility,
+    InheritanceKind, RawImport, RawInheritance, RawReExport, RawReference, RoleSignal, RouterMount,
+    Visibility,
 };
 
 struct PyEntityItem {
@@ -35,6 +36,8 @@ pub fn extract_python_with_queries(
     source: &str,
     custom_queries: &[Query],
 ) -> ExtractedFile {
+    let is_test_file = crate::walk::is_test_or_fixture_path(repo_rel_path);
+    let is_init_py = repo_rel_path == "__init__.py" || repo_rel_path.ends_with("/__init__.py");
     let lang: Language = tree_sitter_python::LANGUAGE.into();
     let mut parser = Parser::new();
     let _ = parser.set_language(&lang);
@@ -44,33 +47,91 @@ pub fn extract_python_with_queries(
             repo_rel_path: repo_rel_path.to_string(),
             kind: FileKind::Python,
             has_parse_error: true,
+            is_test_file,
             module_signature: format!("module {repo_rel_path}"),
             module_body_digest: blake3_digest(""),
             module_doc_summary: extract_module_doc_comment(source, FileKind::Python),
             line_count: source_line_count(source),
             imports: Vec::new(),
+            re_exports: Vec::new(),
+            inheritances: Vec::new(),
+            top_level_references: Vec::new(),
             entities: Vec::new(),
             manifest: None,
+            ts_config: None,
+            python_all: None,
+            router_mounts: Vec::new(),
         };
     };
 
     let root = tree.root_node();
     let has_parse_error = root.has_error();
     let query_index = collect_bundled_query_index(bundled_python_query(), root, source);
+    let (router_prefixes, router_mounts) = scan_python_routers(root, source);
+    let python_all = extract_python_dunder_all(root, source);
+
     let mut imports = Vec::new();
     let mut items = Vec::new();
-    collect_python_items(
-        root,
+    let py_ctx = PyParseCtx {
         source,
-        0,
-        None,
-        &query_index,
-        &mut imports,
-        &mut items,
-    );
+        base_offset: 0,
+        is_test_file,
+        router_prefixes: &router_prefixes,
+        query_index: &query_index,
+    };
+    collect_python_items(root, py_ctx, None, &mut imports, &mut items);
     if has_parse_error {
-        resync_python_errored_siblings(root, source, 0, &lang, &mut imports, &mut items);
+        resync_python_errored_siblings(
+            root,
+            source,
+            0,
+            is_test_file,
+            &router_prefixes,
+            &lang,
+            &mut imports,
+            &mut items,
+        );
     }
+
+    let mut re_exports = Vec::new();
+    if is_init_py || python_all.is_some() {
+        for imp in &imports {
+            if imp.relative_level == 0 && imp.imported_symbol.is_none() {
+                continue;
+            }
+            if imp.imported_symbol.as_deref() == Some("*") {
+                re_exports.push(RawReExport {
+                    source_module_spec: imp.module_spec.clone(),
+                    relative_level: imp.relative_level,
+                    exported_symbol: None,
+                    alias: None,
+                    is_wildcard: true,
+                });
+            } else if let Some(ref sym) = imp.imported_symbol {
+                let included = python_all
+                    .as_ref()
+                    .is_none_or(|all| all.iter().any(|a| a == &imp.local_alias || a == sym));
+                if included || is_init_py {
+                    re_exports.push(RawReExport {
+                        source_module_spec: imp.module_spec.clone(),
+                        relative_level: imp.relative_level,
+                        exported_symbol: Some(sym.clone()),
+                        alias: Some(imp.local_alias.clone()),
+                        is_wildcard: false,
+                    });
+                }
+            } else if is_init_py && !imp.local_alias.is_empty() {
+                re_exports.push(RawReExport {
+                    source_module_spec: imp.module_spec.clone(),
+                    relative_level: imp.relative_level,
+                    exported_symbol: Some("*".to_string()),
+                    alias: Some(imp.local_alias.clone()),
+                    is_wildcard: false,
+                });
+            }
+        }
+    }
+
     let (mut entities, spans) = finalize_python_entities(items);
     for (ent, span) in entities.iter_mut().zip(spans.iter().copied()) {
         let (start_line, end_line) = byte_span_to_lines(source, span);
@@ -86,25 +147,201 @@ pub fn extract_python_with_queries(
         repo_rel_path: repo_rel_path.to_string(),
         kind: FileKind::Python,
         has_parse_error,
+        is_test_file,
         module_signature: format!("module {repo_rel_path}"),
         module_body_digest: blake3_digest(&normalize_code_fragment(source, FileKind::Python)),
         module_doc_summary: extract_module_doc_comment(source, FileKind::Python),
         line_count: source_line_count(source),
         imports,
+        re_exports,
+        inheritances: Vec::new(),
+        top_level_references: Vec::new(),
         entities,
         manifest: None,
+        ts_config: None,
+        python_all,
+        router_mounts,
     }
+}
+
+#[derive(Clone, Copy)]
+struct PyParseCtx<'a, 'q, 'tree> {
+    source: &'a str,
+    base_offset: usize,
+    is_test_file: bool,
+    router_prefixes: &'a BTreeMap<String, String>,
+    query_index: &'a BundledQueryIndex<'q, 'tree>,
+}
+
+fn scan_python_routers(
+    root: Node<'_>,
+    source: &str,
+) -> (BTreeMap<String, String>, Vec<RouterMount>) {
+    let mut own_prefixes: BTreeMap<String, String> = BTreeMap::new();
+    let mut mounts: Vec<(String, String, String)> = Vec::new();
+    collect_python_router_defs(root, source, &mut own_prefixes, &mut mounts);
+
+    let mut effective = own_prefixes.clone();
+    for _ in 0..4 {
+        let mut changed = false;
+        for (parent_var, child_var, mount_prefix) in &mounts {
+            let parent_base = effective.get(parent_var).map(String::as_str).unwrap_or("");
+            let child_own = own_prefixes
+                .get(child_var)
+                .map(String::as_str)
+                .unwrap_or("");
+            let combined =
+                compose_http_route(&compose_http_route(parent_base, mount_prefix), child_own);
+            let entry = effective.entry(child_var.clone()).or_default();
+            if *entry != combined && (!combined.is_empty() && combined != "/") {
+                *entry = combined;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let router_mounts = mounts
+        .into_iter()
+        .map(|(parent_var, child_var, mount_prefix)| {
+            let parent_base = effective.get(&parent_var).map(String::as_str).unwrap_or("");
+            let full_prefix = compose_http_route(parent_base, &mount_prefix);
+            RouterMount {
+                router_ident: child_var,
+                prefix: full_prefix,
+            }
+        })
+        .collect();
+
+    (effective, router_mounts)
+}
+
+fn collect_python_router_defs(
+    node: Node<'_>,
+    source: &str,
+    own_prefixes: &mut BTreeMap<String, String>,
+    mounts: &mut Vec<(String, String, String)>,
+) {
+    match node.kind() {
+        "assignment" => {
+            if let Some(lhs) = node.child_by_field_name("left")
+                && let Some(rhs) = node.child_by_field_name("right")
+                && lhs.kind() == "identifier"
+                && rhs.kind() == "call"
+                && let Some(fn_node) = rhs.child_by_field_name("function")
+            {
+                let var_name = node_text(lhs, source).trim();
+                let fn_name = node_text(fn_node, source).trim();
+                let fn_leaf = fn_name.rsplit('.').next().unwrap_or(fn_name);
+                if matches!(fn_leaf, "APIRouter" | "Blueprint")
+                    && let Some(args) = rhs.child_by_field_name("arguments")
+                    && let Some(prefix) =
+                        extract_python_kwarg_literal(args, source, &["prefix", "url_prefix"])
+                {
+                    own_prefixes.insert(var_name.to_string(), prefix);
+                }
+            }
+        }
+        "call" => {
+            if let Some(func) = node.child_by_field_name("function")
+                && func.kind() == "attribute"
+                && let Some(obj) = func.child_by_field_name("object")
+                && let Some(attr) = func.child_by_field_name("attribute")
+            {
+                let parent_var = node_text(obj, source).trim();
+                let method = node_text(attr, source).trim();
+                if matches!(method, "include_router" | "register_blueprint")
+                    && let Some(args) = node.child_by_field_name("arguments")
+                {
+                    let mut child_var: Option<String> = None;
+                    let mut a_cursor = args.walk();
+                    for arg in args.named_children(&mut a_cursor) {
+                        if matches!(arg.kind(), "identifier" | "attribute") && child_var.is_none() {
+                            child_var = Some(node_text(arg, source).trim().to_string());
+                        }
+                    }
+                    let prefix =
+                        extract_python_kwarg_literal(args, source, &["prefix", "url_prefix"])
+                            .unwrap_or_default();
+                    if let Some(cv) = child_var {
+                        mounts.push((parent_var.to_string(), cv, prefix));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_python_router_defs(child, source, own_prefixes, mounts);
+    }
+}
+
+fn extract_python_kwarg_literal(args: Node<'_>, source: &str, keys: &[&str]) -> Option<String> {
+    let mut cursor = args.walk();
+    for child in args.named_children(&mut cursor) {
+        if child.kind() == "keyword_argument"
+            && let Some(name_node) = child.child_by_field_name("name")
+            && let Some(val_node) = child.child_by_field_name("value")
+        {
+            let name = node_text(name_node, source).trim();
+            if keys.contains(&name) {
+                return first_quoted_literal(node_text(val_node, source));
+            }
+        }
+    }
+    None
+}
+
+fn extract_python_dunder_all(root: Node<'_>, source: &str) -> Option<Vec<String>> {
+    let mut cursor = root.walk();
+    for child in root.children(&mut cursor) {
+        let assign = if child.kind() == "expression_statement" {
+            let mut c2 = child.walk();
+            child
+                .named_children(&mut c2)
+                .find(|n| n.kind() == "assignment")
+        } else if child.kind() == "assignment" {
+            Some(child)
+        } else {
+            None
+        };
+        if let Some(a) = assign
+            && let Some(lhs) = a.child_by_field_name("left")
+            && node_text(lhs, source).trim() == "__all__"
+            && let Some(rhs) = a.child_by_field_name("right")
+            && matches!(rhs.kind(), "list" | "tuple" | "set")
+        {
+            let mut items = Vec::new();
+            let mut el_cursor = rhs.walk();
+            for el in rhs.named_children(&mut el_cursor) {
+                if el.kind() == "string"
+                    && let Some(lit) = first_quoted_literal(node_text(el, source))
+                {
+                    items.push(lit);
+                }
+            }
+            return Some(items);
+        }
+    }
+    None
 }
 
 fn collect_python_items<'tree>(
     parent: Node<'tree>,
-    source: &str,
-    base_offset: usize,
+    ctx: PyParseCtx<'_, '_, 'tree>,
     class_scope: Option<&str>,
-    query_index: &BundledQueryIndex<'_, 'tree>,
     imports: &mut Vec<RawImport>,
     out: &mut Vec<PyEntityItem>,
 ) {
+    let PyParseCtx {
+        source,
+        query_index,
+        ..
+    } = ctx;
     let mut cursor = parent.walk();
     for child in parent.children(&mut cursor) {
         if let Some(qmatch) = query_index.match_for_node(child) {
@@ -127,10 +364,8 @@ fn collect_python_items<'tree>(
                                 decorated_outer: Some(child),
                                 name_node_opt: def_name,
                             },
-                            source,
-                            base_offset,
+                            ctx,
                             class_scope,
-                            query_index,
                             imports,
                             out,
                         );
@@ -138,15 +373,7 @@ fn collect_python_items<'tree>(
                             let mut sub_cursor = def_node.walk();
                             for sub in def_node.children(&mut sub_cursor) {
                                 if sub.has_error() {
-                                    collect_python_items(
-                                        sub,
-                                        source,
-                                        base_offset,
-                                        class_scope,
-                                        query_index,
-                                        imports,
-                                        out,
-                                    );
+                                    collect_python_items(sub, ctx, class_scope, imports, out);
                                 }
                             }
                         }
@@ -164,10 +391,8 @@ fn collect_python_items<'tree>(
                                 decorated_outer: None,
                                 name_node_opt: name_node,
                             },
-                            source,
-                            base_offset,
+                            ctx,
                             class_scope,
-                            query_index,
                             imports,
                             out,
                         );
@@ -176,15 +401,7 @@ fn collect_python_items<'tree>(
                         let mut sub_cursor = child.walk();
                         for sub in child.children(&mut sub_cursor) {
                             if sub.has_error() {
-                                collect_python_items(
-                                    sub,
-                                    source,
-                                    base_offset,
-                                    class_scope,
-                                    query_index,
-                                    imports,
-                                    out,
-                                );
+                                collect_python_items(sub, ctx, class_scope, imports, out);
                             }
                         }
                     }
@@ -192,15 +409,7 @@ fn collect_python_items<'tree>(
                 _ => {}
             }
         } else if child.has_error() {
-            collect_python_items(
-                child,
-                source,
-                base_offset,
-                class_scope,
-                query_index,
-                imports,
-                out,
-            );
+            collect_python_items(child, ctx, class_scope, imports, out);
         }
     }
 }
@@ -275,13 +484,18 @@ struct PyDefInput<'tree> {
 
 fn extract_python_definition<'tree>(
     input: PyDefInput<'tree>,
-    source: &str,
-    base_offset: usize,
+    ctx: PyParseCtx<'_, '_, 'tree>,
     class_scope: Option<&str>,
-    query_index: &BundledQueryIndex<'_, 'tree>,
     imports: &mut Vec<RawImport>,
     out: &mut Vec<PyEntityItem>,
 ) {
+    let PyParseCtx {
+        source,
+        base_offset,
+        is_test_file,
+        router_prefixes,
+        ..
+    } = ctx;
     let PyDefInput {
         def_node,
         decorated_outer,
@@ -313,20 +527,62 @@ fn extract_python_definition<'tree>(
                 .unwrap_or_else(|| sig.clone());
 
             let mut class_refs = Vec::new();
+            let mut inheritances = Vec::new();
             if let Some(superclasses) = def_node.child_by_field_name("superclasses") {
                 let mut sc_cursor = superclasses.walk();
-                for sc in superclasses.children(&mut sc_cursor) {
-                    if sc.kind() == "identifier" {
-                        let base_cls = node_text(sc, source).trim();
-                        if !base_cls.is_empty() && !is_python_builtin(base_cls) {
-                            class_refs.push(RawReference::SymbolRef {
-                                name: base_cls.to_string(),
-                            });
+                for sc in superclasses.named_children(&mut sc_cursor) {
+                    match sc.kind() {
+                        "identifier" => {
+                            let base_cls = node_text(sc, source).trim();
+                            if !base_cls.is_empty() && !is_python_builtin(base_cls) {
+                                class_refs.push(RawReference::SymbolRef {
+                                    name: base_cls.to_string(),
+                                });
+                                inheritances.push(RawInheritance {
+                                    child_qname: qualified.clone(),
+                                    target_name: base_cls.to_string(),
+                                    kind: InheritanceKind::Extends,
+                                });
+                            }
                         }
+                        "attribute" => {
+                            let full = node_text(sc, source).trim();
+                            if let Some((base, member)) = full.rsplit_once('.')
+                                && !base.is_empty()
+                                && !member.is_empty()
+                            {
+                                class_refs.push(RawReference::QualifiedTypeRef {
+                                    base: base.to_string(),
+                                    member: member.to_string(),
+                                });
+                                inheritances.push(RawInheritance {
+                                    child_qname: qualified.clone(),
+                                    target_name: full.to_string(),
+                                    kind: InheritanceKind::Extends,
+                                });
+                            }
+                        }
+                        "subscript" => {
+                            if let Some(val) = sc.child_by_field_name("value") {
+                                let base_cls = node_text(val, source).trim();
+                                if !base_cls.is_empty()
+                                    && base_cls != "Generic"
+                                    && !is_python_builtin(base_cls)
+                                {
+                                    inheritances.push(RawInheritance {
+                                        child_qname: qualified.clone(),
+                                        target_name: base_cls.to_string(),
+                                        kind: InheritanceKind::Extends,
+                                    });
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
 
+            let is_test_cls = is_test_file || class_name.starts_with("Test");
             let docstring = extract_python_body_docstring(body_node, source);
             out.push(PyEntityItem {
                 entity: ExtractedEntity {
@@ -344,6 +600,8 @@ fn extract_python_definition<'tree>(
                     local_var_types: Vec::new(),
                     role_signals: Vec::new(),
                     contracts: Vec::new(),
+                    inheritances,
+                    is_test_entity: is_test_cls,
                 },
                 span: (
                     base_offset + outer.start_byte(),
@@ -353,15 +611,7 @@ fn extract_python_definition<'tree>(
             });
 
             if let Some(body) = body_node {
-                collect_python_items(
-                    body,
-                    source,
-                    base_offset,
-                    Some(&qualified),
-                    query_index,
-                    imports,
-                    out,
-                );
+                collect_python_items(body, ctx, Some(&qualified), imports, out);
             }
         }
         "function_definition" => {
@@ -406,13 +656,34 @@ fn extract_python_definition<'tree>(
                             if !role_signals.contains(&RoleSignal::HttpEndpoint) {
                                 role_signals.push(RoleSignal::HttpEndpoint);
                             }
-                            if let Some(lit) = first_quoted_literal(dec_txt)
-                                && let Some(rk) = normalize_http_route_template(&lit)
-                            {
-                                contracts.push(ContractRecord {
-                                    key: rk,
-                                    polarity: ContractPolarity::Provider,
-                                });
+                            if let Some(lit) = first_quoted_literal(dec_txt) {
+                                let receiver = extract_python_decorator_receiver(dec_txt);
+                                let prefix = receiver
+                                    .as_deref()
+                                    .and_then(|r| router_prefixes.get(r))
+                                    .map(String::as_str)
+                                    .unwrap_or("");
+                                let full_route = compose_http_route(prefix, &lit);
+                                let methods = extract_python_decorator_methods(dec_txt);
+                                if methods.is_empty() {
+                                    if let Some(rec) = make_http_contract(
+                                        None,
+                                        &full_route,
+                                        ContractPolarity::Provider,
+                                    ) {
+                                        contracts.push(rec);
+                                    }
+                                } else {
+                                    for m in methods {
+                                        if let Some(rec) = make_http_contract(
+                                            Some(&m),
+                                            &full_route,
+                                            ContractPolarity::Provider,
+                                        ) {
+                                            contracts.push(rec);
+                                        }
+                                    }
+                                }
                             }
                         } else if is_python_rpc_decorator(dec_txt) {
                             if let Some(lit) = first_quoted_literal(dec_txt)
@@ -421,6 +692,7 @@ fn extract_python_definition<'tree>(
                                 contracts.push(ContractRecord {
                                     key: rk,
                                     polarity: ContractPolarity::Provider,
+                                    http_method: None,
                                 });
                             }
                         } else if is_python_consumer_decorator(dec_txt) {
@@ -433,6 +705,7 @@ fn extract_python_definition<'tree>(
                                 contracts.push(ContractRecord {
                                     key: rk,
                                     polarity: ContractPolarity::Consumer,
+                                    http_method: None,
                                 });
                             }
                         }
@@ -480,6 +753,9 @@ fn extract_python_definition<'tree>(
             contracts.sort();
             contracts.dedup();
 
+            let is_test_fn = is_test_file
+                || fn_name.starts_with("test_")
+                || class_scope.is_some_and(|c| c.starts_with("Test"));
             let docstring = extract_python_body_docstring(body_node, source);
             out.push(PyEntityItem {
                 entity: ExtractedEntity {
@@ -501,6 +777,8 @@ fn extract_python_definition<'tree>(
                     local_var_types,
                     role_signals,
                     contracts,
+                    inheritances: Vec::new(),
+                    is_test_entity: is_test_fn,
                 },
                 span: (
                     base_offset + outer.start_byte(),
@@ -511,6 +789,42 @@ fn extract_python_definition<'tree>(
         }
         _ => {}
     }
+}
+
+fn extract_python_decorator_receiver(dec: &str) -> Option<String> {
+    let body = dec.trim_start_matches('@').trim();
+    let call_head = body.split('(').next().unwrap_or(body).trim();
+    let (receiver, _) = call_head.rsplit_once('.')?;
+    Some(receiver.trim().to_string())
+}
+
+fn extract_python_decorator_methods(dec: &str) -> Vec<String> {
+    let body = dec.trim_start_matches('@').trim();
+    let call_head = body.split('(').next().unwrap_or(body).trim();
+    if let Some((_, verb)) = call_head.rsplit_once('.')
+        && let Some(m) = normalize_http_method(verb)
+    {
+        return vec![m];
+    }
+    if let Some(pos) = body.find("methods") {
+        let after = &body[pos + "methods".len()..];
+        if let Some(eq_pos) = after.find('=')
+            && let Some(open) = after[eq_pos..].find(['[', '('])
+        {
+            let slice = &after[eq_pos + open + 1..];
+            let close = slice.find([']', ')']).unwrap_or(slice.len());
+            let mut out = Vec::new();
+            for item in slice[..close].split(',') {
+                if let Some(m) = normalize_http_method(item)
+                    && !out.contains(&m)
+                {
+                    out.push(m);
+                }
+            }
+            return out;
+        }
+    }
+    Vec::new()
 }
 
 fn collect_python_param_types(
@@ -628,18 +942,20 @@ fn collect_python_expr_refs(
                                             member,
                                             "get" | "post" | "put" | "delete" | "patch" | "request"
                                         )
-                                        && let Some(http_key) = normalize_http_route_template(&lit)
+                                        && let Some(rec) = make_http_contract(
+                                            normalize_http_method(member).as_deref(),
+                                            &lit,
+                                            ContractPolarity::Consumer,
+                                        )
                                     {
-                                        contracts.push(ContractRecord {
-                                            key: http_key,
-                                            polarity: ContractPolarity::Consumer,
-                                        });
+                                        contracts.push(rec);
                                     } else if matches!(member, "call" | "invoke" | "unary" | "rpc")
                                         && let Some(rpc_key) = normalize_rpc_or_topic_key(&lit)
                                     {
                                         contracts.push(ContractRecord {
                                             key: rpc_key,
                                             polarity: ContractPolarity::Consumer,
+                                            http_method: None,
                                         });
                                     } else if matches!(
                                         member,
@@ -650,6 +966,7 @@ fn collect_python_expr_refs(
                                         contracts.push(ContractRecord {
                                             key: rpc_key,
                                             polarity: ContractPolarity::Producer,
+                                            http_method: None,
                                         });
                                     }
                                 }
@@ -735,8 +1052,6 @@ fn finalize_python_entities(
             .collect();
 
         if !concrete_indices.is_empty() {
-            // Skip `@overload` stubs when a concrete implementation exists; keep the concrete impl
-            // under its canonical qualified name so outbound calls and bodyDigest survive intact.
             for &idx in &indices {
                 if deduped[idx].is_overload {
                     drop_indices.insert(idx);
@@ -937,10 +1252,13 @@ fn python_visibility(name: &str) -> Visibility {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resync_python_errored_siblings(
     root: Node<'_>,
     source: &str,
     base_offset: usize,
+    is_test_file: bool,
+    router_prefixes: &BTreeMap<String, String>,
     lang: &Language,
     imports: &mut Vec<RawImport>,
     entities: &mut Vec<PyEntityItem>,
@@ -960,12 +1278,24 @@ fn resync_python_errored_siblings(
                 let sub_root = sub_tree.root_node();
                 let sub_index =
                     collect_bundled_query_index(bundled_python_query(), sub_root, suffix);
-                collect_python_items(
-                    sub_root, suffix, next_base, None, &sub_index, imports, entities,
-                );
+                let sub_ctx = PyParseCtx {
+                    source: suffix,
+                    base_offset: next_base,
+                    is_test_file,
+                    router_prefixes,
+                    query_index: &sub_index,
+                };
+                collect_python_items(sub_root, sub_ctx, None, imports, entities);
                 if sub_root.has_error() {
                     resync_python_errored_siblings(
-                        sub_root, suffix, next_base, lang, imports, entities,
+                        sub_root,
+                        suffix,
+                        next_base,
+                        is_test_file,
+                        router_prefixes,
+                        lang,
+                        imports,
+                        entities,
                     );
                 }
             }

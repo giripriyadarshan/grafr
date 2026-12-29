@@ -3,8 +3,8 @@ use crate::model::{ContractPolarity, ContractRecord};
 
 /// Normalizes an HTTP route string or template literal (e.g. `/api/orders/:id`,
 /// `/api/orders/${id}`, `/api/orders/{order_id}`, `/api/orders/<int:id>`) into a
-/// canonical cross-language key (`http:/api/orders/{}`).
-pub fn normalize_http_route_template(raw: &str) -> Option<String> {
+/// canonical path without scheme/prefix (`/api/orders/{}`).
+pub fn normalize_http_route_path(raw: &str) -> Option<String> {
     let mut s = unquote_any(raw).trim();
     if s.is_empty() {
         return None;
@@ -51,7 +51,112 @@ pub fn normalize_http_route_template(raw: &str) -> Option<String> {
         return None;
     }
 
-    Some(format!("http:/{}", norm_segments.join("/")))
+    Some(format!("/{}", norm_segments.join("/")))
+}
+
+/// Normalizes an HTTP route string or template literal into `http:/api/orders/{}`.
+pub fn normalize_http_route_template(raw: &str) -> Option<String> {
+    normalize_http_route_path(raw).map(|path| format!("http:{path}"))
+}
+
+/// Normalizes an HTTP verb string into an uppercase canonical method (`GET`, `POST`, `PUT`,
+/// `DELETE`, `PATCH`, `HEAD`, `OPTIONS`), returning `None` for method-agnostic verbs (`all`,
+/// `any`, `route`, `request`).
+pub fn normalize_http_method(raw: &str) -> Option<String> {
+    let upper = unquote_any(raw).trim().to_ascii_uppercase();
+    match upper.as_str() {
+        "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS" => Some(upper),
+        _ => None,
+    }
+}
+
+/// Constructs a method-aware HTTP `ContractRecord` (`http:<METHOD>:<route>` when `method` is
+/// known, or `http:<route>` when method-agnostic).
+pub fn make_http_contract(
+    method: Option<&str>,
+    raw_route: &str,
+    polarity: ContractPolarity,
+) -> Option<ContractRecord> {
+    let norm_path = normalize_http_route_path(raw_route)?;
+    let http_method = method.and_then(normalize_http_method);
+    let key = match &http_method {
+        Some(m) => format!("http:{m}:{norm_path}"),
+        None => format!("http:{norm_path}"),
+    };
+    Some(ContractRecord {
+        key,
+        polarity,
+        http_method,
+    })
+}
+
+/// Splits an HTTP contract key (`http:POST:/api/v1/orders` or `http:/api/v1/orders`) into
+/// `(Option<method>, route_path)`.
+pub fn parse_http_contract_key(key: &str) -> Option<(Option<&str>, &str)> {
+    let rest = key.strip_prefix("http:")?;
+    if rest.starts_with('/') {
+        return Some((None, rest));
+    }
+    let (method, path) = rest.split_once(':')?;
+    if path.starts_with('/') && !method.is_empty() {
+        Some((Some(method), path))
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when two HTTP contract endpoints on the same normalized route path match.
+/// Exact method match is enforced when both sides specify a method; a method-agnostic side
+/// (`None`) matches any method on the same route path.
+pub fn http_contract_parts_match(
+    consumer_method: Option<&str>,
+    provider_method: Option<&str>,
+) -> bool {
+    match (consumer_method, provider_method) {
+        (Some(c), Some(p)) => c.eq_ignore_ascii_case(p),
+        (None, _) | (_, None) => true,
+    }
+}
+
+/// Composes a router mount prefix (e.g. `"/api/v1"`) with a route suffix (e.g. `"/orders/:id"`
+/// or `""` or `"/"`).
+pub fn compose_http_route(prefix: &str, suffix: &str) -> String {
+    let p = unquote_any(prefix).trim().trim_end_matches('/');
+    let s = unquote_any(suffix).trim();
+
+    if p.is_empty() || p == "/" {
+        if s.is_empty() || s == "/" {
+            return "/".to_string();
+        }
+        return if s.starts_with('/') {
+            s.to_string()
+        } else {
+            format!("/{s}")
+        };
+    }
+
+    let norm_p = if p.starts_with('/') {
+        p.to_string()
+    } else {
+        format!("/{p}")
+    };
+    let trimmed_s = s.trim_start_matches('/');
+    if trimmed_s.is_empty() {
+        norm_p
+    } else {
+        format!("{norm_p}/{trimmed_s}")
+    }
+}
+
+/// Detects an explicit `method: 'POST'` / `method: "DELETE"` option inside JS/TS `fetch(url, opts)`
+/// argument text.
+pub fn extract_fetch_method_from_args(args_text: &str) -> Option<String> {
+    let lower = args_text.to_ascii_lowercase();
+    let idx = lower.find("method")?;
+    let after = &args_text[idx + "method".len()..];
+    let colon_after = after.trim_start().strip_prefix(':')?;
+    let lit = first_quoted_literal(colon_after)?;
+    normalize_http_method(&lit)
 }
 
 fn is_route_param_segment(seg: &str) -> bool {
@@ -140,6 +245,7 @@ pub fn extract_embedded_sql_contracts(raw_literal: &str) -> Vec<ContractRecord> 
                     out.push(ContractRecord {
                         key: format!("sql:{tbl}"),
                         polarity: ContractPolarity::Producer,
+                        http_method: None,
                     });
                 }
             }
@@ -155,6 +261,7 @@ pub fn extract_embedded_sql_contracts(raw_literal: &str) -> Vec<ContractRecord> 
                     out.push(ContractRecord {
                         key: format!("sql:{tbl}"),
                         polarity: ContractPolarity::Producer,
+                        http_method: None,
                     });
                 }
             }
@@ -171,6 +278,7 @@ pub fn extract_embedded_sql_contracts(raw_literal: &str) -> Vec<ContractRecord> 
                         } else {
                             ContractPolarity::Consumer
                         },
+                        http_method: None,
                     });
                 }
             }
@@ -182,6 +290,7 @@ pub fn extract_embedded_sql_contracts(raw_literal: &str) -> Vec<ContractRecord> 
                     out.push(ContractRecord {
                         key: format!("sql:{tbl}"),
                         polarity: ContractPolarity::Consumer,
+                        http_method: None,
                     });
                 }
             }

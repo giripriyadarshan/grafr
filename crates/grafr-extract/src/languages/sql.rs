@@ -162,13 +162,20 @@ pub fn extract_sql_with_queries(
         repo_rel_path: repo_rel_path.to_string(),
         kind: FileKind::Sql,
         has_parse_error,
+        is_test_file: crate::walk::is_test_or_fixture_path(repo_rel_path),
         module_signature: format!("module {repo_rel_path}"),
         module_body_digest: blake3_digest(&normalized_file),
         module_doc_summary: extract_module_doc_comment(source, FileKind::Sql),
         line_count: source_line_count(source),
         imports: Vec::new(),
+        re_exports: Vec::new(),
+        inheritances: Vec::new(),
+        top_level_references: Vec::new(),
         entities,
         manifest: None,
+        ts_config: None,
+        python_all: None,
+        router_mounts: Vec::new(),
     }
 }
 
@@ -209,7 +216,10 @@ fn build_datastore_item(
             contracts: vec![ContractRecord {
                 key: contract_key,
                 polarity: ContractPolarity::Provider,
+                http_method: None,
             }],
+            inheritances: Vec::new(),
+            is_test_entity: false,
         },
         span,
     }
@@ -238,6 +248,8 @@ fn build_dml_callable_item(
             local_var_types: Vec::new(),
             role_signals: Vec::new(),
             contracts,
+            inheritances: Vec::new(),
+            is_test_entity: false,
         },
         span,
     }

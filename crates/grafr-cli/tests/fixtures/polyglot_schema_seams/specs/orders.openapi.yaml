@@ -1,0 +1,64 @@
+openapi: 3.0.3
+info:
+  title: Orders Gateway API
+  description: Canonical HTTP contract between the TypeScript checkout frontend and the Go orders gateway.
+  version: 1.0.0
+paths:
+  /api/v1/orders:
+    post:
+      operationId: createOrder
+      summary: Create and charge an order
+      description: Accepts a checkout order from the frontend and invokes BillingService.Charge.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrderRequest'
+      responses:
+        '201':
+          description: Order charged and persisted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+  /api/v1/orders/{orderId}:
+    get:
+      operationId: getOrder
+      summary: Fetch an existing order
+      description: Returns persisted order status by identifier.
+      responses:
+        '200':
+          description: Order found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+components:
+  schemas:
+    CreateOrderRequest:
+      type: object
+      description: Request payload for creating a new order.
+      properties:
+        orderId:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Money'
+    OrderResponse:
+      type: object
+      description: Order creation response with charge status.
+      properties:
+        orderId:
+          type: string
+        status:
+          type: string
+        charged:
+          $ref: '#/components/schemas/Money'
+    Money:
+      type: object
+      description: Monetary value in minor currency units.
+      properties:
+        currency:
+          type: string
+        amountCents:
+          type: integer
