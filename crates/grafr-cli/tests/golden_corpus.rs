@@ -2805,6 +2805,60 @@ fn release_packaging_manifests_and_workflow_satisfy_cross_platform_invariants() 
             "release.yml must cover `{installer_kw}` installer packaging"
         );
     }
+
+    let allow_dirty: BTreeSet<&str> = dist_cfg
+        .get("allow-dirty")
+        .and_then(|v| v.as_array())
+        .expect("`allow-dirty` array in dist-workspace.toml")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        allow_dirty.contains("ci"),
+        "dist-workspace.toml must include \"ci\" in `allow-dirty`; actual={allow_dirty:?}"
+    );
+    assert!(
+        workflow_raw.contains("scripts/release/classify_release.py"),
+        "release.yml must invoke scripts/release/classify_release.py"
+    );
+    let linux_pkg_job_start = workflow_raw
+        .find("build-linux-packages:")
+        .expect("build-linux-packages job in release.yml");
+    let global_job_start = workflow_raw
+        .find("build-global-installers-and-publish:")
+        .expect("build-global-installers-and-publish job in release.yml");
+    let linux_pkg_job = &workflow_raw[linux_pkg_job_start..global_job_start];
+    assert!(
+        linux_pkg_job.contains("build_linux_packages == 'true'"),
+        "build-linux-packages must be gated on plan.outputs.build_linux_packages"
+    );
+    let gh_release_start = workflow_raw
+        .find("softprops/action-gh-release")
+        .expect("softprops/action-gh-release step in release.yml");
+    let publish_call_start = workflow_raw
+        .find("publish-channels:")
+        .expect("publish-channels job in release.yml");
+    let gh_release_section = &workflow_raw[gh_release_start..publish_call_start];
+    assert!(
+        gh_release_section.contains("prerelease:") && gh_release_section.contains("make_latest:"),
+        "softprops/action-gh-release step must explicitly set `prerelease:` and `make_latest:`"
+    );
+    let publish_call_section = &workflow_raw[publish_call_start..];
+    assert!(
+        publish_call_section.contains("build-global-installers-and-publish")
+            && publish_call_section.contains("./.github/workflows/release-publish.yml"),
+        "release.yml must delegate channel publishing to ./.github/workflows/release-publish.yml after build-global-installers-and-publish"
+    );
+
+    for wf_name in ["ci.yml", "formal-verify.yml", "security-audit.yml"] {
+        let wf_path = workspace_root.join(".github/workflows").join(wf_name);
+        let wf_raw = fs::read_to_string(&wf_path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", wf_path.display()));
+        assert!(
+            wf_raw.contains("release/*"),
+            ".github/workflows/{wf_name} must run on `release/*` branches"
+        );
+    }
 }
 
 #[test]
@@ -3007,17 +3061,62 @@ fn crates_io_and_binstall_metadata_satisfy_publish_invariants() {
         Some("{ bin }{ binary-ext }")
     );
 
-    // `release.yml` must publish to crates.io after uploading GitHub Release archives.
-    let workflow_raw = fs::read_to_string(workspace_root.join(".github/workflows/release.yml"))
+    // `release.yml` must delegate channel publishing to `release-publish.yml` after uploading
+    // GitHub Release archives, with downgrade/pre-release gates on every channel.
+    let release_raw = fs::read_to_string(workspace_root.join(".github/workflows/release.yml"))
         .expect("read release.yml");
-    let crates_job_start = workflow_raw
-        .find("publish-crates-io:")
-        .expect("publish-crates-io job in release.yml");
-    let crates_job = &workflow_raw[crates_job_start..];
+    let publish_call_start = release_raw
+        .find("publish-channels:")
+        .expect("publish-channels job in release.yml");
+    let publish_call = &release_raw[publish_call_start..];
     assert!(
-        crates_job.contains("build-global-installers-and-publish"),
-        "publish-crates-io must wait for build-global-installers-and-publish"
+        publish_call.contains("build-global-installers-and-publish")
+            && publish_call.contains("./.github/workflows/release-publish.yml"),
+        "publish-channels must wait for build-global-installers-and-publish and call release-publish.yml"
     );
+
+    let publish_raw =
+        fs::read_to_string(workspace_root.join(".github/workflows/release-publish.yml"))
+            .expect("read release-publish.yml");
+    for (job, gate) in [
+        ("publish-homebrew-formula:", "inputs.publish_homebrew"),
+        ("publish-scoop-bucket:", "inputs.publish_scoop"),
+        ("publish-arch-repo:", "inputs.publish_arch"),
+        ("publish-apt-repo:", "inputs.publish_apt"),
+        ("publish-rpm-repo:", "inputs.publish_rpm"),
+        ("publish-crates-io:", "inputs.publish_crates_io"),
+    ] {
+        let start = publish_raw
+            .find(job)
+            .unwrap_or_else(|| panic!("{job} job in release-publish.yml"));
+        let rest = &publish_raw[start..];
+        let header_end = rest.find("steps:").expect("steps section in publish job");
+        assert!(
+            rest[..header_end].contains(gate),
+            "{job} must be gated on `{gate}` in release-publish.yml"
+        );
+    }
+
+    let arch_start = publish_raw
+        .find("publish-arch-repo:")
+        .expect("publish-arch-repo job in release-publish.yml");
+    let scoop_start = publish_raw
+        .find("publish-scoop-bucket:")
+        .expect("publish-scoop-bucket job in release-publish.yml");
+    let arch_job = &publish_raw[arch_start..scoop_start];
+    for line in arch_job.lines() {
+        if line.contains("repo-add") {
+            assert!(
+                !line.contains("*.pkg.tar.zst"),
+                "repo-add must not use *.pkg.tar.zst glob in publish-arch-repo: {line}"
+            );
+        }
+    }
+
+    let crates_job_start = publish_raw
+        .find("publish-crates-io:")
+        .expect("publish-crates-io job in release-publish.yml");
+    let crates_job = &publish_raw[crates_job_start..];
     assert!(
         crates_job.contains("crates/grafr-server/web-dist"),
         "publish-crates-io must stage Studio assets into crates/grafr-server/web-dist"
