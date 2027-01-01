@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -1036,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "blake3",
@@ -1060,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-extract"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "blake3",
  "grafr-core",
@@ -1081,7 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-kernel"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "stateright",
  "subtle",
@@ -1089,7 +1089,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-mcp"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "grafr-core",
@@ -1105,7 +1105,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-semantic"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "apple-native-keyring-store",
  "blake3",
@@ -1127,7 +1127,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-server"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "axum-extra",
@@ -1147,7 +1147,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-test-support"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "grafr-core",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "grafr-verify"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "blake3",
  "grafr-core",
@@ -4225,9 +4225,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "6.11.1"
+version = "6.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f5d46d7b6e3404f3c333cd18f628991141ba5eb5af92f66fd4f358f2135ffca"
+checksum = "fd203c4e2f4b1ab4d0f23aa334d6efccbddb6d2b749602c57cf8a851a8fdc28f"
 dependencies = [
  "async-trait",
  "bitflags",
@@ -4251,9 +4251,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "6.11.1"
+version = "6.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "681247bdd0bae41f81cf1de7e53b4560b9d561fc9e40864ddab890b4f2cf1ba4"
+checksum = "bb4adef236520c0d218d9fa3bb383b48298a1b7e4985adca4c1645abf30065c5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4263,9 +4263,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_utils"
-version = "6.2.2"
+version = "6.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5b2310dfa134c532b09cb7449ff9ffa9eae99b4bbfb405dc65d8a9e1dce0e9b"
+checksum = "3cdf7a966acbc1cdf6692f6c11bab4d3a014a0048f5c7bdd35cfe31a2be7c7b4"
 dependencies = [
  "proc-macro2",
  "quote",
